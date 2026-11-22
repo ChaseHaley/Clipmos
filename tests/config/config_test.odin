@@ -1,0 +1,515 @@
+package config_test
+
+import "core:os"
+import "core:strings"
+import "core:testing"
+import "clipmos:config"
+
+// Every test works in a temporary folder of its own: its data folder and videos root sit inside it, so no
+// test reads or writes the user's real %LOCALAPPDATA%\Clipmos or Videos folder.
+
+@(private = "file")
+Fixture :: struct {
+	root:  string,
+	paths: config.Paths,
+}
+
+@(private = "file")
+fixture_make :: proc(t: ^testing.T) -> (f: Fixture, ok: bool) {
+	root, err := os.make_directory_temp("", "clipmos_config_test_*", context.allocator)
+	if !testing.expectf(t, err == nil, "could not make a temp folder: %v", err) {
+		return {}, false
+	}
+	data_dir := strings.concatenate({root, `\data`})
+	defer delete(data_dir)
+	videos_root := strings.concatenate({root, `\videos\Clipmos`})
+	defer delete(videos_root)
+	return Fixture{root = root, paths = config.paths_at(data_dir, videos_root)}, true
+}
+
+@(private = "file")
+fixture_destroy :: proc(f: ^Fixture) {
+	_ = os.remove_all(f.root)
+	delete(f.root)
+	config.paths_destroy(&f.paths)
+}
+
+// Writes text as the fixture's config.json, creating the data folder first.
+@(private = "file")
+write_config_file :: proc(t: ^testing.T, f: Fixture, text: string) -> bool {
+	_ = os.make_directory_all(f.paths.data_dir)
+	err := os.write_entire_file(f.paths.config_file, text)
+	return testing.expectf(t, err == nil, "could not write config.json: %v", err)
+}
+
+@(private = "file")
+read_config_file :: proc(t: ^testing.T, f: Fixture) -> (text: string, ok: bool) {
+	data, err := os.read_entire_file(f.paths.config_file, context.allocator)
+	if !testing.expectf(t, err == nil, "could not read config.json: %v", err) {
+		return "", false
+	}
+	return string(data), true
+}
+
+@(private = "file")
+expect_same_config :: proc(t: ^testing.T, got, want: config.Config) {
+	testing.expect_value(t, got.obs_host, want.obs_host)
+	testing.expect_value(t, got.obs_port, want.obs_port)
+	testing.expect_value(t, got.obs_password, want.obs_password)
+	testing.expect_value(t, got.obs_exe_path, want.obs_exe_path)
+	testing.expect_value(t, got.buffer_dir, want.buffer_dir)
+	testing.expect_value(t, got.clips_dir, want.clips_dir)
+	testing.expect_value(t, got.rolling_minutes, want.rolling_minutes)
+	testing.expect_value(t, got.segment_seconds, want.segment_seconds)
+	testing.expect_value(t, got.gsi_port, want.gsi_port)
+	testing.expect_value(t, got.auto_record, want.auto_record)
+	testing.expect_value(t, got.auto_launch_obs, want.auto_launch_obs)
+	testing.expect_value(t, got.auto_stop_delay_secs, want.auto_stop_delay_secs)
+	expect_games(t, got, want.watched_games[:])
+	testing.expect_value(t, got.multikill_window_secs, want.multikill_window_secs)
+}
+
+@(private = "file")
+expect_games :: proc(t: ^testing.T, c: config.Config, want: []string) {
+	same_length := len(c.watched_games) == len(want)
+	if !testing.expectf(t, same_length, "watched_games %v, want %v", c.watched_games, want) {
+		return
+	}
+	for name, i in want {
+		testing.expect_value(t, c.watched_games[i], name)
+	}
+}
+
+// Loads text as config.json and checks that the result is the whole default config.
+@(private = "file")
+expect_load_gives_defaults :: proc(t: ^testing.T, text: string) {
+	f, ok := fixture_make(t)
+	if !ok {
+		return
+	}
+	defer fixture_destroy(&f)
+	if !write_config_file(t, f, text) {
+		return
+	}
+	got := config.config_load(f.paths)
+	defer config.config_destroy(&got)
+	want := config.config_default(f.paths)
+	defer config.config_destroy(&want)
+	testing.expectf(t, got.obs_host == want.obs_host, "%q gave obs_host %q", text, got.obs_host)
+	expect_same_config(t, got, want)
+}
+
+@(test)
+test_defaults_when_file_missing :: proc(t: ^testing.T) {
+	f, ok := fixture_make(t)
+	if !ok {
+		return
+	}
+	defer fixture_destroy(&f)
+
+	c := config.config_load(f.paths)
+	defer config.config_destroy(&c)
+
+	testing.expect_value(t, c.obs_host, "127.0.0.1")
+	testing.expect_value(t, c.obs_port, 4455)
+	testing.expect_value(t, c.obs_password, "")
+	testing.expect_value(t, c.obs_exe_path, `C:\Program Files\obs-studio\bin\64bit\obs64.exe`)
+	buffer_dir := strings.concatenate({f.root, `\videos\Clipmos\buffer`})
+	defer delete(buffer_dir)
+	clips_dir := strings.concatenate({f.root, `\videos\Clipmos\clips`})
+	defer delete(clips_dir)
+	testing.expect_value(t, c.buffer_dir, buffer_dir)
+	testing.expect_value(t, c.clips_dir, clips_dir)
+	testing.expect_value(t, c.rolling_minutes, 120)
+	testing.expect_value(t, c.segment_seconds, 60)
+	testing.expect_value(t, c.gsi_port, 3073)
+	testing.expect_value(t, c.auto_record, true)
+	testing.expect_value(t, c.auto_launch_obs, true)
+	testing.expect_value(t, c.auto_stop_delay_secs, 15)
+	expect_games(t, c, {"cs2.exe"})
+	testing.expect_value(t, c.multikill_window_secs, 12)
+
+	// Loading creates the folders but never writes the file.
+	testing.expect(t, os.is_directory(buffer_dir), "buffer folder not created")
+	testing.expect(t, os.is_directory(clips_dir), "clips folder not created")
+	testing.expect(t, os.is_directory(f.paths.audio_cache_dir), "audio cache folder not created")
+	testing.expect(t, !os.exists(f.paths.config_file), "loading wrote config.json")
+}
+
+@(test)
+test_paths_at_layout :: proc(t: ^testing.T) {
+	p := config.paths_at(`C:\data\Clipmos`, `C:\videos\Clipmos`)
+	defer config.paths_destroy(&p)
+	testing.expect_value(t, p.data_dir, `C:\data\Clipmos`)
+	testing.expect_value(t, p.config_file, `C:\data\Clipmos\config.json`)
+	testing.expect_value(t, p.events_file, `C:\data\Clipmos\events.json`)
+	testing.expect_value(t, p.probe_cache_file, `C:\data\Clipmos\probe_cache.json`)
+	testing.expect_value(t, p.montage_file, `C:\data\Clipmos\montage.json`)
+	testing.expect_value(t, p.audio_cache_dir, `C:\data\Clipmos\audio_cache`)
+	testing.expect_value(t, p.videos_root, `C:\videos\Clipmos`)
+}
+
+@(test)
+test_paths_resolve_ends_in_clipmos :: proc(t: ^testing.T) {
+	p := config.paths_resolve()
+	defer config.paths_destroy(&p)
+	testing.expectf(t, strings.has_suffix(p.data_dir, `\Clipmos`), "data_dir %q", p.data_dir)
+	testing.expectf(t, strings.has_suffix(p.videos_root, `\Clipmos`), "videos_root %q", p.videos_root)
+}
+
+@(test)
+test_save_load_round_trip :: proc(t: ^testing.T) {
+	f, ok := fixture_make(t)
+	if !ok {
+		return
+	}
+	defer fixture_destroy(&f)
+
+	c := config.config_default(f.paths)
+	defer config.config_destroy(&c)
+	delete(c.obs_host, c.watched_games.allocator)
+	c.obs_host = strings.clone("192.168.1.20")
+	delete(c.obs_password, c.watched_games.allocator)
+	// Quotes, backslashes, control characters and non-ASCII text must all survive the file.
+	c.obs_password = strings.clone("p\"a\\ss\n\t\x01é")
+	c.obs_port = 4460
+	c.rolling_minutes = 30
+	c.segment_seconds = 45
+	c.gsi_port = 3080
+	c.auto_record = false
+	c.auto_launch_obs = false
+	c.auto_stop_delay_secs = 0
+	append(&c.watched_games, strings.clone("valorant.exe"))
+	c.multikill_window_secs = 20
+
+	message, saved := config.config_save(c, f.paths)
+	if !testing.expectf(t, saved, "save failed: %s", message) {
+		return
+	}
+	loaded := config.config_load(f.paths)
+	defer config.config_destroy(&loaded)
+	expect_same_config(t, loaded, c)
+}
+
+@(test)
+test_save_clamps_and_replaces_file :: proc(t: ^testing.T) {
+	f, ok := fixture_make(t)
+	if !ok {
+		return
+	}
+	defer fixture_destroy(&f)
+	if !write_config_file(t, f, `{"segment_seconds": 300}`) {
+		return
+	}
+
+	c := config.config_default(f.paths)
+	defer config.config_destroy(&c)
+	c.segment_seconds = 0
+	message, saved := config.config_save(c, f.paths)
+	if !testing.expectf(t, saved, "save failed: %s", message) {
+		return
+	}
+	// The caller's config is not changed; the file holds the clamped value.
+	testing.expect_value(t, c.segment_seconds, 0)
+	loaded := config.config_load(f.paths)
+	defer config.config_destroy(&loaded)
+	testing.expect_value(t, loaded.segment_seconds, 15)
+
+	temp_file := strings.concatenate({f.paths.data_dir, `\clipmos_config.json.tmp`})
+	defer delete(temp_file)
+	testing.expect(t, !os.exists(temp_file), "temporary file left behind")
+}
+
+@(test)
+test_invalid_json_gives_defaults_and_keeps_file :: proc(t: ^testing.T) {
+	f, ok := fixture_make(t)
+	if !ok {
+		return
+	}
+	defer fixture_destroy(&f)
+	bad := `{"obs_host": "10.0.0.2", "obs_port": `
+	if !write_config_file(t, f, bad) {
+		return
+	}
+
+	c := config.config_load(f.paths)
+	defer config.config_destroy(&c)
+	testing.expect_value(t, c.obs_host, "127.0.0.1")
+	testing.expect_value(t, c.obs_port, 4455)
+
+	text, read_ok := read_config_file(t, f)
+	if !read_ok {
+		return
+	}
+	defer delete(text)
+	testing.expect_value(t, text, bad)
+}
+
+@(test)
+test_invalid_files_give_whole_defaults :: proc(t: ^testing.T) {
+	cases := []string {
+		``,
+		`not json`,
+		`[1, 2]`,
+		`"text"`,
+		`{"obs_host": "10.0.0.2"} trailing`,
+		// JSON5 additions are not JSON.
+		`{obs_host: "10.0.0.2"}`,
+		// Wrong types.
+		`{"obs_host": "10.0.0.2", "obs_port": "4455"}`,
+		`{"obs_host": "10.0.0.2", "obs_password": null}`,
+		`{"obs_host": "10.0.0.2", "auto_record": 1}`,
+		`{"obs_host": "10.0.0.2", "rolling_minutes": 30.5}`,
+		`{"obs_host": "10.0.0.2", "rolling_minutes": 30.0}`,
+		`{"obs_host": "10.0.0.2", "watched_games": "cs2.exe"}`,
+		`{"obs_host": "10.0.0.2", "watched_games": ["cs2.exe", 1]}`,
+		`{"obs_host": 7}`,
+		// Out of range for the field's type.
+		`{"obs_host": "10.0.0.2", "obs_port": 65536}`,
+		`{"obs_host": "10.0.0.2", "gsi_port": -1}`,
+		`{"obs_host": "10.0.0.2", "segment_seconds": -5}`,
+		// Duplicate keys.
+		`{"obs_host": "10.0.0.2", "obs_host": "10.0.0.3"}`,
+	}
+	for text in cases {
+		expect_load_gives_defaults(t, text)
+	}
+}
+
+@(test)
+test_missing_keys_default_and_unknown_keys_ignored :: proc(t: ^testing.T) {
+	f, ok := fixture_make(t)
+	if !ok {
+		return
+	}
+	defer fixture_destroy(&f)
+	text := `{"obs_host": "10.0.0.2", "auto_record": false, "unknown": {"nested": [1, 2.5, null]}}`
+	if !write_config_file(t, f, text) {
+		return
+	}
+
+	got := config.config_load(f.paths)
+	defer config.config_destroy(&got)
+	want := config.config_default(f.paths)
+	defer config.config_destroy(&want)
+	delete(want.obs_host, want.watched_games.allocator)
+	want.obs_host = strings.clone("10.0.0.2")
+	want.auto_record = false
+	expect_same_config(t, got, want)
+}
+
+@(test)
+test_load_clamps_values :: proc(t: ^testing.T) {
+	f, ok := fixture_make(t)
+	if !ok {
+		return
+	}
+	defer fixture_destroy(&f)
+	text := `{
+  "obs_port": 0,
+  "gsi_port": 0,
+  "rolling_minutes": 1000,
+  "segment_seconds": 0,
+  "auto_stop_delay_secs": 9999,
+  "multikill_window_secs": 1
+}`
+	if !write_config_file(t, f, text) {
+		return
+	}
+
+	c := config.config_load(f.paths)
+	defer config.config_destroy(&c)
+	testing.expect_value(t, c.obs_port, 1)
+	testing.expect_value(t, c.gsi_port, 1)
+	testing.expect_value(t, c.rolling_minutes, 600)
+	testing.expect_value(t, c.segment_seconds, 15)
+	testing.expect_value(t, c.auto_stop_delay_secs, 300)
+	testing.expect_value(t, c.multikill_window_secs, 3)
+}
+
+@(test)
+test_clamp_limits :: proc(t: ^testing.T) {
+	p := config.paths_at(`C:\data`, `C:\videos`)
+	defer config.paths_destroy(&p)
+	c := config.config_default(p)
+	defer config.config_destroy(&c)
+
+	c.obs_port = 70000
+	c.gsi_port = 70000
+	c.rolling_minutes = 0
+	c.segment_seconds = 601
+	c.auto_stop_delay_secs = -1
+	c.multikill_window_secs = 61
+	config.config_clamp(&c)
+	testing.expect_value(t, c.obs_port, 65535)
+	testing.expect_value(t, c.gsi_port, 65535)
+	testing.expect_value(t, c.rolling_minutes, 1)
+	testing.expect_value(t, c.segment_seconds, 600)
+	testing.expect_value(t, c.auto_stop_delay_secs, 0)
+	testing.expect_value(t, c.multikill_window_secs, 60)
+
+	// Values inside the ranges are kept.
+	c.rolling_minutes = 120
+	c.segment_seconds = 15
+	c.auto_stop_delay_secs = 300
+	c.multikill_window_secs = 3
+	config.config_clamp(&c)
+	testing.expect_value(t, c.rolling_minutes, 120)
+	testing.expect_value(t, c.segment_seconds, 15)
+	testing.expect_value(t, c.auto_stop_delay_secs, 300)
+	testing.expect_value(t, c.multikill_window_secs, 3)
+}
+
+@(test)
+test_watched_games_trimmed_and_fallback :: proc(t: ^testing.T) {
+	Case :: struct {
+		text: string,
+		want: []string,
+	}
+	cases := []Case {
+		{`{"watched_games": ["  cs2.exe ", "", "   ", "\tvalorant.exe"]}`, {"cs2.exe", "valorant.exe"}},
+		{`{"watched_games": []}`, {"cs2.exe"}},
+		{`{"watched_games": ["", " "]}`, {"cs2.exe"}},
+		{`{"watched_games": ["dota2.exe"]}`, {"dota2.exe"}},
+	}
+	for test_case in cases {
+		f, ok := fixture_make(t)
+		if !ok {
+			return
+		}
+		if write_config_file(t, f, test_case.text) {
+			c := config.config_load(f.paths)
+			expect_games(t, c, test_case.want)
+			config.config_destroy(&c)
+		}
+		fixture_destroy(&f)
+	}
+}
+
+@(test)
+test_clamp_watched_games_in_memory :: proc(t: ^testing.T) {
+	p := config.paths_at(`C:\data`, `C:\videos`)
+	defer config.paths_destroy(&p)
+	c := config.config_default(p)
+	defer config.config_destroy(&c)
+
+	append(&c.watched_games, strings.clone("  apex.exe  "), strings.clone(""))
+	config.config_clamp(&c)
+	expect_games(t, c, {"cs2.exe", "apex.exe"})
+
+	for name in c.watched_games {
+		delete(name)
+	}
+	clear(&c.watched_games)
+	config.config_clamp(&c)
+	expect_games(t, c, {"cs2.exe"})
+}
+
+@(test)
+test_check_dirs :: proc(t: ^testing.T) {
+	Case :: struct {
+		buffer_dir: string,
+		clips_dir:  string,
+		ok:         bool,
+	}
+	cases := []Case {
+		{`C:\Rec\buffer`, `C:\Rec\clips`, true},
+		// A shared name prefix is not nesting.
+		{`C:\Rec\buffer`, `C:\Rec\buffer2`, true},
+		{`C:\Rec\buffer2`, `C:\Rec\buffer`, true},
+		// Equal, also with other case, slashes and trailing separators.
+		{`C:\Rec\buffer`, `C:\Rec\buffer`, false},
+		{`C:\Rec\buffer`, `c:/rec/BUFFER/`, false},
+		{`C:\Rec\buffer`, `C:\Rec\other\..\buffer`, false},
+		// Clips inside the buffer, and the buffer inside clips.
+		{`C:\Rec\buffer`, `C:\Rec\buffer\clips`, false},
+		{`C:\Rec\buffer`, `C:\Rec\Buffer\a\b`, false},
+		{`C:\Rec\clips\buffer`, `C:\Rec\clips`, false},
+		// Empty folders.
+		{``, `C:\Rec\clips`, false},
+		{`C:\Rec\buffer`, `  `, false},
+	}
+	for test_case in cases {
+		c := config.Config {
+			buffer_dir = test_case.buffer_dir,
+			clips_dir = test_case.clips_dir,
+		}
+		message, ok := config.config_check_dirs(c)
+		testing.expectf(
+			t,
+			ok == test_case.ok,
+			"buffer %q clips %q: ok %v, want %v (%s)",
+			test_case.buffer_dir,
+			test_case.clips_dir,
+			ok,
+			test_case.ok,
+			message,
+		)
+		testing.expectf(t, ok == (message == ""), "message %q with ok %v", message, ok)
+	}
+}
+
+@(test)
+test_clone_is_deep :: proc(t: ^testing.T) {
+	p := config.paths_at(`C:\data`, `C:\videos`)
+	defer config.paths_destroy(&p)
+	c := config.config_default(p)
+	copied := config.config_clone(c)
+	config.config_destroy(&c)
+	defer config.config_destroy(&copied)
+
+	testing.expect_value(t, copied.obs_host, "127.0.0.1")
+	testing.expect_value(t, copied.buffer_dir, `C:\videos\buffer`)
+	expect_games(t, copied, {"cs2.exe"})
+}
+
+@(test)
+test_saved_json_layout :: proc(t: ^testing.T) {
+	f, ok := fixture_make(t)
+	if !ok {
+		return
+	}
+	defer fixture_destroy(&f)
+
+	c := config.config_default(f.paths)
+	defer config.config_destroy(&c)
+	append(&c.watched_games, strings.clone("valorant.exe"))
+	message, saved := config.config_save(c, f.paths)
+	if !testing.expectf(t, saved, "save failed: %s", message) {
+		return
+	}
+
+	text, read_ok := read_config_file(t, f)
+	if !read_ok {
+		return
+	}
+	defer delete(text)
+
+	escaped_root, _ := strings.replace_all(f.root, `\`, `\\`)
+	defer delete(escaped_root)
+	want := strings.concatenate(
+		{
+			"{\n",
+			`  "obs_host": "127.0.0.1",`, "\n",
+			`  "obs_port": 4455,`, "\n",
+			`  "obs_password": "",`, "\n",
+			`  "obs_exe_path": "C:\\Program Files\\obs-studio\\bin\\64bit\\obs64.exe",`, "\n",
+			`  "buffer_dir": "`, escaped_root, `\\videos\\Clipmos\\buffer",`, "\n",
+			`  "clips_dir": "`, escaped_root, `\\videos\\Clipmos\\clips",`, "\n",
+			`  "rolling_minutes": 120,`, "\n",
+			`  "segment_seconds": 60,`, "\n",
+			`  "gsi_port": 3073,`, "\n",
+			`  "auto_record": true,`, "\n",
+			`  "auto_launch_obs": true,`, "\n",
+			`  "auto_stop_delay_secs": 15,`, "\n",
+			`  "watched_games": [`, "\n",
+			`    "cs2.exe",`, "\n",
+			`    "valorant.exe"`, "\n",
+			`  ],`, "\n",
+			`  "multikill_window_secs": 12`, "\n",
+			"}",
+		},
+	)
+	defer delete(want)
+	testing.expect_value(t, text, want)
+}

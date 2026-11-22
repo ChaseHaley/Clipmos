@@ -143,6 +143,8 @@ player_create :: proc(
 		{"terminal", "no"},
 		{"msg-level", "all=warn"},
 		{"video-timing-offset", "0"},
+		// Clips in a montage play at up to 150% volume.
+		{"volume-max", "150"},
 	}
 	for setting in settings {
 		if setting[1] == "" {continue}
@@ -197,15 +199,14 @@ player_destroy :: proc(p: ^Player) {
 // Plays `url`, a file path or an edl:// URL from edl_url, in place of whatever plays now. The pause state
 // carries over, so a paused player shows the new file's first frame.
 player_load :: proc(p: ^Player, url: string) {
-	player_command(p, {"loadfile", strings.clone_to_cstring(url, context.temp_allocator), "replace", nil})
+	player_command(p, "loadfile", url, "replace")
 }
 
 // Seeks to `seconds` from the start. Exact seeks decode up to that frame; inexact ones go to the nearest
 // keyframe, which is fast enough to follow a dragged playhead.
 player_seek :: proc(p: ^Player, seconds: f64, exact: bool) {
-	target := fmt.ctprintf("%.6f", max(seconds, 0))
-	mode: cstring = "absolute+exact" if exact else "absolute+keyframes"
-	player_command(p, {"seek", target, mode, nil})
+	target := fmt.tprintf("%.6f", max(seconds, 0))
+	player_command(p, "seek", target, "absolute+exact" if exact else "absolute+keyframes")
 }
 
 player_set_pause :: proc(p: ^Player, paused: bool) {
@@ -213,7 +214,7 @@ player_set_pause :: proc(p: ^Player, paused: bool) {
 }
 
 player_toggle_pause :: proc(p: ^Player) {
-	player_command(p, {"cycle", "pause", nil})
+	player_command(p, "cycle", "pause")
 }
 
 // Sets the playback speed, clamped to 0.25 to 8.
@@ -221,9 +222,16 @@ player_set_speed :: proc(p: ^Player, speed: f64) {
 	player_set_double(p, "speed", clamp(speed, 0.25, 8))
 }
 
-// Sets the volume, clamped to 0 to 100.
+// Sets the volume in percent, clamped to 0 to 150; above 100 mpv amplifies.
 player_set_volume :: proc(p: ^Player, volume: f64) {
-	player_set_double(p, "volume", clamp(volume, 0, 100))
+	player_set_double(p, "volume", clamp(volume, 0, 150))
+}
+
+// Sets whether the loaded file starts over at its end, as a montage's music does, instead of holding there.
+player_set_loop :: proc(p: ^Player, looping: bool) {
+	if p.handle == nil {return}
+	err := Mpv_Error(lib.set_property_string(p.handle, "loop-file", "inf" if looping else "no"))
+	if err != .Success {log.warnf("setting mpv's loop-file failed: %s", error_text(err))}
 }
 
 player_set_mute :: proc(p: ^Player, muted: bool) {
@@ -297,11 +305,13 @@ player_wake :: proc "c" (data: rawptr) {
 	host.wake((^host.Waker)(data)^)
 }
 
-// Runs an mpv command without waiting for it; `args` ends with nil. Failures arrive as Command_Reply.
-@(private)
-player_command :: proc(p: ^Player, args: []cstring) {
-	if p.handle == nil {return}
-	if err := Mpv_Error(lib.command_async(p.handle, 0, raw_data(args))); err != .Success {
+// Runs the mpv command `args`, such as "frame-step" or "frame-back-step", without waiting for it.
+// Failures arrive later as Command_Reply events, which player_poll logs.
+player_command :: proc(p: ^Player, args: ..string) {
+	if p.handle == nil || len(args) == 0 {return}
+	argv := make([]cstring, len(args) + 1, context.temp_allocator)
+	for arg, i in args {argv[i] = strings.clone_to_cstring(arg, context.temp_allocator)}
+	if err := Mpv_Error(lib.command_async(p.handle, 0, raw_data(argv))); err != .Success {
 		log.warnf("queuing mpv's %s command failed: %s", args[0], error_text(err))
 	}
 }

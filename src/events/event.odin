@@ -1,0 +1,207 @@
+// Timeline events for Clipmos: the CS2 moments the GSI detector reports and the user's bookmarks, the
+// store that keeps them in events.json, and the session and round blocks the Buffer view derives from
+// them. Everything here is pure data and file I/O; the store is owned by the UI thread.
+package events
+
+import "core:crypto"
+import "core:encoding/uuid"
+import "core:strings"
+
+// What happened. The order is the persistence and filter order only; KIND_NAMES holds the JSON names.
+Kind :: enum {
+	Multikill_5k,
+	Multikill_4k,
+	Multikill_3k,
+	Multikill_2k,
+	Knife_Kill,
+	Zeus_Kill,
+	Blind_Kill,
+	Smoke_Kill,
+	Mvp,
+	Low_Hp_Clutch,
+	High_Dmg,
+	Headshot,
+	Kill,
+	Death,
+	Bomb_Planted,
+	Bomb_Defused,
+	Bomb_Exploded,
+	Round_Start,
+	Round_End,
+	Bookmark,
+	Session_Change,
+}
+
+// The `kind` strings of events.json; they match the prototype's so its files load unchanged.
+KIND_NAMES :: [Kind]string {
+	.Multikill_5k   = "multikill_5k",
+	.Multikill_4k   = "multikill_4k",
+	.Multikill_3k   = "multikill_3k",
+	.Multikill_2k   = "multikill_2k",
+	.Knife_Kill     = "knife_kill",
+	.Zeus_Kill      = "zeus_kill",
+	.Blind_Kill     = "blind_kill",
+	.Smoke_Kill     = "smoke_kill",
+	.Mvp            = "mvp",
+	.Low_Hp_Clutch  = "low_hp_clutch",
+	.High_Dmg       = "high_dmg",
+	.Headshot       = "headshot",
+	.Kill           = "kill",
+	.Death          = "death",
+	.Bomb_Planted   = "bomb_planted",
+	.Bomb_Defused   = "bomb_defused",
+	.Bomb_Exploded  = "bomb_exploded",
+	.Round_Start    = "round_start",
+	.Round_End      = "round_end",
+	.Bookmark       = "bookmark",
+	.Session_Change = "session_change",
+}
+
+// How strongly a marker or list badge is styled.
+Tier :: enum {
+	Normal,
+	Multikill,
+	Ace,
+}
+
+// The `game` value of events the GSI detector emits and of bookmarks.
+GAME_CS2 :: "CS2"
+GAME_MANUAL :: "Manual"
+
+// The label of the session marker the detector emits on returning to the main menu; it is what makes
+// a session block a menu block.
+MAIN_MENU_LABEL :: "Main Menu"
+
+// The label a bookmark gets when the caller gives none.
+BOOKMARK_LABEL :: "Bookmark"
+
+// One timeline event. Every string is owned by whoever owns the event (see event_clone and
+// event_destroy); the empty string stands for JSON null in map_name, mode and activity.
+Event :: struct {
+	// A hyphenated lower-case UUID v4.
+	id:           string,
+	// Unix epoch milliseconds, UTC.
+	timestamp_ms: i64,
+	kind:         Kind,
+	label:        string,
+	// GAME_CS2 or GAME_MANUAL.
+	game:         string,
+	map_name:     string,
+	mode:         string,
+	// CS2's `map.round` (rounds completed) when the event was emitted; -1 when unknown.
+	round:        int,
+	// CS2's `player.activity` ("playing", "menu", "textinput").
+	activity:     string,
+}
+
+// Looks up a kind by its events.json name.
+kind_from_name :: proc(name: string) -> (kind: Kind, ok: bool) {
+	names := KIND_NAMES
+	for candidate in Kind {
+		if names[candidate] == name {
+			return candidate, true
+		}
+	}
+	return {}, false
+}
+
+// The short badge text shown beside an event in the list and on its marker; "" when the kind has none.
+kind_tag :: proc(k: Kind) -> string {
+	#partial switch k {
+	case .Multikill_5k:
+		return "ACE"
+	case .Multikill_4k:
+		return "4K"
+	case .Multikill_3k:
+		return "3K"
+	case .Multikill_2k:
+		return "2K"
+	case .Knife_Kill:
+		return "KNIFE"
+	case .Zeus_Kill:
+		return "ZEUS"
+	case .Blind_Kill:
+		return "BLIND"
+	case .Smoke_Kill:
+		return "SMOKE"
+	case .Mvp:
+		return "MVP"
+	case .Low_Hp_Clutch:
+		return "LOW HP"
+	case .High_Dmg:
+		return "300+"
+	}
+	return ""
+}
+
+// How strongly an event of this kind is styled: aces strongest, then multikills and rare kills.
+kind_tier :: proc(k: Kind) -> Tier {
+	#partial switch k {
+	case .Multikill_5k:
+		return .Ace
+	case .Multikill_4k, .Multikill_3k, .Multikill_2k, .Knife_Kill, .Zeus_Kill, .Blind_Kill, .Low_Hp_Clutch:
+		return .Multikill
+	}
+	return .Normal
+}
+
+// The event list's filter chips: "All", "2K–5K", "Kills" and "Bomb".
+Filter :: enum {
+	All,
+	Multikills,
+	Kills,
+	Bomb,
+}
+
+// The kinds each filter chip shows besides "All".
+MULTIKILL_KINDS :: bit_set[Kind]{.Multikill_5k, .Multikill_4k, .Multikill_3k, .Multikill_2k}
+SINGLE_KILL_KINDS :: bit_set[Kind]{.Knife_Kill, .Zeus_Kill, .Blind_Kill, .Smoke_Kill, .Headshot, .Kill}
+KILL_KINDS :: MULTIKILL_KINDS | SINGLE_KILL_KINDS
+BOMB_KINDS :: bit_set[Kind]{.Bomb_Planted, .Bomb_Defused, .Bomb_Exploded}
+
+// Whether an event of kind k shows under filter f. Session markers never show; they only delimit
+// session blocks.
+filter_match :: proc(k: Kind, f: Filter) -> bool {
+	switch f {
+	case .All:
+		return k != .Session_Change
+	case .Multikills:
+		return k in MULTIKILL_KINDS
+	case .Kills:
+		return k in KILL_KINDS
+	case .Bomb:
+		return k in BOMB_KINDS
+	}
+	return false
+}
+
+// A fresh hyphenated lower-case UUID v4, allocated with the given allocator. The bytes come from the
+// system entropy source: uuid.generate_v4 requires a cryptographic generator, and the context's
+// generator need not be one (the test runner installs a non-cryptographic one).
+new_id :: proc(allocator := context.allocator) -> string {
+	context.random_generator = crypto.random_generator()
+	return uuid.to_string_allocated(uuid.generate_v4(), allocator)
+}
+
+// A deep copy of e whose strings are allocated with the given allocator.
+event_clone :: proc(e: Event, allocator := context.allocator) -> Event {
+	result := e
+	result.id = strings.clone(e.id, allocator)
+	result.label = strings.clone(e.label, allocator)
+	result.game = strings.clone(e.game, allocator)
+	result.map_name = strings.clone(e.map_name, allocator)
+	result.mode = strings.clone(e.mode, allocator)
+	result.activity = strings.clone(e.activity, allocator)
+	return result
+}
+
+// Frees e's strings, which must have been allocated with the given allocator, and zeroes it.
+event_destroy :: proc(e: ^Event, allocator := context.allocator) {
+	delete(e.id, allocator)
+	delete(e.label, allocator)
+	delete(e.game, allocator)
+	delete(e.map_name, allocator)
+	delete(e.mode, allocator)
+	delete(e.activity, allocator)
+	e^ = {}
+}

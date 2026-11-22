@@ -1,0 +1,526 @@
+#+build windows
+package export_test
+
+import "core:os"
+import "core:strconv"
+import "core:strings"
+import "core:testing"
+import "core:time"
+import "clipmos:buffer"
+import "clipmos:export"
+import "clipmos:process"
+
+// The media tests generate their own tiny recordings with ffmpeg into a temp folder of their own:
+// 160x90 at 15 fps, every frame a keyframe so stream-copy cuts land where asked, with a sine tone.
+
+@(private = "file")
+BASE_MS :: i64(1_700_000_000_000)
+
+// The tolerance on output durations, in seconds.
+@(private = "file")
+DURATION_SLACK :: 0.3
+
+// A fresh temp folder, removed by the caller with os.remove_all. Allocated with the temp allocator.
+@(private = "file")
+make_temp :: proc(t: ^testing.T) -> (dir: string, ok: bool) {
+	path, err := os.make_directory_temp("", "clipmos_export_test_*", context.temp_allocator)
+	if !testing.expectf(t, err == nil, "temp folder: %v", err) {return "", false}
+	return path, true
+}
+
+@(private = "file")
+join :: proc(dir, name: string) -> string {
+	return strings.concatenate({dir, `\`, name}, context.temp_allocator)
+}
+
+// Runs a helper ffmpeg/ffprobe command and returns its stdout (temp allocator).
+@(private = "file")
+run_tool :: proc(t: ^testing.T, argv: []string) -> (stdout: string, ok: bool) {
+	result, err := process.run(argv, {timeout = 60 * time.Second}, context.temp_allocator)
+	if !testing.expectf(t, err == .None, "%s did not start: %v", argv[0], err) {return "", false}
+	if !testing.expectf(t, result.exit_code == 0, "%s failed: %s", argv[0], result.stderr) {return "", false}
+	return result.stdout, true
+}
+
+// A `secs` long test recording at `path`.
+@(private = "file")
+make_video :: proc(t: ^testing.T, path: string, secs: string) -> bool {
+	_, ok := run_tool(
+		t,
+		{
+			"ffmpeg",
+			"-y",
+			"-hide_banner",
+			"-loglevel",
+			"error",
+			"-f",
+			"lavfi",
+			"-i",
+			"testsrc2=size=160x90:rate=15",
+			"-f",
+			"lavfi",
+			"-i",
+			"sine=frequency=440",
+			"-t",
+			secs,
+			"-c:v",
+			"libx264",
+			"-preset",
+			"ultrafast",
+			"-g",
+			"1",
+			"-pix_fmt",
+			"yuv420p",
+			"-c:a",
+			"aac",
+			"-shortest",
+			path,
+		},
+	)
+	return ok
+}
+
+// Two consecutive 2 s segments in `dir`, as the buffer scan reports them.
+@(private = "file")
+make_segments :: proc(t: ^testing.T, dir: string) -> (segments: []buffer.Segment, ok: bool) {
+	segments = make([]buffer.Segment, 2, context.temp_allocator)
+	for i in 0 ..< 2 {
+		name := i == 0 ? "seg_0.mp4" : "seg_1.mp4"
+		path := join(dir, name)
+		make_video(t, path, "2") or_return
+		start := BASE_MS + i64(i) * 2000
+		segments[i] = buffer.Segment {
+			filename      = name,
+			path          = path,
+			start_ms      = start,
+			end_ms        = start + 2000,
+			created_ms    = start,
+			modified_ms   = start + 2000,
+			duration_secs = 2,
+		}
+	}
+	return segments, true
+}
+
+// The container duration ffprobe reads, in seconds.
+@(private = "file")
+media_duration :: proc(t: ^testing.T, path: string) -> f64 {
+	out, ok := run_tool(
+		t,
+		{"ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", path},
+	)
+	if !ok {return -1}
+	secs, parsed := strconv.parse_f64(strings.trim_space(out))
+	testing.expectf(t, parsed, "ffprobe duration %q", out)
+	return secs
+}
+
+// The codec types of the file's streams, one per line.
+@(private = "file")
+stream_types :: proc(t: ^testing.T, path: string) -> string {
+	out, _ := run_tool(
+		t,
+		{"ffprobe", "-v", "error", "-show_entries", "stream=codec_type", "-of", "default=nw=1:nk=1", path},
+	)
+	return out
+}
+
+@(private = "file")
+file_count :: proc(t: ^testing.T, dir: string) -> int {
+	if !os.exists(dir) {return 0}
+	infos, err := os.read_directory_by_path(dir, -1, context.temp_allocator)
+	testing.expectf(t, err == nil, "listing %s: %v", dir, err)
+	return len(infos)
+}
+
+// What the progress callback saw; also cancels once the encode starts when `cancel_on_encode`.
+@(private = "file")
+Progress_Log :: struct {
+	calls:            int,
+	last:             f64,
+	in_range:         bool,
+	monotonic:        bool,
+	cancel_on_encode: bool,
+	cancel:           ^bool,
+}
+
+@(private = "file")
+log_progress :: proc(fraction: f64, stage: string, user: rawptr) {
+	log := (^Progress_Log)(user)
+	if fraction < 0 || fraction > 1 {log.in_range = false}
+	if fraction < log.last {log.monotonic = false}
+	log.last = fraction
+	log.calls += 1
+	if log.cancel_on_encode && strings.has_prefix(stage, "Encoding") {log.cancel^ = true}
+}
+
+@(test)
+safe_title_maps_and_trims :: proc(t: ^testing.T) {
+	Vector :: struct {
+		title, fallback, want: string,
+	}
+	vectors := []Vector {
+		{"My Clip!", "clip", "My_Clip"},
+		{"a-b_c9", "clip", "a-b_c9"},
+		{"__a  b__", "clip", "a__b"},
+		{"héllo", "clip", "h_llo"},
+		{"ace 日本", "clip", "ace"},
+		{"日本", "montage", "montage"},
+		{"   ", "clip", "clip"},
+		{"", "montage", "montage"},
+		{"_-_", "clip", "-"},
+	}
+	for v in vectors {
+		got := export.safe_title(v.title, v.fallback, context.temp_allocator)
+		testing.expectf(t, got == v.want, "safe_title(%q): got %q, want %q", v.title, got, v.want)
+	}
+}
+
+@(test)
+unique_output_path_adds_suffixes_on_collision :: proc(t: ^testing.T) {
+	dir, made := make_temp(t)
+	if !made {return}
+	defer os.remove_all(dir)
+	now := time.now()
+
+	first := export.unique_output_path(dir, "kill", now, context.temp_allocator)
+	name := first[len(dir) + 1:]
+	if !testing.expectf(t, len(name) == len("YYYYMMDD_HHMMSS_kill.mp4"), "name %q", name) {return}
+	testing.expect(t, strings.has_prefix(first, dir), "the path is in the clips folder")
+	for c, i in name[:15] {
+		if i == 8 {
+			testing.expectf(t, c == '_', "name %q", name)
+		} else {
+			testing.expectf(t, c >= '0' && c <= '9', "name %q", name)
+		}
+	}
+	testing.expect(t, strings.has_suffix(name, "_kill.mp4"), "the title follows the stamp")
+
+	stem := first[:len(first) - len(".mp4")]
+	testing.expect(t, os.write_entire_file(first, "x") == nil)
+	second := export.unique_output_path(dir, "kill", now, context.temp_allocator)
+	testing.expect_value(t, second, strings.concatenate({stem, "_2.mp4"}, context.temp_allocator))
+	testing.expect(t, os.write_entire_file(second, "x") == nil)
+	third := export.unique_output_path(dir, "kill", now, context.temp_allocator)
+	testing.expect_value(t, third, strings.concatenate({stem, "_3.mp4"}, context.temp_allocator))
+}
+
+@(test)
+atempo_chain_keeps_factors_in_range :: proc(t: ^testing.T) {
+	Vector :: struct {
+		speed: f64,
+		want:  string,
+	}
+	vectors := []Vector {
+		{0.25, "atempo=0.5,atempo=0.5"},
+		{0.5, "atempo=0.5"},
+		{0.75, "atempo=0.75"},
+		{1, "atempo=1.0"},
+		{2, "atempo=2.0"},
+		{3, "atempo=2.0,atempo=1.5"},
+		{4, "atempo=2.0,atempo=2.0"},
+		{8, "atempo=2.0,atempo=2.0,atempo=2.0"},
+		{16, "atempo=2.0,atempo=2.0,atempo=2.0,atempo=2.0"},
+		{0.1, "atempo=0.5,atempo=0.5"},
+		{100, "atempo=2.0,atempo=2.0,atempo=2.0,atempo=2.0"},
+	}
+	for v in vectors {
+		got := export.atempo_chain(v.speed, context.temp_allocator)
+		testing.expectf(t, got == v.want, "atempo_chain(%v): got %q, want %q", v.speed, got, v.want)
+	}
+}
+
+@(test)
+montage_is_lossless_matrix :: proc(t: ^testing.T) {
+	plain := []export.Part{{0, 1000, 1, false}, {2000, 3000, 1, false}}
+	sped := []export.Part{{0, 1000, 1, false}, {2000, 3000, 2, false}}
+	nearly := []export.Part{{0, 1000, 1.005, false}}
+	muted := []export.Part{{0, 1000, 1, true}}
+	Vector :: struct {
+		parts:  []export.Part,
+		volume: f64,
+		music:  string,
+		want:   bool,
+	}
+	vectors := []Vector {
+		{plain, 1, "", true},
+		{plain, 1, `C:\music.mp3`, true},
+		{plain, 1.005, "", true},
+		{plain, 0.5, "", false},
+		{plain, 1.5, "", false},
+		{sped, 1, "", false},
+		{nearly, 1, "", true},
+		{muted, 1, "", false},
+	}
+	for v, i in vectors {
+		req := export.Montage_Request {
+			parts       = v.parts,
+			clip_volume = v.volume,
+			music_path  = v.music,
+		}
+		testing.expectf(t, export.montage_is_lossless(req) == v.want, "vector %d", i)
+	}
+}
+
+@(test)
+single_segment_clip_argv_is_exact :: proc(t: ^testing.T) {
+	argv := export.clip_single_argv(`C:\buf\seg one.mp4`, 1.5, 3.25, `C:\clips\out.mp4`, context.temp_allocator)
+	want := []string {
+		"ffmpeg",
+		"-y",
+		"-hide_banner",
+		"-loglevel",
+		"error",
+		"-nostats",
+		"-progress",
+		"pipe:1",
+		"-ss",
+		"1.500",
+		"-i",
+		`C:\buf\seg one.mp4`,
+		"-t",
+		"3.250",
+		"-c",
+		"copy",
+		"-map",
+		"0",
+		"-movflags",
+		"+faststart",
+		`C:\clips\out.mp4`,
+	}
+	if !testing.expect_value(t, len(argv), len(want)) {return}
+	for arg, i in argv {
+		testing.expectf(t, arg == want[i], "argument %d: got %q, want %q", i, arg, want[i])
+	}
+}
+
+@(test)
+concat_list_escapes_quotes_and_cuts_per_file :: proc(t: ^testing.T) {
+	entries := []export.Concat_Entry {
+		{path = `C:\b\it's.mp4`, inpoint = 0.5, has_inpoint = true},
+		{path = `C:\b\two.mp4`},
+		{path = `C:\b\three.mp4`, outpoint = 1.25, has_outpoint = true},
+	}
+	got := export.concat_list_text(entries, context.temp_allocator)
+	want := "file 'C:\\b\\it'\\''s.mp4'\ninpoint 0.500\n" + "file 'C:\\b\\two.mp4'\n" +
+		"file 'C:\\b\\three.mp4'\noutpoint 1.250\n"
+	testing.expect_value(t, got, want)
+}
+
+@(test)
+progress_lines_parse_microseconds :: proc(t: ^testing.T) {
+	secs, ok := export.progress_seconds("out_time_us=1500000")
+	testing.expect(t, ok && secs == 1.5)
+	secs, ok = export.progress_seconds("out_time_ms=250000")
+	testing.expect(t, ok && secs == 0.25)
+	_, ok = export.progress_seconds("out_time_us=N/A")
+	testing.expect(t, !ok)
+	_, ok = export.progress_seconds("frame=12")
+	testing.expect(t, !ok)
+}
+
+@(test)
+invalid_ranges_and_active_segments_are_refused :: proc(t: ^testing.T) {
+	dir, made := make_temp(t)
+	if !made {return}
+	defer os.remove_all(dir)
+	clips := join(dir, "clips")
+	segments := []buffer.Segment {
+		{path = join(dir, "a.mp4"), start_ms = BASE_MS, end_ms = BASE_MS + 2000},
+		{path = join(dir, "b.mp4"), start_ms = BASE_MS + 2000, end_ms = BASE_MS + 4000, is_active = true},
+	}
+	Vector :: struct {
+		start_ms, end_ms: i64,
+		want:             string,
+	}
+	vectors := []Vector {
+		{BASE_MS + 1000, BASE_MS + 1000, "End time must be after start time"},
+		{BASE_MS + 9000, BASE_MS + 9500, "No recorded segments cover the selected time range"},
+		{BASE_MS + 1000, BASE_MS + 2500, "still recording"},
+	}
+	for v in vectors {
+		req := export.Clip_Request{segments, v.start_ms, v.end_ms, "x", clips}
+		r := export.export_clip(req, nil, nil, nil)
+		testing.expect(t, !r.ok && !r.cancelled)
+		testing.expectf(t, strings.contains(r.message, v.want), "message %q, want %q", r.message, v.want)
+		export.result_destroy(&r)
+	}
+
+	montage := export.Montage_Request {
+		segments    = segments,
+		parts       = []export.Part {
+			{BASE_MS, BASE_MS + 1000, 2, false},
+			{BASE_MS + 2100, BASE_MS + 2500, 1, false},
+		},
+		clips_dir   = clips,
+		clip_volume = 1,
+	}
+	r := export.export_montage(montage, nil, nil, nil)
+	testing.expectf(t, !r.ok && strings.has_prefix(r.message, "Part 2: "), "message %q", r.message)
+	testing.expect(t, strings.contains(r.message, "still recording"))
+	export.result_destroy(&r)
+
+	empty := export.export_montage({clips_dir = clips, clip_volume = 1}, nil, nil, nil)
+	testing.expect_value(t, empty.message, "Add at least one clip part to the montage")
+	export.result_destroy(&empty)
+	testing.expect_value(t, file_count(t, clips), 0)
+}
+
+@(test)
+clip_export_cuts_one_and_several_segments :: proc(t: ^testing.T) {
+	dir, made := make_temp(t)
+	if !made {return}
+	defer os.remove_all(dir)
+	segments, generated := make_segments(t, dir)
+	if !generated {return}
+	clips := join(dir, "clips")
+
+	Vector :: struct {
+		start_ms, end_ms: i64,
+		title:            string,
+		want_secs:        f64,
+	}
+	vectors := []Vector {
+		{BASE_MS + 500, BASE_MS + 1500, "single", 1.0},
+		{BASE_MS + 500, BASE_MS + 3500, "span", 3.0},
+	}
+	for v in vectors {
+		log := Progress_Log {
+			in_range  = true,
+			monotonic = true,
+		}
+		req := export.Clip_Request{segments, v.start_ms, v.end_ms, v.title, clips}
+		r := export.export_clip(req, log_progress, &log, nil)
+		defer export.result_destroy(&r)
+		if !testing.expectf(t, r.ok, "%s: %s", v.title, r.message) {continue}
+		suffix := strings.concatenate({"_", v.title, ".mp4"}, context.temp_allocator)
+		testing.expectf(t, strings.has_suffix(r.saved.filename, suffix), "filename %q", r.saved.filename)
+		testing.expect(t, os.is_file(r.saved.path))
+		testing.expect(t, r.saved.size > 0)
+		got := media_duration(t, r.saved.path)
+		testing.expectf(
+			t,
+			abs(got - v.want_secs) <= DURATION_SLACK,
+			"%s: duration %v, want %v",
+			v.title,
+			got,
+			v.want_secs,
+		)
+		testing.expect(t, log.calls > 0 && log.in_range && log.monotonic)
+	}
+}
+
+@(test)
+lossless_montage_joins_parts :: proc(t: ^testing.T) {
+	dir, made := make_temp(t)
+	if !made {return}
+	defer os.remove_all(dir)
+	segments, generated := make_segments(t, dir)
+	if !generated {return}
+	clips := join(dir, "clips")
+	req := export.Montage_Request {
+		segments    = segments,
+		parts       = []export.Part {
+			{BASE_MS + 200, BASE_MS + 1200, 1, false},
+			{BASE_MS + 2500, BASE_MS + 3500, 1, false},
+		},
+		title       = "lossless",
+		clips_dir   = clips,
+		clip_volume = 1,
+	}
+	r := export.export_montage(req, nil, nil, nil)
+	defer export.result_destroy(&r)
+	if !testing.expectf(t, r.ok, "export failed: %s", r.message) {return}
+	got := media_duration(t, r.saved.path)
+	testing.expectf(t, abs(got - 2.0) <= DURATION_SLACK, "duration %v, want 2", got)
+	testing.expect_value(t, file_count(t, clips), 1)
+}
+
+@(test)
+reencoded_montage_applies_speed_mute_and_music :: proc(t: ^testing.T) {
+	dir, made := make_temp(t)
+	if !made {return}
+	defer os.remove_all(dir)
+	segments, generated := make_segments(t, dir)
+	if !generated {return}
+	music := join(dir, "music.m4a")
+	music_argv := []string {
+		"ffmpeg",
+		"-y",
+		"-hide_banner",
+		"-loglevel",
+		"error",
+		"-f",
+		"lavfi",
+		"-i",
+		"sine=frequency=220",
+		"-t",
+		"1",
+		"-c:a",
+		"aac",
+		music,
+	}
+	if _, ok := run_tool(t, music_argv); !ok {return}
+	clips := join(dir, "clips")
+	// 1 s at 2x, 1 s across both segments at 0.5x, and 0.5 s muted at 1x: 0.5 + 2 + 0.5 seconds out.
+	parts := []export.Part {
+		{BASE_MS + 500, BASE_MS + 1500, 2, false},
+		{BASE_MS + 1500, BASE_MS + 2500, 0.5, false},
+		{BASE_MS + 3000, BASE_MS + 3500, 1, true},
+	}
+	req := export.Montage_Request {
+		segments          = segments,
+		parts             = parts,
+		title             = "Ramp Mix",
+		clips_dir         = clips,
+		clip_volume       = 1,
+		music_path        = music,
+		music_volume      = 0.5,
+		music_offset_secs = 0.2,
+	}
+	log := Progress_Log {
+		in_range  = true,
+		monotonic = true,
+	}
+	r := export.export_montage_with(req, {skip_nvenc = true}, log_progress, &log, nil)
+	defer export.result_destroy(&r)
+	if !testing.expectf(t, r.ok, "export failed: %s", r.message) {return}
+	testing.expect(t, strings.has_suffix(r.saved.filename, "_Ramp_Mix.mp4"))
+	got := media_duration(t, r.saved.path)
+	testing.expectf(t, abs(got - 3.0) <= DURATION_SLACK, "duration %v, want 3", got)
+	types := stream_types(t, r.saved.path)
+	testing.expectf(t, strings.contains(types, "video") && strings.contains(types, "audio"), "streams %q", types)
+	testing.expect(t, log.calls > 0 && log.in_range && log.monotonic)
+	testing.expectf(t, log.last > 0.99, "final progress %v", log.last)
+	testing.expect_value(t, file_count(t, clips), 1)
+}
+
+@(test)
+cancel_stops_the_export_and_deletes_its_output :: proc(t: ^testing.T) {
+	dir, made := make_temp(t)
+	if !made {return}
+	defer os.remove_all(dir)
+	segments, generated := make_segments(t, dir)
+	if !generated {return}
+	clips := join(dir, "clips")
+	cancel := false
+	log := Progress_Log {
+		in_range         = true,
+		monotonic        = true,
+		cancel_on_encode = true,
+		cancel           = &cancel,
+	}
+	req := export.Montage_Request {
+		segments    = segments,
+		parts       = []export.Part{{BASE_MS, BASE_MS + 4000, 0.25, false}},
+		title       = "cancelled",
+		clips_dir   = clips,
+		clip_volume = 1,
+	}
+	r := export.export_montage_with(req, {skip_nvenc = true}, log_progress, &log, &cancel)
+	defer export.result_destroy(&r)
+	testing.expect(t, cancel, "the encode stage started")
+	testing.expect(t, r.cancelled && !r.ok)
+	testing.expect_value(t, r.message, "Export cancelled")
+	testing.expect_value(t, file_count(t, clips), 0)
+}

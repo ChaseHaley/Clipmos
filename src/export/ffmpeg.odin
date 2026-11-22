@@ -1,0 +1,380 @@
+#+build windows
+package export
+
+import "base:runtime"
+import "core:fmt"
+import "core:strconv"
+import "core:strings"
+import "clipmos:process"
+
+// Starts every ffmpeg argv: overwrite the output, no banner or stats on stderr (so a failure's stderr
+// is just the error), and progress as key=value lines on stdout. Allocated with `allocator`.
+@(private)
+ffmpeg_argv :: proc(allocator: runtime.Allocator) -> [dynamic]string {
+	argv := make([dynamic]string, allocator)
+	append(&argv, "ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1")
+	return argv
+}
+
+// The speed range export accepts; anything outside is clamped.
+MIN_SPEED :: 0.25
+MAX_SPEED :: 16.0
+
+// One concat demuxer entry: a file, optionally cut to [inpoint, outpoint] seconds into it.
+Concat_Entry :: struct {
+	path:         string,
+	inpoint:      f64,
+	outpoint:     f64,
+	has_inpoint:  bool,
+	has_outpoint: bool,
+}
+
+// One source file's share of a re-encoded part: `length_secs` seconds from `in_secs` into the file.
+Piece :: struct {
+	path:        string,
+	in_secs:     f64,
+	length_secs: f64,
+	// Whether the file has an audio stream; a piece without one gets silence of its length.
+	has_audio:   bool,
+}
+
+Encoder :: enum {
+	Nvenc,
+	X264,
+}
+
+// Everything one re-encoded montage part needs.
+Part_Encode :: struct {
+	pieces:  []Piece,
+	// Already clamped to [MIN_SPEED, MAX_SPEED].
+	speed:   f64,
+	// Clip audio gain in [0, 2]; ignored when muted.
+	volume:  f64,
+	muted:   bool,
+	// The output frame rate as ffprobe reports it ("30/1"); "" keeps the source timing. Every part gets
+	// the same rate, so the parts' H.264 headers match for the stream-copy concat.
+	fps:     string,
+	encoder: Encoder,
+}
+
+/*
+The audio tempo filters for `speed` (clamped to [MIN_SPEED, MAX_SPEED]): atempo only accepts factors
+in [0.5, 2], so larger or smaller speeds become a chain whose factors multiply to the speed, such as
+"atempo=2.0,atempo=2.0,atempo=2.0" for 8. The last factor is printed with up to four decimals and at
+least one. Allocated with `allocator`.
+*/
+atempo_chain :: proc(speed: f64, allocator := context.allocator) -> string {
+	s := clamp(speed, MIN_SPEED, MAX_SPEED)
+	b := strings.builder_make(allocator)
+	for s > 2 {
+		strings.write_string(&b, "atempo=2.0,")
+		s /= 2
+	}
+	for s < 0.5 {
+		strings.write_string(&b, "atempo=0.5,")
+		s /= 0.5
+	}
+	buf: [64]u8
+	strings.write_string(&b, "atempo=")
+	strings.write_string(&b, short_float(buf[:], s))
+	return strings.to_string(b)
+}
+
+// `v` with four decimals, trailing zeros dropped down to one decimal ("2.0", "0.75"), in `buf`.
+@(private)
+short_float :: proc(buf: []u8, v: f64) -> string {
+	s := fmt.bprintf(buf, "%.4f", v)
+	for len(s) > 2 && s[len(s) - 1] == '0' && s[len(s) - 2] != '.' {
+		s = s[:len(s) - 1]
+	}
+	return s
+}
+
+/*
+The seconds an ffmpeg `-progress` line reports as written so far: `out_time_us=<microseconds>`, or
+the older `out_time_ms=`, which despite its name also counts microseconds. Any other line, or "N/A",
+gives ok = false.
+*/
+progress_seconds :: proc(line: string) -> (secs: f64, ok: bool) {
+	value: string
+	switch {
+	case strings.has_prefix(line, "out_time_us="):
+		value = line[len("out_time_us="):]
+	case strings.has_prefix(line, "out_time_ms="):
+		value = line[len("out_time_ms="):]
+	case:
+		return 0, false
+	}
+	micros := strconv.parse_i64(strings.trim_space(value)) or_return
+	return f64(micros) / 1_000_000, true
+}
+
+/*
+The concat demuxer list for `entries`: per entry `file '<path>'`, every ' in the path written as
+'\'' so the quoting survives, then `inpoint`/`outpoint` lines when set. Allocated with `allocator`.
+*/
+concat_list_text :: proc(entries: []Concat_Entry, allocator := context.allocator) -> string {
+	b := strings.builder_make(allocator)
+	for e in entries {
+		strings.write_string(&b, "file '")
+		for i in 0 ..< len(e.path) {
+			if e.path[i] == '\'' {
+				strings.write_string(&b, `'\''`)
+			} else {
+				strings.write_byte(&b, e.path[i])
+			}
+		}
+		strings.write_string(&b, "'\n")
+		if e.has_inpoint {fmt.sbprintf(&b, "inpoint %.3f\n", e.inpoint)}
+		if e.has_outpoint {fmt.sbprintf(&b, "outpoint %.3f\n", e.outpoint)}
+	}
+	return strings.to_string(b)
+}
+
+/*
+The lossless cut of one segment: an input seek to `offset_secs` (so the copy starts at the keyframe
+at or before it), `duration_secs` long, every stream copied. The slice and its formatted numbers are
+allocated with `allocator`; use an arena, the elements are not separately freeable.
+*/
+clip_single_argv :: proc(
+	segment_path: string,
+	offset_secs, duration_secs: f64,
+	out_path: string,
+	allocator := context.allocator,
+) -> []string {
+	argv := ffmpeg_argv(allocator)
+	append(&argv, "-ss", secs3(offset_secs, allocator), "-i", segment_path)
+	append(&argv, "-t", secs3(duration_secs, allocator))
+	append(&argv, "-c", "copy", "-map", "0", "-movflags", "+faststart", out_path)
+	return argv[:]
+}
+
+/*
+Joins the files a concat list names, every stream copied. Used for multi-segment clips (the list
+carries the per-file cut points) and for joining montage parts. Allocated with `allocator`.
+*/
+concat_argv :: proc(list_path, out_path: string, allocator := context.allocator) -> []string {
+	argv := ffmpeg_argv(allocator)
+	append(&argv, "-f", "concat", "-safe", "0", "-i", list_path)
+	append(&argv, "-c", "copy", "-map", "0", "-movflags", "+faststart", out_path)
+	return argv[:]
+}
+
+/*
+The filter graph of one re-encoded part, with outputs [v] and [a]. The pieces are joined, re-timed
+from zero, sped up or slowed down with setpts and the atempo chain, and the video is brought to the
+common frame rate. A muted part's audio, and the audio of a piece without any, is generated silence,
+so every part has the same audio stream for the concat. Allocated with `allocator`.
+*/
+part_filter :: proc(p: Part_Encode, allocator := context.allocator) -> string {
+	b := strings.builder_make(allocator)
+	n := len(p.pieces)
+	for i in 0 ..< n {fmt.sbprintf(&b, "[%d:v:0]", i)}
+	if n > 1 {fmt.sbprintf(&b, "concat=n=%d:v=1:a=0,", n)}
+	fmt.sbprintf(&b, "setpts=(PTS-STARTPTS)/%.4f", p.speed)
+	if p.fps != "" {fmt.sbprintf(&b, ",fps=%s", p.fps)}
+	strings.write_string(&b, "[v];")
+
+	if p.muted {
+		total: f64
+		for piece in p.pieces {total += piece.length_secs}
+		fmt.sbprintf(&b, "%s,atrim=duration=%.3f[a]", SILENCE, total / p.speed)
+		return strings.to_string(b)
+	}
+	for piece, i in p.pieces {
+		if piece.has_audio {
+			fmt.sbprintf(&b, "[%d:a:0]aformat=sample_rates=48000:channel_layouts=stereo[a%d];", i, i)
+		} else {
+			fmt.sbprintf(&b, "%s,atrim=duration=%.3f[a%d];", SILENCE, piece.length_secs, i)
+		}
+	}
+	for i in 0 ..< n {fmt.sbprintf(&b, "[a%d]", i)}
+	if n > 1 {fmt.sbprintf(&b, "concat=n=%d:v=0:a=1,", n)}
+	fmt.sbprintf(&b, "asetpts=PTS-STARTPTS,%s,volume=%.3f[a]", atempo_chain(p.speed, allocator), p.volume)
+	return strings.to_string(b)
+}
+
+// The silent stereo source muted parts and audio-less pieces get.
+@(private)
+SILENCE :: "anullsrc=r=48000:cl=stereo"
+
+/*
+Re-encodes one montage part straight from its source files: each piece is an accurately seeked
+input (`-ss` before `-i`, decoded from the keyframe before), and part_filter does the rest.
+Allocated with `allocator`; use an arena.
+*/
+part_encode_argv :: proc(p: Part_Encode, out_path: string, allocator := context.allocator) -> []string {
+	argv := ffmpeg_argv(allocator)
+	for piece in p.pieces {
+		append(&argv, "-ss", secs3(piece.in_secs, allocator), "-t", secs3(piece.length_secs, allocator))
+		append(&argv, "-i", piece.path)
+	}
+	append(&argv, "-filter_complex", part_filter(p, allocator), "-map", "[v]", "-map", "[a]")
+	switch p.encoder {
+	case .Nvenc:
+		append(&argv, "-c:v", "h264_nvenc", "-preset", "p4", "-cq", "20")
+	case .X264:
+		append(&argv, "-c:v", "libx264", "-preset", "veryfast", "-crf", "20")
+	}
+	append(&argv, "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-ar", "48000")
+	append(&argv, "-movflags", "+faststart", out_path)
+	return argv[:]
+}
+
+/*
+Lays the music under the stitched montage: the music is seeked to `offset_secs`, looped forever,
+scaled by `volume` and mixed with the clip audio without amix's halving (normalize=0), and the
+output stops with the video. A stitched file without audio gets the music alone. The video is
+copied. Allocated with `allocator`; use an arena.
+*/
+music_mix_argv :: proc(
+	stitched_path, music_path: string,
+	volume, offset_secs: f64,
+	stitched_has_audio: bool,
+	out_path: string,
+	allocator := context.allocator,
+) -> []string {
+	filter: string
+	if stitched_has_audio {
+		filter = fmt.aprintf(
+			"[1:a]volume=%.3f[bg];[0:a][bg]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[aout]",
+			volume,
+			allocator = allocator,
+		)
+	} else {
+		filter = fmt.aprintf("[1:a]volume=%.3f[aout]", volume, allocator = allocator)
+	}
+	argv := ffmpeg_argv(allocator)
+	append(&argv, "-i", stitched_path)
+	append(&argv, "-ss", secs3(offset_secs, allocator), "-stream_loop", "-1", "-i", music_path)
+	append(&argv, "-filter_complex", filter, "-map", "0:v:0", "-map", "[aout]")
+	append(&argv, "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart")
+	append(&argv, out_path)
+	return argv[:]
+}
+
+// `v` seconds as ffmpeg gets them, with three decimals; allocated with `allocator`.
+@(private)
+secs3 :: proc(v: f64, allocator: runtime.Allocator) -> string {
+	return fmt.aprintf("%.3f", v, allocator = allocator)
+}
+
+// Turns ffmpeg's progress into overall export progress. The export is split into stages with
+// weights (roughly the seconds of media each writes); a stage's own fraction is its output seconds
+// so far over the seconds it is expected to write.
+@(private)
+Tracker :: struct {
+	callback:      Progress_Proc,
+	user:          rawptr,
+	total_weight:  f64,
+	done_weight:   f64,
+	stage:         string,
+	stage_weight:  f64,
+	expected_secs: f64,
+}
+
+@(private)
+tracker_begin :: proc(t: ^Tracker, stage: string, weight, expected_secs: f64) {
+	t.stage, t.stage_weight, t.expected_secs = stage, weight, expected_secs
+	tracker_report(t, 0)
+}
+
+@(private)
+tracker_end :: proc(t: ^Tracker) {
+	t.done_weight += t.stage_weight
+	t.stage_weight = 0
+}
+
+@(private)
+tracker_report :: proc(t: ^Tracker, stage_fraction: f64) {
+	if t.callback == nil || t.total_weight <= 0 {return}
+	fraction := (t.done_weight + t.stage_weight * clamp(stage_fraction, 0, 1)) / t.total_weight
+	t.callback(clamp(fraction, 0, 1), t.stage, t.user)
+}
+
+// process.run's line callback; `user` is the ^Tracker.
+@(private)
+tracker_line :: proc(line: string, user: rawptr) {
+	t := (^Tracker)(user)
+	secs, ok := progress_seconds(line)
+	if !ok || t.expected_secs <= 0 {return}
+	tracker_report(t, secs / t.expected_secs)
+}
+
+@(private)
+Outcome :: enum {
+	Ok,
+	// ffmpeg could not be started.
+	Spawn_Failed,
+	// ffmpeg, or a step around it, failed.
+	Failed,
+	Cancelled,
+}
+
+/*
+Runs one ffmpeg command, feeding its progress to `tracker` and killing it when `cancel` turns true.
+`detail` is the reason for a spawn failure or ffmpeg's trimmed stderr for a failed run, allocated
+with `scratch`, which also holds the run's output.
+*/
+@(private, require_results)
+run_ffmpeg :: proc(
+	argv: []string,
+	tracker: ^Tracker,
+	cancel: ^bool,
+	scratch: runtime.Allocator,
+) -> (
+	outcome: Outcome,
+	detail: string,
+) {
+	options := process.Run_Options {
+		cancel  = cancel,
+		on_line = tracker_line,
+		user    = tracker,
+	}
+	result, err := process.run(argv, options, scratch)
+	if err != .None {return .Spawn_Failed, spawn_error_text(err)}
+	if result.cancelled {return .Cancelled, ""}
+	if result.exit_code != 0 {return .Failed, strings.trim_space(result.stderr)}
+	tracker_report(tracker, 1)
+	return .Ok, ""
+}
+
+// Why a program could not be run, for "Failed to run ffmpeg: <reason>".
+@(private)
+spawn_error_text :: proc(err: process.Error) -> string {
+	switch err {
+	case .None:
+		return ""
+	case .Not_Found:
+		return "the program was not found on PATH"
+	case .Start_Failed:
+		return "Windows could not start it"
+	case .Io:
+		return "reading its output failed"
+	}
+	return ""
+}
+
+/*
+The user-facing message for a run that did not succeed: `spawn_prefix` + reason when it could not
+start, `failed_prefix` + stderr when it failed, the cancel text when cancelled. Allocated with
+`scratch`.
+*/
+@(private)
+describe :: proc(
+	outcome: Outcome,
+	detail, spawn_prefix, failed_prefix: string,
+	scratch: runtime.Allocator,
+) -> string {
+	switch outcome {
+	case .Ok:
+		return ""
+	case .Spawn_Failed:
+		return strings.concatenate({spawn_prefix, detail}, scratch)
+	case .Failed:
+		return strings.concatenate({failed_prefix, detail}, scratch)
+	case .Cancelled:
+		return CANCELLED_MESSAGE
+	}
+	return ""
+}
