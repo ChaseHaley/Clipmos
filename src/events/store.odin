@@ -5,6 +5,7 @@ import "core:encoding/json"
 import "core:io"
 import "core:os"
 import "core:strings"
+import "clipmos:fsx"
 
 // The most events the store keeps; adding beyond it drops the oldest.
 STORE_CAP :: 2000
@@ -60,9 +61,9 @@ store_load :: proc(s: ^Store, path: string, allocator := context.allocator) {
 	s.changed = false
 }
 
-// Writes the store to its path as a pretty-printed JSON array: first to "<path>.tmp", then replacing
-// the file, so a crash mid-write never truncates the history. Clears `changed` on success; false when
-// the store has no path or the write or replace failed (the store keeps `changed` then).
+// Writes the store to its path as a pretty-printed JSON array with fsx.write_atomic, so a crash
+// mid-write never truncates the history. Clears `changed` on success; false when the store has no path
+// or the write failed (the store keeps `changed` then).
 @(require_results)
 store_save :: proc(s: ^Store) -> bool {
 	if s.path == "" {
@@ -70,12 +71,7 @@ store_save :: proc(s: ^Store) -> bool {
 	}
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	text := store_to_json(s.events[:], context.temp_allocator)
-	temp_path := strings.concatenate({s.path, ".tmp"}, context.temp_allocator)
-	if os.write_entire_file(temp_path, text) != nil {
-		return false
-	}
-	if os.rename(temp_path, s.path) != nil {
-		_ = os.remove(temp_path)
+	if ok, _ := fsx.write_atomic(s.path, transmute([]u8)text); !ok {
 		return false
 	}
 	s.changed = false

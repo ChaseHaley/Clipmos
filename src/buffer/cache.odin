@@ -8,6 +8,7 @@ import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:time"
+import "clipmos:fsx"
 import "clipmos:process"
 
 /*
@@ -81,8 +82,8 @@ cache_load :: proc(c: ^Probe_Cache, path: string) {
 /*
 Writes the cache to `path` as a JSON array sorted by file name, first dropping the entries whose file
 no longer exists in the folder the last scan listed. Nothing is written when nothing changed since the
-last load or save. The file is written next to `path` and renamed over it, so a crash never leaves a
-half-written cache; a failed write leaves the cache marked changed so the next save tries again.
+last load or save. The file is written with fsx.write_atomic, so a crash never leaves a half-written
+cache; a failed write leaves the cache marked changed so the next save tries again.
 */
 cache_save :: proc(c: ^Probe_Cache, path: string) {
 	allocator := cache_allocator(c)
@@ -120,16 +121,7 @@ cache_save :: proc(c: ^Probe_Cache, path: string) {
 	defer delete(data, allocator)
 	if marshal_err != nil {return}
 
-	temp_path := strings.concatenate({path, ".tmp"}, allocator)
-	defer delete(temp_path, allocator)
-	if os.write_entire_file(temp_path, data) != nil {
-		_ = os.remove(temp_path)
-		return
-	}
-	if os.rename(temp_path, path) != nil {
-		_ = os.remove(temp_path)
-		return
-	}
+	if ok, _ := fsx.write_atomic(path, data); !ok {return}
 	c.changed = false
 }
 

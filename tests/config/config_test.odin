@@ -215,7 +215,7 @@ test_save_clamps_and_replaces_file :: proc(t: ^testing.T) {
 	defer config.config_destroy(&loaded)
 	testing.expect_value(t, loaded.segment_seconds, 15)
 
-	temp_file := strings.concatenate({f.paths.data_dir, `\clipmos_config.json.tmp`})
+	temp_file := strings.concatenate({f.paths.config_file, ".tmp"})
 	defer delete(temp_file)
 	testing.expect(t, !os.exists(temp_file), "temporary file left behind")
 }

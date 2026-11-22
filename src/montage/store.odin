@@ -4,6 +4,7 @@ import "base:runtime"
 import "core:encoding/json"
 import "core:os"
 import "core:strings"
+import "clipmos:fsx"
 
 // The shape of montage.json: every Montage field except the changed flag.
 @(private = "file")
@@ -72,8 +73,8 @@ montage_load :: proc(m: ^Montage, path: string) {
 	}
 }
 
-// Writes the montage to path atomically (a temporary file renamed over the old one), creating the
-// directory if needed, and clears m.changed on success.
+// Writes the montage to path with fsx.write_atomic, which creates the directory if needed, and clears
+// m.changed on success.
 @(require_results)
 montage_save :: proc(m: ^Montage, path: string) -> bool {
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
@@ -90,16 +91,7 @@ montage_save :: proc(m: ^Montage, path: string) -> bool {
 	if marshal_err != nil {
 		return false
 	}
-	// The directory usually exists already, which make_directory_all reports as an error; a real failure
-	// shows up when the file is written.
-	_ = os.make_directory_all(os.dir(path))
-	temp_path := strings.concatenate({path, ".tmp"}, context.temp_allocator)
-	if os.write_entire_file(temp_path, data) != nil {
-		_ = os.remove(temp_path)
-		return false
-	}
-	if os.rename(temp_path, path) != nil {
-		_ = os.remove(temp_path)
+	if ok, _ := fsx.write_atomic(path, data); !ok {
 		return false
 	}
 	m.changed = false

@@ -7,6 +7,7 @@ import "base:runtime"
 import "core:encoding/json"
 import "core:os"
 import "core:strings"
+import "clipmos:fsx"
 
 DEFAULT_OBS_HOST :: "127.0.0.1"
 DEFAULT_OBS_PORT :: 4455
@@ -91,10 +92,9 @@ config_load :: proc(paths: Paths, allocator := context.allocator) -> Config {
 	return c
 }
 
-// Writes c, clamped, to paths.config_file as 2-space pretty JSON in field order. The file is written to a
-// temporary file beside it and renamed over the old one, so a failed save leaves the old file intact. The
-// buffer, clips and data folders are created first (errors ignored). On failure, message is a static
-// sentence for the user.
+// Writes c, clamped, to paths.config_file as 2-space pretty JSON in field order, with fsx.write_atomic,
+// so a failed save leaves the old file intact. The buffer, clips and data folders are created first
+// (errors ignored). On failure, message is a static sentence for the user.
 @(require_results)
 config_save :: proc(c: Config, paths: Paths) -> (message: string, ok: bool) {
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
@@ -104,14 +104,8 @@ config_save :: proc(c: Config, paths: Paths) -> (message: string, ok: bool) {
 	ensure_dirs(clamped, paths)
 
 	text := encode(clamped, context.temp_allocator)
-	temp_file := join_path(paths.data_dir, "clipmos_config.json.tmp", context.temp_allocator)
-	if os.write_entire_file(temp_file, text) != nil {
-		_ = os.remove(temp_file)
-		return "Could not write the settings file.", false
-	}
-	if os.rename(temp_file, paths.config_file) != nil {
-		_ = os.remove(temp_file)
-		return "Could not replace the settings file.", false
+	if saved, wrote := fsx.write_atomic(paths.config_file, transmute([]u8)text); !saved {
+		return wrote ? "Could not replace the settings file." : "Could not write the settings file.", false
 	}
 	return "", true
 }
