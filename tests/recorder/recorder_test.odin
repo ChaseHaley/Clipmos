@@ -133,7 +133,13 @@ join :: proc(dir, name: string) -> string {
 }
 
 @(private = "file")
-rig_start :: proc(t: ^testing.T, r: ^Rig, options: recorder.Options, split_supported := true) -> bool {
+rig_start :: proc(
+	t: ^testing.T,
+	r: ^Rig,
+	options: recorder.Options,
+	split_supported := true,
+	auto_record := true,
+) -> bool {
 	root, dir_err := os.make_directory_temp("", "clipmos_recorder_*", context.allocator)
 	if !testing.expectf(t, dir_err == nil, "temp dir: %v", dir_err) {return false}
 	r.root = root
@@ -164,7 +170,7 @@ rig_start :: proc(t: ^testing.T, r: ^Rig, options: recorder.Options, split_suppo
 		rolling_minutes       = 120,
 		segment_seconds       = 60,
 		gsi_port              = 3073,
-		auto_record           = true,
+		auto_record           = auto_record,
 		auto_launch_obs       = false,
 		auto_stop_delay_secs  = 0,
 		watched_games         = watched,
@@ -452,4 +458,47 @@ service_commands_split_now_reconnect_and_reply :: proc(t: ^testing.T) {
 		drain(t, &r)
 	}
 	testing.expect(t, r.snapshots > before, "Cmd_Rescan posted no snapshot")
+}
+
+// Stops the service now (so the test can look at OBS afterwards); rig_stop then skips it.
+@(private = "file")
+stop_service :: proc(r: ^Rig) {
+	recorder.service_stop(&r.service)
+	r.service_started = false
+}
+
+@(test)
+service_stop_ends_a_recording_the_auto_recorder_owns :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, 60 * time.Second)
+	r: Rig
+	if !rig_start(t, &r, {tick = 50 * time.Millisecond, split_every = time.Hour}) {
+		rig_stop(t, &r)
+		return
+	}
+	defer rig_stop(t, &r)
+
+	if !testing.expect(t, wait_until(t, &r, is_recording), "the auto-recorder never started OBS") {return}
+	testing.expect(t, wait_until(t, &r, saw_recording_snapshot), "no snapshot showed the auto recording")
+	stop_service(&r)
+	testing.expect(t, !fake_obs.recording(&r.fake), "an auto-started recording outlived the service")
+}
+
+@(test)
+service_stop_leaves_a_user_recording_running :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, 60 * time.Second)
+	r: Rig
+	// Auto-record is off, so the only recording is the one the user starts.
+	if !rig_start(t, &r, {tick = 50 * time.Millisecond, split_every = time.Hour}, auto_record = false) {
+		rig_stop(t, &r)
+		return
+	}
+	defer rig_stop(t, &r)
+
+	recorder.service_post(&r.service, recorder.Cmd_Connect{})
+	testing.expect(t, wait_until(t, &r, connected_notice), "Cmd_Connect posted no success notice")
+	recorder.service_post(&r.service, recorder.Cmd_Start{})
+	if !testing.expect(t, wait_until(t, &r, is_recording), "Cmd_Start did not start OBS") {return}
+	testing.expect_value(t, recorder.service_auto(&r.service).state, recorder.Auto_State.Idle)
+	stop_service(&r)
+	testing.expect(t, fake_obs.recording(&r.fake), "service_stop stopped a recording the user started")
 }

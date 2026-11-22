@@ -230,7 +230,9 @@ service_auto :: proc(s: ^Service) -> Auto {
 
 /*
 Stops the thread after its current tick or command, joins it, saves the probe cache and frees
-everything, including untaken inbox messages and unrun commands. The OBS recording is left as it is.
+everything, including untaken inbox messages and unrun commands. Before the thread exits it stops an
+OBS recording the auto-recorder owns (nobody would prune the buffer once Clipmos is gone); a recording
+the user started is left running.
 */
 service_stop :: proc(s: ^Service) {
 	context.allocator = s.allocator
@@ -313,6 +315,17 @@ service_run :: proc(s: ^Service) {
 		}
 		free_all(context.temp_allocator)
 	}
+	stop_owned_recording(s)
+}
+
+// Stops the recording if the auto-recorder started it and OBS is reachable; the request timeout bounds it.
+@(private)
+stop_owned_recording :: proc(s: ^Service) {
+	sync.mutex_lock(&s.state_mutex)
+	defer sync.mutex_unlock(&s.state_mutex)
+	owned := s.auto.state == .Recording || s.auto.state == .Game_Exited
+	if !owned || !obs.client_connected(&s.client) {return}
+	if obs.stop_recording(&s.client) == .None {s.auto = {}}
 }
 
 // Waits until a command is queued, the tick is due or a stop is requested, then moves the queued

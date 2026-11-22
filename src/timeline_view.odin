@@ -7,6 +7,7 @@ package main
 
 import "core:fmt"
 import "core:math"
+import "core:slice"
 import "core:strings"
 import "cosmos:ui"
 import "clipmos:events"
@@ -325,12 +326,19 @@ Timeline_Marker :: struct {
 	kind:    events.Kind,
 	tier:    events.Tier,
 	tag:     string,
+	// Index into this frame's scoped events.
+	event:   int,
+	// Drawn icon-only because its full pill would overlap a marker placed before it.
+	compact: bool,
 	hovered: bool,
 }
 
 // timeline_draw_markers draws one marker per scoped event that falls on the buffer (so the filter chips and
 // the selected session filter them too, E32), with the hovered one enlarged on top and its tooltip; a click
-// seeks five seconds before the event (E21).
+// seeks five seconds before the event (E21). In a cluster, markers are placed highest tier first (earliest
+// first within a tier); one whose full pill would overlap an already placed marker drops its tag, so tags
+// never draw over each other. Lower tiers draw first, each group in its own layer, so higher tiers sit on
+// top.
 @(private = "file")
 timeline_draw_markers :: proc(a: ^App, clip: Rect, track: Rect, modal: bool) {
 	tl := &a.timeline
@@ -338,9 +346,8 @@ timeline_draw_markers :: proc(a: ^App, clip: Rect, track: Rect, modal: bool) {
 	first_ms, last_ms := items[0].start_ms, items[len(items) - 1].end_ms
 	scoped := services_scoped_events(a)
 	markers := make([dynamic]Timeline_Marker, 0, len(scoped), context.temp_allocator)
-	hover: Id
 	centre_y := track.y + track.height * 0.56
-	for e in scoped {
+	for e, index in scoped {
 		if e.kind == .Session_Change || e.timestamp_ms < first_ms || e.timestamp_ms > last_ms {
 			continue
 		}
@@ -350,39 +357,92 @@ timeline_draw_markers :: proc(a: ^App, clip: Rect, track: Rect, modal: bool) {
 		}
 		tier := events.kind_tier(e.kind)
 		tag := events.kind_tag(e.kind)
-		h, pad, icon := timeline_marker_metrics(a, tier)
-		w := pad * 2 + icon
-		if tag != "" {
-			w += dp(a, 3) + text_width(a, tag, .Tiny)
+		m := Timeline_Marker {
+			kind  = e.kind,
+			tier  = tier,
+			tag   = tag,
+			event = index,
 		}
-		w = max(w, dp(a, 19))
-		rect := Rect{math.round(x - w / 2), math.round(centre_y - h / 2), w, h}
-		id := id_of(e.id)
-		if tl.hover_marker == id {
-			rect = timeline_scale_rect(rect, 1.25)
-		}
-		hit := interact(a, id, rect, .Hand)
-		if !modal {
-			timeline_marker_input(a, e, id, rect, hit, &hover)
-		}
-		append(&markers, Timeline_Marker{rect, e.kind, tier, tag, tl.hover_marker == id})
+		m.rect = timeline_marker_rect(a, x, centre_y, tier, tag)
+		append(&markers, m)
 	}
-	tl.hover_marker = hover
-	// Markers draw over the ruler; the hovered one gets its own later layer so it sits on top.
-	layer_push(a, clip)
-	for m in markers {
-		if !m.hovered {
-			timeline_draw_marker(a, m)
+	// Higher tiers claim their room first; the stable sort keeps time order within a tier.
+	slice.stable_sort_by(markers[:], proc(x, y: Timeline_Marker) -> bool {return x.tier > y.tier})
+	gap := dp(a, 2)
+	for &m, i in markers {
+		if m.tag == "" {
+			continue
+		}
+		for placed in markers[:i] {
+			r := placed.rect
+			if m.rect.x < r.x + r.width + gap && r.x < m.rect.x + m.rect.width + gap {
+				m.compact = true
+				break
+			}
 		}
 	}
-	layer_pop(a)
+	for &m in markers {
+		id := id_of(scoped[m.event].id)
+		m.hovered = tl.hover_marker == id
+		x := m.rect.x + m.rect.width / 2
+		if m.hovered {
+			m.rect = timeline_scale_rect(timeline_marker_rect(a, x, centre_y, m.tier, m.tag), 1.25)
+			m.compact = false
+		} else if m.compact {
+			m.rect = timeline_marker_rect(a, x, centre_y, m.tier, "")
+		}
+	}
+	// Register hits and draw in stacking order: by tier, icon-only before tagged, the hovered one last.
+	hover: Id
+	for tier in events.Tier {
+		for compact in ([2]bool{true, false}) {
+			pushed := false
+			for m in markers {
+				if m.tier != tier || m.compact != compact || m.hovered {
+					continue
+				}
+				if !pushed {
+					layer_push(a, clip)
+					pushed = true
+				}
+				timeline_marker_place(a, scoped[m.event], m, modal, &hover)
+			}
+			if pushed {
+				layer_pop(a)
+			}
+		}
+	}
 	for m in markers {
 		if m.hovered {
 			layer_push(a, clip)
-			timeline_draw_marker(a, m)
+			timeline_marker_place(a, scoped[m.event], m, modal, &hover)
 			layer_pop(a)
 		}
 	}
+	tl.hover_marker = hover
+}
+
+// timeline_marker_rect is a marker pill centred on x: icon plus the short tag, or icon only for "".
+@(private = "file")
+timeline_marker_rect :: proc(a: ^App, x, centre_y: f32, tier: events.Tier, tag: string) -> Rect {
+	h, pad, icon := timeline_marker_metrics(a, tier)
+	w := pad * 2 + icon
+	if tag != "" {
+		w += dp(a, 3) + text_width(a, tag, .Tiny)
+	}
+	w = max(w, dp(a, 19))
+	return {math.round(x - w / 2), math.round(centre_y - h / 2), w, h}
+}
+
+// timeline_marker_place registers a marker's hit region, runs its input and draws it.
+@(private = "file")
+timeline_marker_place :: proc(a: ^App, e: events.Event, m: Timeline_Marker, modal: bool, hover: ^Id) {
+	id := id_of(e.id)
+	hit := interact(a, id, m.rect, .Hand)
+	if !modal {
+		timeline_marker_input(a, e, id, m.rect, hit, hover)
+	}
+	timeline_draw_marker(a, m)
 }
 
 // timeline_marker_input gives a marker its tooltip `<label> (<clock>)` and seeks five seconds before the
@@ -430,11 +490,11 @@ timeline_draw_marker :: proc(a: ^App, m: Timeline_Marker) {
 	pad *= scale
 	icon = math.round(icon * scale)
 	icon_r := Rect{m.rect.x + pad, math.round(m.rect.y + (m.rect.height - icon) / 2), icon, icon}
-	if m.tag == "" {
+	if m.tag == "" || m.compact {
 		icon_r.x = math.round(m.rect.x + (m.rect.width - icon) / 2)
 	}
 	glyph_draw(a, event_glyph(m.kind), icon_r, color)
-	if m.tag != "" {
+	if m.tag != "" && !m.compact {
 		tag_x := icon_r.x + icon + dp(a, 3)
 		tag_r := Rect{tag_x, m.rect.y, m.rect.x + m.rect.width - pad - tag_x + dp(a, 2), m.rect.height}
 		text(a, tag_r, m.tag, .Tiny, pal.text)
