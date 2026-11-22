@@ -5,6 +5,7 @@ import "core:c"
 import "core:fmt"
 import "core:log"
 import "core:strings"
+import win "core:sys/windows"
 import "cosmos:host"
 
 // How a player decodes and where its sound goes.
@@ -64,6 +65,8 @@ Player :: struct {
 	// The texture and size the last frame went to; a different one needs a frame even when none is due.
 	target:      rawptr,
 	target_size: [2]int,
+	// player_load ran, so audio output may have started; see player_destroy.
+	had_media:   bool,
 }
 
 // The properties a player observes; each value is the reply_userdata of its Property_Change events.
@@ -191,7 +194,15 @@ player_create :: proc(
 // device's immediate context.
 player_destroy :: proc(p: ^Player) {
 	if p.render != nil {lib.render_context_free(p.render)}
-	if p.handle != nil {lib.terminate_destroy(p.handle)}
+	if p.handle != nil {
+		// Once mpv's WASAPI audio output has started, mpv_terminate_destroy releases one COM reference on
+		// the calling thread that it never took. On the UI thread that is a reference to the single-threaded
+		// apartment platform.init opened with OleInitialize, so a destroy or two would close it and break
+		// OLE (drag and drop, RevokeDragDrop at exit). One CoInitializeEx here is exactly the reference mpv
+		// releases, so it is never uninitialized; S_FALSE and RPC_E_CHANGED_MODE are as good as S_OK.
+		if p.had_media {_ = win.CoInitializeEx(nil, .APARTMENTTHREADED)}
+		lib.terminate_destroy(p.handle)
+	}
 	delete(p.state.path, p.allocator)
 	p^ = {}
 }
@@ -199,6 +210,7 @@ player_destroy :: proc(p: ^Player) {
 // Plays `url`, a file path or an edl:// URL from edl_url, in place of whatever plays now. The pause state
 // carries over, so a paused player shows the new file's first frame.
 player_load :: proc(p: ^Player, url: string) {
+	p.had_media = p.handle != nil
 	player_command(p, "loadfile", url, "replace")
 }
 

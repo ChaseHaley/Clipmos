@@ -105,6 +105,14 @@ run_scenario :: proc(t: ^testing.T, root, media: string, scenario: Scenario) {
 	pump(a, 3, nil)
 	switch scenario {
 	case .Buffer_Empty:
+		// A message too long for one line wraps on its card rather than eliding.
+		app.notify(
+			a,
+			.Error,
+			"OBS error: could not connect to ws://127.0.0.1:4455 because the connection was refused by the " +
+			"remote host; check that OBS is running, that its WebSocket server is enabled in Tools, and " +
+			"that the port and password in Clipmos Settings match the ones OBS shows there.",
+		)
 	case .Settings:
 		app.settings_open(a)
 	case .Confirm:
@@ -135,7 +143,9 @@ run_scenario :: proc(t: ^testing.T, root, media: string, scenario: Scenario) {
 			app.timeline_menu_open(a, {f32(a.width) / 2, f32(a.height) - 120 * a.scale}, target)
 		case .Zoomed:
 			app.timeline_zoom(a, 6, app.viewer_position_secs(a))
-		case .Buffer_Empty, .Buffer_Loaded, .Settings, .Confirm, .Editor:
+		case .Buffer_Loaded:
+			app.notify(a, .Success, "Selected Round 1")
+		case .Buffer_Empty, .Settings, .Confirm, .Editor:
 		}
 	case .Editor:
 		if !load_scene(t, a, media) {return}

@@ -284,7 +284,8 @@ text_lines :: proc(a: ^App, r: Rect, s: string, kind: Text_Kind, color: [4]f32, 
 	for {
 		start, end, ok := ui.wrap_next(&lines)
 		if !ok {break}
-		if draw {_ = ui.draw_text(t, &a.list, s[start:end], r.x, y + t.ascent, color, r.width)}
+		// The line fits by wrap's own measure; the extra pixel keeps a sub-pixel difference from eliding it.
+		if draw {_ = ui.draw_text(t, &a.list, s[start:end], r.x, y + t.ascent, color, r.width + 1)}
 		y += t.line_height
 	}
 	return y - r.y

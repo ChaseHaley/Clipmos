@@ -183,38 +183,45 @@ confirm_run :: proc(a: ^App) {
 	confirm_release(a)
 }
 
-// The tooltip's distance from the pointer and its widest, in DIPs.
+// The tooltip's distance from the pointer, its widest before it wraps and its vertical padding, in DIPs.
 @(private = "file")
 TOOLTIP_OFFSET :: 16
 @(private = "file")
-TOOLTIP_MAX_WIDTH :: 360
+TOOLTIP_MAX_WIDTH :: 320
+@(private = "file")
+TOOLTIP_PADDING_Y :: 4
 
-// The tooltip of the control the pointer rests on: a small card below and right of the pointer, above it
-// near the window's bottom, kept inside the window.
+// The tooltip of the control the pointer rests on: a card sized to its whole text, wrapped beyond
+// TOOLTIP_MAX_WIDTH, below and right of the pointer (above it near the window's bottom), moved to stay
+// inside the window rather than shrunk.
 @(private = "file")
 tooltip_draw :: proc(a: ^App) {
 	label := tooltip_text(a)
 	if label == "" {return}
 	inset := ui.CONTROL_INSET * a.scale
 	margin := dp(a, ui.SPACE_1)
-	width := min(text_width(a, label, .Small) + 2 * inset, dp(a, TOOLTIP_MAX_WIDTH), f32(a.width) - 2 * margin)
-	height := dp(a, ui.HEIGHT_COMPACT)
+	room := min(dp(a, TOOLTIP_MAX_WIDTH), f32(a.width) - 2 * margin) - 2 * inset
+	content, lines := overlay_measure(a, label, .Small, room)
+	width := content + 2 * inset
+	height := max(dp(a, ui.HEIGHT_COMPACT), lines + 2 * dp(a, TOOLTIP_PADDING_Y))
 	offset := dp(a, TOOLTIP_OFFSET)
 	x := a.ui.pointer.x + offset / 2
 	y := a.ui.pointer.y + offset
 	if y + height > f32(a.height) - margin {y = a.ui.pointer.y - offset / 2 - height}
 	x = clamp(x, margin, max(margin, f32(a.width) - margin - width))
 	y = clamp(y, margin, max(margin, f32(a.height) - margin - height))
-	card := Rect{math.round(x), math.round(y), math.round(width), height}
+	card := Rect{math.round(x), math.round(y), width, height}
 	layer_push(a, {0, 0, f32(a.width), f32(a.height)})
 	defer layer_pop(a)
 	_ = ui.panel_draw(&a.list, ui.popover_panel(card, a.scale), a.theme)
 	layer_push(a, card)
-	text(a, rect_inset(card, inset, 0), label, .Small, a.colors.text)
+	body := Rect{card.x + inset, card.y + (height - lines) / 2, content, lines}
+	overlay_text(a, body, label, .Small, a.colors.text, .Left)
 	layer_pop(a)
 }
 
-// The toast's distance from the window's bottom and its padding, in DIPs.
+// The toast's distance from the window's bottom and its padding, and how far its widest stays from the
+// window's sides, in DIPs.
 @(private = "file")
 TOAST_BOTTOM :: 14
 @(private = "file")
@@ -225,38 +232,64 @@ TOAST_PADDING_Y :: 7
 TOAST_DOT :: 6
 @(private = "file")
 TOAST_DOT_GAP :: 8
+@(private = "file")
+TOAST_SIDE_MARGIN :: 24
 
-// The toast: a pill at the bottom centre over everything, modals included.
+// The toast at the bottom centre over everything, modals included: a pill sized to its whole message, which
+// wraps onto more lines (on a rounded card) once it would pass the window's side margins.
 @(private = "file")
 toast_draw :: proc(a: ^App) {
 	o := &a.overlays
-	t := &a.ui.styles[.Body]
 	dot := o.toast_kind != .Info
 	padding_x := dp(a, TOAST_PADDING_X)
-	content := text_width(a, o.toast_text, .Body)
-	if dot {content += dp(a, TOAST_DOT + TOAST_DOT_GAP)}
-	width := min(content + 2 * padding_x, f32(a.width) - 2 * dp(a, ui.SPACE_4))
-	height := t.line_height + 2 * dp(a, TOAST_PADDING_Y)
-	pill_rect := Rect {
+	lead := dot ? dp(a, TOAST_DOT + TOAST_DOT_GAP) : 0
+	room := f32(a.width) - 2 * dp(a, TOAST_SIDE_MARGIN) - 2 * padding_x - lead
+	content, lines := overlay_measure(a, o.toast_text, .Body, room)
+	width := content + lead + 2 * padding_x
+	height := lines + 2 * dp(a, TOAST_PADDING_Y)
+	card := Rect {
 		math.round((f32(a.width) - width) / 2),
 		f32(a.height) - dp(a, TOAST_BOTTOM) - height,
-		math.round(width),
+		width,
 		height,
 	}
+	single := lines <= a.ui.styles[.Body].line_height
 	layer_push(a, {0, 0, f32(a.width), f32(a.height)})
 	defer layer_pop(a)
-	panel := ui.popover_panel(pill_rect, a.scale)
-	panel.radius = ui.pill_radius(pill_rect)
+	panel := ui.popover_panel(card, a.scale)
+	if single {panel.radius = ui.pill_radius(card)}
 	_ = ui.panel_draw(&a.list, panel, a.theme)
-	inner := rect_inset(pill_rect, padding_x, 0)
+	x := card.x + padding_x
 	if dot {
 		size := dp(a, TOAST_DOT)
-		mark := Rect{inner.x, math.round(inner.y + (inner.height - size) / 2), size, size}
+		line := a.ui.styles[.Body].line_height
+		mark := Rect{x, math.round(card.y + dp(a, TOAST_PADDING_Y) + (line - size) / 2), size, size}
 		color := o.toast_kind == .Error ? a.colors.danger : a.colors.success
 		fill(a, mark, color, ui.pill_radius(mark))
-		_ = cut_left(&inner, dp(a, TOAST_DOT + TOAST_DOT_GAP))
 	}
-	layer_push(a, pill_rect)
-	text(a, inner, o.toast_text, .Body, a.colors.text, .Center)
+	layer_push(a, card)
+	body := Rect{x + lead, card.y + dp(a, TOAST_PADDING_Y), content, lines}
+	overlay_text(a, body, o.toast_text, .Body, a.colors.text, .Center)
 	layer_pop(a)
+}
+
+// The width `s` takes in `kind`, whole when it fits on one line of `room` pixels and wrapped to `room`
+// otherwise, and the height of its lines. The width is rounded up to whole pixels so drawing it never elides.
+@(private = "file")
+overlay_measure :: proc(a: ^App, s: string, kind: Text_Kind, room: f32) -> (width, height: f32) {
+	room_px := max(1, math.floor(room))
+	single := math.ceil(text_width(a, s, kind)) + 1
+	if single <= room_px {return single, a.ui.styles[kind].line_height}
+	return room_px, text_wrap_height(a, room_px, s, kind)
+}
+
+// Draws `s` in the block overlay_measure sized: one aligned line when it is one line tall, wrapped lines
+// from the top otherwise.
+@(private = "file")
+overlay_text :: proc(a: ^App, r: Rect, s: string, kind: Text_Kind, color: [4]f32, align: Align) {
+	if r.height <= a.ui.styles[kind].line_height {
+		text(a, r, s, kind, color, align)
+		return
+	}
+	_ = text_wrap(a, r, s, kind, color)
 }

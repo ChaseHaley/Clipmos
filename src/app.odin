@@ -31,6 +31,9 @@ Rect :: render.Rect
 App_Options :: struct {
 	paths:    config.Paths,
 	services: bool,
+	// Never shows the window, for diagnosis harnesses on the real Win32 platform that must not appear on
+	// the user's desktop. The headless platform has no desktop to show it on.
+	hidden:   bool,
 }
 
 // The whole application. The UI thread owns every field; the services' threads only reach it through their

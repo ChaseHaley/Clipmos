@@ -99,7 +99,7 @@ app_init :: proc(a: ^App, driver: render.Driver, options: App_Options) -> bool {
 	if platform.init(&a.desktop, "Clipmos") != .Primary {return false}
 	window, window_error := platform.window_create(
 		&a.desktop,
-		{title = "Clipmos", width = WINDOW_WIDTH, height = WINDOW_HEIGHT},
+		{title = "Clipmos", width = WINDOW_WIDTH, height = WINDOW_HEIGHT, hidden = options.hidden},
 	)
 	if window_error != .None {return false}
 	a.window, a.driver = window, driver
@@ -153,8 +153,18 @@ app_init :: proc(a: ^App, driver: render.Driver, options: App_Options) -> bool {
 	return true
 }
 
-// Stops every area, then frees the data, the graphics and the window, whatever app_init got to.
+// Closes the window, stops every area, then frees the data, the graphics and the platform, whatever app_init
+// got to. The window goes first because destroying an mpv player that played sound (libmpv's WASAPI output)
+// releases one more COM reference on the UI thread than it took, which tears down the apartment OLE opened in
+// platform.init: a drop target revoked afterwards fails with RPC_E_WRONG_THREAD (0x8001010e), while one
+// revoked before the players go succeeds.
 app_destroy :: proc(a: ^App) {
+	host.surface_release(&a.surface)
+	if a.window != 0 {
+		window_min_remove(a)
+		if platform.window_destroy(&a.desktop, a.window) != .None {log.error("closing the window failed")}
+		a.window = 0
+	}
 	if a.started {
 		services_destroy(a)
 		jobs_destroy(a)
@@ -182,12 +192,10 @@ app_destroy :: proc(a: ^App) {
 		font.system_destroy(a.fonts)
 		a.fonts = nil
 	}
-	host.surface_release(&a.surface)
 	if a.device != nil {
 		render.device_destroy(a.device)
 		a.device = nil
 	}
-	if a.window != 0 {window_min_remove(a)}
 	_ = platform.destroy(&a.desktop)
 }
 

@@ -6,7 +6,10 @@ import "cosmos:ui"
 import "clipmos:montage"
 
 // Layout of the Editor timeline, in DIPs.
-EDITOR_TRACK_HEAD_W :: 176
+// Wide enough for a lane name, a volume slider of at least EDITOR_SLIDER_MIN_W, its % readout and the
+// music's remove button.
+EDITOR_TRACK_HEAD_W :: 248
+EDITOR_SLIDER_MIN_W :: 90
 EDITOR_LANE_VIDEO_H :: 52
 EDITOR_LANE_AUDIO_H :: 32
 EDITOR_LANE_MUSIC_H :: 32
@@ -96,8 +99,10 @@ editor_lane_seek :: proc(a: ^App, it: Interaction, lanes: Rect, total: f64) -> b
 editor_heads_draw :: proc(a: ^App, video, audio, music: Rect) {
 	pal := palette(a)
 	gap := dp(a, EDITOR_GAP)
-	label_w := dp(a, 74)
-	pct_w := dp(a, 38)
+	// One label column for both audio rows, as wide as the longer name, so the sliders line up and take all
+	// the width left between the name and the % readout.
+	label_w := max(text_width(a, "Clip Audio", .Small), text_width(a, "Music", .Small)) + gap
+	pct_w := text_width(a, "150%", .Mono) + dp(a, 2)
 
 	count := fmt.tprintf("%d", len(a.montage.parts))
 	text(a, video, "Video Clips", .Strong, pal.text)
@@ -108,6 +113,7 @@ editor_heads_draw :: proc(a: ^App, video, audio, music: Rect) {
 	clip_volume := a.montage.clip_volume
 	text(a, cut_right(&row, pct_w), editor_percent(clip_volume), .Mono, pal.muted, .Right)
 	_ = cut_right(&row, gap)
+	row.width = max(row.width, dp(a, EDITOR_SLIDER_MIN_W))
 	clip_max := montage.CLIP_VOLUME_MAX
 	if slider(a, id_of("editor.clip_volume"), row, &clip_volume, 0, clip_max, EDITOR_VOLUME_STEP) {
 		montage.set_clip_volume(&a.montage, clip_volume)
@@ -128,6 +134,7 @@ editor_heads_draw :: proc(a: ^App, video, audio, music: Rect) {
 	music_volume := a.montage.music_volume
 	text(a, cut_right(&row, pct_w), editor_percent(music_volume), .Mono, pal.muted, .Right)
 	_ = cut_right(&row, gap)
+	row.width = max(row.width, dp(a, EDITOR_SLIDER_MIN_W))
 	music_max := montage.MUSIC_VOLUME_MAX
 	if slider(a, id_of("editor.music_volume"), row, &music_volume, 0, music_max, EDITOR_VOLUME_STEP) {
 		montage.set_music_volume(&a.montage, music_volume)
