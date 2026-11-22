@@ -44,6 +44,15 @@ Overlays :: struct {
 	confirm_text:  string,
 	confirm_label: string,
 	confirm:       Confirm_Action,
+	// Where the frame being built lets the toast sit: centred along its width, just above its bottom, so
+	// it covers no controls. Each build sets it through toast_area_set; empty means the whole window.
+	toast_area:    Rect,
+}
+
+// Tells the toast where it may sit this frame: the views call it while they lay out (the Buffer view's video
+// slot, the Editor's preview column, fullscreen's video above the dock overlay).
+toast_area_set :: proc(a: ^App, r: Rect) {
+	a.overlays.toast_area = r
 }
 
 overlays_init :: proc(a: ^App) {
@@ -235,21 +244,24 @@ TOAST_DOT_GAP :: 8
 @(private = "file")
 TOAST_SIDE_MARGIN :: 24
 
-// The toast at the bottom centre over everything, modals included: a pill sized to its whole message, which
-// wraps onto more lines (on a rounded card) once it would pass the window's side margins.
+// The toast over everything, modals included, centred just above the bottom of the area the view gave it: a
+// pill sized to its whole message, which wraps onto more lines (on a rounded card) once it would pass the
+// area's side margins.
 @(private = "file")
 toast_draw :: proc(a: ^App) {
 	o := &a.overlays
 	dot := o.toast_kind != .Info
 	padding_x := dp(a, TOAST_PADDING_X)
 	lead := dot ? dp(a, TOAST_DOT + TOAST_DOT_GAP) : 0
-	room := f32(a.width) - 2 * dp(a, TOAST_SIDE_MARGIN) - 2 * padding_x - lead
+	area := a.overlays.toast_area
+	if area.width <= 0 || area.height <= 0 {area = {0, 0, f32(a.width), f32(a.height)}}
+	room := area.width - 2 * dp(a, TOAST_SIDE_MARGIN) - 2 * padding_x - lead
 	content, lines := overlay_measure(a, o.toast_text, .Body, room)
 	width := content + lead + 2 * padding_x
 	height := lines + 2 * dp(a, TOAST_PADDING_Y)
 	card := Rect {
-		math.round((f32(a.width) - width) / 2),
-		f32(a.height) - dp(a, TOAST_BOTTOM) - height,
+		math.round(area.x + (area.width - width) / 2),
+		area.y + area.height - dp(a, TOAST_BOTTOM) - height,
 		width,
 		height,
 	}

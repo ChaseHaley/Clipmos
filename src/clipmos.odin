@@ -14,6 +14,7 @@ import "clipmos:timeline"
 import "cosmos:font"
 import "cosmos:glyphs"
 import "cosmos:host"
+import "cosmos:input"
 import "cosmos:platform"
 import "cosmos:render"
 import "cosmos:theme"
@@ -31,20 +32,20 @@ HEARTBEAT :: time.Second
 @(private = "file")
 MONO_FAMILIES :: [?]string{"Cascadia Mono", "Consolas", "Courier New"}
 
-// The layout, in DIPs (spec-buffer-ui 2).
+// The layout, in DIPs (spec-buffer-ui 2); fullscreen.odin lays its overlay panels out with the same sizes.
 @(private = "file")
 TOPBAR_HEIGHT :: 38
-@(private = "file")
+@(private)
 LEFT_RAIL_WIDTH :: 204
-@(private = "file")
+@(private)
 RIGHT_RAIL_WIDTH :: 276
-@(private = "file")
+@(private)
 CENTER_PADDING_X :: 10
-@(private = "file")
+@(private)
 CENTER_PADDING_Y :: 8
 @(private = "file")
 CENTER_GAP :: 8
-@(private = "file")
+@(private)
 DOCK_HEIGHT :: 128
 
 main :: proc() {
@@ -106,6 +107,9 @@ app_init :: proc(a: ^App, driver: render.Driver, options: App_Options) -> bool {
 	a.width, a.height, _ = platform.window_client_size(&a.desktop, window)
 	a.scale = f32(max(platform.window_dpi(&a.desktop, window), 96)) / 96
 	window_min_install(a)
+	// Windows runs its own loop while the frame is dragged; the app's tick runs inside it so the window
+	// keeps drawing at its new size.
+	platform.set_modal_loop_callback(&a.desktop, app_modal_tick, a)
 	device_error: render.Error
 	a.device, a.device_options, device_error = device_make(driver)
 	if device_error != .None {return false}
@@ -203,6 +207,7 @@ app_destroy :: proc(a: ^App) {
 // lets the Editor stop its players before the buffer player resumes where it was, paused.
 app_set_mode :: proc(a: ^App, mode: View_Mode) {
 	if a.mode == mode {return}
+	if a.fullscreen.on {app_toggle_fullscreen(a)}
 	timeline_menu_close(a)
 	focus_clear(a)
 	switch mode {
@@ -224,26 +229,34 @@ app_animating :: proc(a: ^App) -> bool {
 }
 
 // Sleeps until an OS event, a worker's wake, the swap chain's room for a wanted frame or the next timer:
-// the tooltip, the caret, the toast and the heartbeat.
+// the tooltip, the caret, the toast, a fullscreen panel's hide and the heartbeat.
 app_wait :: proc(a: ^App) {
 	waits: host.Frame_Waits
 	drawable := a.width > 0 && a.height > 0
 	host.frame_waits_add(&waits, a.surface, drawable, a.dirty, app_animating(a))
 	deadline, found := ui_deadline(a)
 	if t, ok := overlays_deadline(a); ok {deadline, found = host.earliest(deadline, found, t)}
+	if t, ok := fullscreen_deadline(a); ok {deadline, found = host.earliest(deadline, found, t)}
 	deadline, found = host.earliest(deadline, found, a.heartbeat)
 	timeout := host.frame_wait_ms(waits, deadline, found, host.clock_now(&a.clock))
 	if host.frame_wait(&a.desktop, &waits, timeout) != .None {log.error("waiting for events failed")}
 }
 
+// How long a tick inside Windows' size/move loop waits for the swap chain's room, in milliseconds: that loop
+// has no wait of its own on the swap chain.
+@(private = "file")
+MODAL_FRAME_WAIT_MS :: 20
+
 // One turn of the loop: OS events, timers, the services' and players' news, then a frame when something
-// changed or moves.
-app_tick :: proc(a: ^App) {
+// changed or moves. `wait_frames` waits for the swap chain's room, as a tick inside Windows' size/move loop
+// must; the main loop already waited in app_wait.
+app_tick :: proc(a: ^App, wait_frames := false) {
 	polled, _ := platform.poll_events(&a.desktop)
 	for event in polled {app_event(a, event)}
 	now := host.clock_now(&a.clock)
 	if ui_tick(a, now) {a.dirty = true}
 	if overlays_tick(a, now) {a.dirty = true}
+	if t, ok := fullscreen_deadline(a); ok && time.tick_diff(t, now) >= 0 {a.dirty = true}
 	if time.tick_diff(a.heartbeat, now) >= 0 {
 		a.dirty = true
 		a.heartbeat = time.tick_add(now, HEARTBEAT)
@@ -254,7 +267,17 @@ app_tick :: proc(a: ^App) {
 	editor_poll(a)
 	_, settle_error := host.surface_settle(&a.surface, a.device, platform.window_sizing(&a.desktop, a.window))
 	if settle_error == .Device_Lost {app_recover(a)}
-	if (a.dirty || app_animating(a)) && app_surface_ready(a) {app_frame(a)}
+	if (a.dirty || app_animating(a)) && app_surface_ready(a) {app_frame(a, wait_frames)}
+}
+
+// The tick Windows' size/move loop runs while the user drags the window frame. It runs inside the main
+// loop's poll_events, before that tick has used anything, so a whole tick here is safe; its scratch memory
+// is freed here because the main loop frees only once the drag ends.
+@(private = "file")
+app_modal_tick :: proc(user: rawptr) {
+	a := (^App)(user)
+	app_tick(a, wait_frames = true)
+	free_all(context.temp_allocator)
 }
 
 // Handles one platform event: the window's own events here, input in the widget layer. Every event asks for
@@ -279,6 +302,9 @@ app_event :: proc(a: ^App, event: platform.Event) {
 			log.error("loading the interface font at the new DPI failed")
 		}
 		ui_styles_rebuild(a)
+	case input.Mouse_Move_Event:
+		fullscreen_pointer_moved(a)
+		ui_event(a, event)
 	case:
 		ui_event(a, event)
 	}
@@ -351,12 +377,13 @@ device_make :: proc(
 }
 
 // Draws the next frame. The players draw into their textures first, on the device's immediate context;
-// the keyboard shortcuts act before the views draw, so the frame shows their effect.
-app_frame :: proc(a: ^App) {
+// the keyboard shortcuts act before the views draw, so the frame shows their effect, and the fullscreen
+// panels settle which of them show. `wait` waits for the swap chain's room (see app_tick).
+app_frame :: proc(a: ^App, wait := false) {
 	surface := host.surface_get(a.surface)
 	if surface == nil {return}
 	now := host.clock_now(&a.clock)
-	frame, ready := host.frame_begin(surface, now, 0)
+	frame, ready := host.frame_begin(surface, now, wait ? MODAL_FRAME_WAIT_MS : 0)
 	if !ready {return}
 	a.now_ms = time.time_to_unix_nano(host.clock_wall(&a.clock)) / i64(time.Millisecond)
 	timeline.track_destroy(&a.track)
@@ -366,7 +393,9 @@ app_frame :: proc(a: ^App) {
 	a.dirty = false
 	ui_frame_begin(a, frame, now)
 	shortcuts_frame(a)
+	fullscreen_update(a)
 	built := host.frame_build(&a.list, a.device, a, app_build)
+	if fullscreen_cursor_hidden(a) {a.ui.cursor = .Hidden}
 	ui_frame_end(a)
 	if !built {
 		a.dirty = true
@@ -412,12 +441,29 @@ app_layout :: proc(a: ^App) -> (l: App_Layout) {
 
 // The draw list of one frame, built in drawing order: the topbar, the mode's view, then the floating
 // surfaces over everything. An atlas reset builds it again; the widget layer then redraws without acting
-// on the input twice.
+// on the input twice. Fullscreen Buffer has no topbar: the video fills the window under its panels.
 @(private = "file")
 app_build :: proc(a: ^App) {
 	ui_build_begin(a)
+	toast_area_set(a, {})
 	full := Rect{0, 0, f32(a.width), f32(a.height)}
 	if render.push_layer(&a.list, full) != .None {return}
+	if a.mode == .Buffer && a.fullscreen.on {
+		fullscreen_draw(a, full)
+	} else {
+		app_build_windowed(a)
+	}
+	layer_push(a, full)
+	timeline_menu_draw(a)
+	layer_pop(a)
+	a.ui.in_modal = true
+	settings_draw(a)
+	overlays_draw(a)
+}
+
+// The windowed views: the topbar over the mode's body, with the Buffer view's rails and dividers.
+@(private = "file")
+app_build_windowed :: proc(a: ^App) {
 	l := app_layout(a)
 	p := palette(a)
 	fill(a, l.topbar, p.surface)
@@ -435,15 +481,22 @@ app_build :: proc(a: ^App) {
 	case .Buffer:
 		left_rail_draw(a, l.left)
 		viewer_draw(a, l.video)
+		toast_area_set(a, l.video)
 		dock_draw(a, l.dock)
 		right_rail_draw(a, l.right)
 	case .Editor:
 		editor_draw(a, l.body)
+		toast_area_set(a, app_editor_toast_area(a, l.body))
 	}
-	layer_push(a, full)
-	timeline_menu_draw(a)
-	layer_pop(a)
-	a.ui.in_modal = true
-	settings_draw(a)
-	overlays_draw(a)
+}
+
+// The Editor's preview column above its transport row, laid out as editor_draw lays out its body; the
+// empty Editor (no parts) has no controls at its bottom, so the whole body.
+@(private = "file")
+app_editor_toast_area :: proc(a: ^App, body: Rect) -> Rect {
+	if len(a.montage.parts) == 0 {return body}
+	inner := rect_inset(body, dp(a, EDITOR_PAD_X), dp(a, EDITOR_PAD_Y))
+	_ = cut_bottom(&inner, dp(a, EDITOR_TIMELINE_H) + dp(a, EDITOR_GAP) + dp(a, EDITOR_TRANSPORT_H))
+	_ = cut_right(&inner, dp(a, EDITOR_INSPECTOR_W) + dp(a, EDITOR_GAP))
+	return inner
 }

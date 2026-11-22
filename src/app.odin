@@ -106,6 +106,7 @@ App :: struct {
 	overlays:         Overlays,
 	topbar:           Topbar,
 	rails:            Rails,
+	fullscreen:       Fullscreen,      // fullscreen.odin
 }
 
 // Which list the lower half of the right rail shows.

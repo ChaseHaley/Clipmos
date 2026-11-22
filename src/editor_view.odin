@@ -2,6 +2,7 @@ package main
 
 import "core:fmt"
 import "core:math"
+import "core:strconv"
 import "core:strings"
 import "cosmos:ui"
 import "clipmos:montage"
@@ -20,6 +21,9 @@ EDITOR_CAPTION_H :: 18
 // How far the playhead keys and the fine-trim buttons move, in seconds and milliseconds.
 EDITOR_KEY_SEEK_SECS :: 1
 EDITOR_TRIM_MS :: 1000
+// The inspector's quick speed presets; the slider and the field reach any speed in [SPEED_MIN, SPEED_MAX].
+EDITOR_SPEED_PRESETS :: [?]f64{0.1, 0.25, 0.5, 1, 2, 4, 8}
+EDITOR_SPEED_FIELD_W :: 64
 
 // The Editor's state: the playhead in output time, the selected part (by id, with the index it last had so a
 // deleted part's neighbour can take over), the preview players, the audio library panel and the text fields.
@@ -33,6 +37,12 @@ Editor :: struct {
 	label_field: Field,
 	label_for:   u64,
 	title_field: Field,
+	// The speed field edits the part with id speed_for and shows speed_shown while it is not being typed in;
+	// speed_editing is whether it had the focus last frame, so leaving it applies what was typed.
+	speed_field:   Field,
+	speed_for:     u64,
+	speed_shown:   f64,
+	speed_editing: bool,
 }
 
 editor_init :: proc(a: ^App) {
@@ -47,6 +57,7 @@ editor_destroy :: proc(a: ^App) {
 	library_destroy(a)
 	field_destroy(&e.label_field)
 	field_destroy(&e.title_field)
+	field_destroy(&e.speed_field)
 }
 
 // Entering the Editor pauses the Buffer viewer (it must not resume on its own later), reloads the audio
@@ -114,12 +125,16 @@ editor_fmt_secs :: proc(secs: f64) -> string {
 	return fmt.tprintf("%d:%02d.%d", whole / 60, whole % 60, tenths)
 }
 
-// A speed as its chip shows it: "0.5x", "1x", "2x".
+// A speed as its chip shows it: "0.5x", "1x", "1.35x".
 editor_speed_label :: proc(speed: f64) -> string {
+	return fmt.tprintf("%sx", editor_speed_digits(speed))
+}
+
+// A speed with at most two decimals and no trailing zeros: "0.5", "1", "1.35"; in the temp allocator.
+editor_speed_digits :: proc(speed: f64) -> string {
 	digits := fmt.tprintf("%.2f", speed)
 	digits = strings.trim_right(digits, "0")
-	digits = strings.trim_suffix(digits, ".")
-	return fmt.tprintf("%sx", digits)
+	return strings.trim_suffix(digits, ".")
 }
 
 // The part under the selection, if any.
@@ -140,7 +155,7 @@ editor_split :: proc(a: ^App) {
 	e := &a.editor
 	index, _ := montage.locate_out(a.montage, e.out_secs)
 	if index < 0 || !montage.split_at(&a.montage, e.out_secs) {
-		notify(a, .Info, "Move the playhead inside a clip (away from its edges) to split")
+		notify(a, .Info, "Move the playhead inside a part (off its edges) to split it")
 		return
 	}
 	editor_select(a, a.montage.parts[index + 1].id)
@@ -193,6 +208,9 @@ editor_keys :: proc(a: ^App) {
 	if key_pressed(a, .Delete) {editor_delete_selected(a)}
 	if key_pressed(a, .Arrow_Left) {editor_seek(a, a.editor.out_secs - EDITOR_KEY_SEEK_SECS, true)}
 	if key_pressed(a, .Arrow_Right) {editor_seek(a, a.editor.out_secs + EDITOR_KEY_SEEK_SECS, true)}
+	// "," and "." step a frame; with Shift they are "<" and ">", which step the same way.
+	if key_pressed(a, .Comma) || key_pressed(a, .Comma, {.Shift}) {editor_step_frame(a, false)}
+	if key_pressed(a, .Period) || key_pressed(a, .Period, {.Shift}) {editor_step_frame(a, true)}
 }
 
 @(private = "file")
@@ -242,11 +260,20 @@ editor_transport_draw :: proc(a: ^App, r: Rect) {
 	}
 	_ = cut_left(&row, gap)
 	playing := editor_playing(a)
+	icon := dp(a, EDITOR_ROW_H)
+	if icon_button(a, id_of("editor.step_back"), cut_left(&row, icon), .Step_Back, "Previous frame (,)") {
+		editor_step_frame(a, false)
+	}
+	_ = cut_left(&row, dp(a, 4))
 	play_label := "Pause" if playing else "Play Montage"
 	play_glyph: Glyph = .Pause if playing else .Play
 	pw := max(button_width(a, "Play Montage", .Play, .Primary), button_width(a, "Pause", .Pause, .Primary))
 	if button(a, id_of("editor.play"), cut_left(&row, pw), play_label, .Primary, play_glyph, tooltip = "Space") {
 		editor_toggle_play(a)
+	}
+	_ = cut_left(&row, dp(a, 4))
+	if icon_button(a, id_of("editor.step_forward"), cut_left(&row, icon), .Step_Forward, "Next frame (.)") {
+		editor_step_frame(a, true)
 	}
 	_ = cut_left(&row, gap)
 	split :: "Split at Playhead"
@@ -333,8 +360,8 @@ editor_inspector_draw :: proc(a: ^App, r: Rect) {
 			field_set(&e.label_field, part.label)
 			e.label_for = part.id
 		}
-		changed, _ := text_field(a, id_of("editor.label"), cut_top(&inner, dp(a, EDITOR_ROW_H)), &e.label_field,
-			"Clip label")
+		label_rect := cut_top(&inner, dp(a, EDITOR_ROW_H))
+		changed, _ := text_field(a, id_of("editor.label"), label_rect, &e.label_field, "Clip label")
 		if changed {
 			montage.set_label(&a.montage, part.id, field_text(&e.label_field))
 			montage_changed(a)
@@ -343,17 +370,20 @@ editor_inspector_draw :: proc(a: ^App, r: Rect) {
 
 		text(a, cut_top(&inner, dp(a, EDITOR_CAPTION_H)), "Speed", .Caption, pal.muted)
 		chips := cut_top(&inner, dp(a, EDITOR_CHIP_H))
-		speeds := montage.SPEEDS
+		speeds := EDITOR_SPEED_PRESETS
 		chip_w := (chips.width - small_gap * f32(len(speeds) - 1)) / f32(len(speeds))
 		for speed, i in speeds {
 			chip := cut_left(&chips, chip_w)
 			_ = cut_left(&chips, small_gap)
+			// A custom speed highlights no preset.
 			if button(a, id_of("editor.speed", i), chip, editor_speed_label(speed), .Chip,
 				   selected = part.speed == speed) {
 				montage.set_speed(&a.montage, part.id, speed)
 				montage_changed(a)
 			}
 		}
+		_ = cut_top(&inner, small_gap)
+		editor_speed_fine_draw(a, cut_top(&inner, dp(a, EDITOR_ROW_H)), part.id)
 		_ = cut_top(&inner, gap)
 
 		text(a, cut_top(&inner, dp(a, EDITOR_CAPTION_H)), "Fine Trim", .Caption, pal.muted)
@@ -414,4 +444,54 @@ editor_inspector_draw :: proc(a: ^App, r: Rect) {
 	line_h(a, inner.x, inner.x + inner.width, inner.y, pal.border)
 	_ = cut_top(&inner, dp(a, 10))
 	library_draw(a, inner)
+}
+
+// The fine speed control of part `id`: a logarithmic slider over [SPEED_MIN, SPEED_MAX] and a field holding
+// the exact factor. Typed values apply on Enter or when the field loses the focus; anything that is not a
+// positive number reverts to the current speed. Every value is rounded to two decimals.
+@(private = "file")
+editor_speed_fine_draw :: proc(a: ^App, r: Rect, id: u64) {
+	e := &a.editor
+	pal := palette(a)
+	index, found := montage.find_part(a.montage, id)
+	if !found {return}
+	row := r
+	unit := cut_right(&row, text_width(a, "x", .Body) + dp(a, 2))
+	field_rect := cut_right(&row, dp(a, EDITOR_SPEED_FIELD_W))
+	_ = cut_right(&row, dp(a, EDITOR_GAP))
+
+	// The slider moves through log(speed), so 0.1x-1x gets as much room as 1x-10x.
+	speed := a.montage.parts[index].speed
+	position := math.ln(clamp(speed, montage.SPEED_MIN, montage.SPEED_MAX))
+	lo, hi := math.ln_f64(montage.SPEED_MIN), math.ln_f64(montage.SPEED_MAX)
+	if slider(a, id_of("editor.speed_slider"), row, &position, lo, hi, 0) {
+		montage.set_speed(&a.montage, id, editor_speed_round(math.exp(position)))
+		montage_changed(a)
+	}
+
+	field_id := id_of("editor.speed_value")
+	_, submitted := text_field(a, field_id, field_rect, &e.speed_field, "1")
+	focused := a.ui.focus == field_id
+	if submitted || (e.speed_editing && !focused) {
+		typed_text := strings.trim_space(strings.trim_suffix(strings.trim_space(field_text(&e.speed_field)), "x"))
+		if typed, ok := strconv.parse_f64(typed_text); ok && typed > 0 {
+			montage.set_speed(&a.montage, id, editor_speed_round(typed))
+			montage_changed(a)
+		}
+		// Valid or not, the field shows the speed the part now has.
+		e.speed_for = 0
+	}
+	e.speed_editing = focused
+	current := a.montage.parts[index].speed
+	if e.speed_for != id || (!focused && e.speed_shown != current) {
+		field_set(&e.speed_field, editor_speed_digits(current))
+		e.speed_for, e.speed_shown = id, current
+	}
+	text(a, unit, "x", .Body, pal.muted)
+}
+
+// A speed rounded to two decimals inside [SPEED_MIN, SPEED_MAX]; infinity becomes SPEED_MAX.
+@(private = "file")
+editor_speed_round :: proc(speed: f64) -> f64 {
+	return clamp(math.round(speed * 100) / 100, montage.SPEED_MIN, montage.SPEED_MAX)
 }

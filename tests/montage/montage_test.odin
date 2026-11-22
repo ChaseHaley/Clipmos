@@ -99,8 +99,10 @@ part_edits_follow_the_prototype :: proc(t: ^testing.T) {
 
 	montage.set_speed(&m, a, 100)
 	testing.expect_value(t, m.parts[2].speed, 16.0)
-	montage.set_speed(&m, a, 0.1)
-	testing.expect_value(t, m.parts[2].speed, 0.25)
+	montage.set_speed(&m, a, 0.05)
+	testing.expect_value(t, m.parts[2].speed, 0.1)
+	montage.set_speed(&m, a, 1.35)
+	testing.expect_value(t, m.parts[2].speed, 1.35)
 	for speed in montage.SPEEDS {
 		montage.set_speed(&m, a, speed)
 		testing.expect_value(t, m.parts[2].speed, speed)
@@ -184,16 +186,29 @@ split_at_refuses_slices_near_part_edges :: proc(t: ^testing.T) {
 	montage.set_speed(&m, fast, 2)
 	m.changed = false
 
-	testing.expect(t, !montage.split_at(&m, 0.3), "300 ms into the first part")
-	testing.expect(t, !montage.split_at(&m, 1.7), "300 ms before the first part ends")
-	// 0.1 s of output at 2x is 200 ms of source.
-	testing.expect(t, !montage.split_at(&m, 2.1), "200 ms into the second part")
+	testing.expect(t, !montage.split_at(&m, 0.01), "10 ms into the first part")
+	testing.expect(t, !montage.split_at(&m, 1.99), "10 ms before the first part ends")
+	// 0.005 s of output at 2x is 10 ms of source.
+	testing.expect(t, !montage.split_at(&m, 2.005), "10 ms into the second part")
 	testing.expect(t, !montage.split_at(&m, 7), "at the very end")
 	testing.expect_value(t, len(m.parts), 2)
 	testing.expect(t, !m.changed)
-	// 0.2 s of output at 2x is exactly the 400 ms minimum.
-	testing.expect(t, montage.split_at(&m, 2.2))
-	testing.expect_value(t, m.parts[1].end_ms, 200_400)
+	// 0.01 s of output at 2x is exactly the 20 ms minimum.
+	testing.expect(t, montage.split_at(&m, 2.01))
+	testing.expect_value(t, m.parts[1].end_ms, 200_020)
+}
+
+@(test)
+split_at_works_anywhere_inside_a_short_part :: proc(t: ^testing.T) {
+	m: montage.Montage
+	montage.montage_init(&m)
+	defer montage.montage_destroy(&m)
+	montage.add_part(&m, 100_000, 100_700, "Short")
+	// 0.3 s into a 0.7 s part, which the old 400 ms rule refused.
+	testing.expect(t, montage.split_at(&m, 0.3))
+	testing.expect_value(t, len(m.parts), 2)
+	testing.expect_value(t, m.parts[0].end_ms, 100_300)
+	testing.expect_value(t, m.parts[1].start_ms, 100_300)
 }
 
 @(test)

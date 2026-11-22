@@ -22,7 +22,7 @@ import "clipmos:timeline"
 VIEWER_IMAGE_KEY :: render.IMAGE_KEY_TARGET | 0x5649
 
 // VIEWER_SPEEDS are the playback speeds the dock's speed chips and the `[`/`]` shortcuts step through.
-VIEWER_SPEEDS :: [?]f64{0.5, 1, 2, 4, 8}
+VIEWER_SPEEDS :: [?]f64{0.1, 0.25, 0.5, 1, 2, 4, 8}
 
 // How long after a seek or load the player's reported position is ignored (it still reports where it was)
 // and frames keep being drawn so the new picture shows.
@@ -39,6 +39,11 @@ VIEWER_END_SLACK :: 0.05
 // keeps playing rather than stopping there.
 @(private = "file")
 VIEWER_MORE_SECS :: 0.25
+
+// How long after a load the viewer keeps showing the previous picture while waiting for the new source's
+// first frame; a source that never reports one is drawn anyway after this.
+@(private = "file")
+VIEWER_FIRST_FRAME_WAIT_MS :: 2000
 
 // Viewer_Part is one segment file in the loaded EDL: `length` seconds of `path` starting at absolute time
 // `start_ms`. The viewer owns `path`.
@@ -64,16 +69,24 @@ Viewer :: struct {
 	player_failed:   bool,
 	texture:         rawptr,
 	target_size:     [2]int,
-	// The box's size in physical pixels as of the last viewer_draw; the target follows it.
+	// The box in window pixels and its size in physical pixels as of the last viewer_draw; the target
+	// follows the size.
+	box:             Rect,
 	box_size:        [2]int,
-	// The target holds a frame of the loaded source.
+	// The target holds a picture worth keeping: the loaded source's, or the previous one's while a new
+	// source loads (reloads keep it on screen instead of flashing black).
 	frame_ready:     bool,
 	source:          Viewer_Source,
-	// The segments the loaded (or last attempted) buffer EDL plays, and their summed length.
+	// The segments the loaded (or last attempted) buffer EDL plays, and their summed length. The loaded
+	// parts keep mapping EDL time to absolute time even after the buffer pruned or grew around them.
 	parts:           [dynamic]Viewer_Part,
 	parts_length:    f64,
-	// The buffer's segments differ from `parts`: the next reload picks the change up.
+	// The buffer's segments differ from `parts` (it grew, finalized or pruned a segment). That alone never
+	// reloads: only reaching the loaded end, seeking outside it or losing the playhead's segment does.
 	stale:           bool,
+	// When the last load started, and how many loads there have been (logged, for the reload cadence).
+	load_started_ms: i64,
+	loads:           int,
 	// The last load failed; it is not retried until the buffer changes or the user acts.
 	load_failed:     bool,
 	// A load is in flight: positions are ignored until mpv reports the file loaded (E9).
@@ -94,6 +107,8 @@ Viewer :: struct {
 	preview_name:    string,
 	// The Editor is showing: the player is paused and not rendered.
 	suspended:       bool,
+	// A frame step waiting for a seek or load to settle: 1 forward, -1 back, 0 none.
+	step:            int,
 }
 
 viewer_init :: proc(a: ^App) {
@@ -158,6 +173,7 @@ viewer_poll :: proc(a: ^App) {
 			v.settle_until_ms = a.now_ms + VIEWER_SETTLE_MS
 		}
 	}
+	viewer_step_issue(a)
 	was_stale := v.stale
 	v.stale = !viewer_parts_equal(v.parts[:], desired)
 	if v.stale && !was_stale {
@@ -168,7 +184,7 @@ viewer_poll :: proc(a: ^App) {
 	}
 	if v.preview {
 		if v.source != .Preview && !v.load_failed {
-			viewer_load(a, .Preview, v.preview_path, 0, v.playing)
+			viewer_load(a, .Preview, v.preview_path, 0, v.playing, "clip preview")
 		} else if v.source == .Preview && !v.pending && v.playing && p.state.eof {
 			v.playing = false
 		}
@@ -184,7 +200,7 @@ viewer_poll :: proc(a: ^App) {
 	}
 	if v.source != .Buffer {
 		if !v.load_failed {
-			viewer_load_buffer(a, viewer_target_ms(a), v.playing)
+			viewer_load_buffer(a, viewer_target_ms(a), v.playing, "buffer source")
 		}
 		return
 	}
@@ -195,19 +211,21 @@ viewer_poll :: proc(a: ^App) {
 		v.position_ms = viewer_parts_ms(v.parts[:], p.state.time_pos)
 		v.has_position = true
 	}
+	if _, kept := viewer_parts_secs(desired, v.position_ms); !kept {
+		// The playhead's segment was pruned or deleted: move to where the buffer now continues (E1).
+		viewer_load_buffer(a, viewer_target_ms(a), v.playing, "playhead segment removed")
+		return
+	}
 	at_end := p.state.eof || (p.state.loaded && p.state.time_pos >= v.parts_length - VIEWER_END_SLACK)
 	if v.playing && at_end {
 		secs, _ := viewer_parts_secs(desired, v.position_ms)
 		if v.stale && secs < viewer_parts_total(desired) - VIEWER_MORE_SECS {
 			// The buffer grew past the loaded end: reload and keep playing (E26).
-			viewer_load_buffer(a, v.position_ms, true)
+			viewer_load_buffer(a, v.position_ms, true, "reached the loaded end")
 		} else {
 			v.playing = false
 			mpv.player_set_pause(p, true)
 		}
-	} else if v.stale && !v.playing && a.timeline.drag == .None {
-		// Paused: take the new segment list now, at the same position (E7, E8).
-		viewer_load_buffer(a, v.position_ms, false)
 	}
 }
 
@@ -233,6 +251,12 @@ viewer_render :: proc(a: ^App) {
 	if v.source == .None {
 		return
 	}
+	// Until the new source has its first frame, the target keeps the previous picture (a reload or a clip
+	// preview switch would otherwise flash the blank between files).
+	waiting := !v.player.state.restarted && a.now_ms - v.load_started_ms < VIEWER_FIRST_FRAME_WAIT_MS
+	if waiting && v.frame_ready {
+		return
+	}
 	if mpv.player_render(&v.player, v.texture, v.target_size.x, v.target_size.y) {
 		v.frame_ready = true
 	}
@@ -251,8 +275,10 @@ viewer_draw :: proc(a: ^App, slot: Rect) {
 		return
 	}
 	box := Rect{math.round(slot.x + (slot.width - w) / 2), math.round(slot.y + (slot.height - h) / 2), w, h}
-	v.box_size = {int(w), int(h)}
-	radius := ui.RADIUS_OVERLAY * a.scale
+	v.box, v.box_size = box, {int(w), int(h)}
+	// Fullscreen video fills the window edge to edge, without the framed box's rounding and outline.
+	fullscreen := app_fullscreen(a)
+	radius := 0 if fullscreen else ui.RADIUS_OVERLAY * a.scale
 	fill(a, box, pal.video_bg, radius)
 	media := viewer_has_media(a)
 	if media && v.source != .None && v.frame_ready && v.texture != nil && v.target_size == v.box_size {
@@ -262,7 +288,20 @@ viewer_draw :: proc(a: ^App, slot: Rect) {
 		_ = render.push_image(&a.list, {rect = box, uv = {0, 0, 1, 1}, key = VIEWER_IMAGE_KEY})
 		layer_pop(a)
 	}
-	stroke(a, box, pal.border, radius, 1)
+	if !fullscreen {
+		stroke(a, box, pal.border, radius, 1)
+	}
+	if media && !modal_open(a) {
+		// Like YouTube: a click toggles play, a double-click toggles fullscreen (its two clicks leave the
+		// play state where it was). The preview badge registers later, so its clicks stay its own.
+		hit := interact(a, id_of("viewer.video"), box)
+		if hit.clicked {
+			viewer_toggle_play(a)
+		}
+		if hit.double_clicked {
+			app_toggle_fullscreen(a)
+		}
+	}
 	if !media {
 		viewer_empty_card(a, box)
 	}
@@ -276,7 +315,11 @@ viewer_wants_frames :: proc(a: ^App) -> bool {
 	if !v.player_ready || v.suspended {
 		return false
 	}
-	if v.playing || v.pending || v.player.state.seeking || a.now_ms < v.settle_until_ms {
+	if v.playing || v.pending || v.step != 0 || v.player.state.seeking || a.now_ms < v.settle_until_ms {
+		return true
+	}
+	loading := !v.player.state.restarted && a.now_ms - v.load_started_ms < VIEWER_FIRST_FRAME_WAIT_MS
+	if v.source != .None && loading {
 		return true
 	}
 	return v.source != .None && v.box_size != v.target_size
@@ -302,7 +345,7 @@ viewer_position_secs :: proc(a: ^App) -> f64 {
 
 // viewer_seek_ms moves the playhead to absolute time `ms`, leaving clip preview first. A time in a gap goes
 // to the next segment's start, one outside the buffer to its nearer end (E22). Inexact seeks go to keyframes
-// for live scrubbing; a seek beyond the loaded EDL, or an exact seek while paused on a stale EDL, reloads.
+// for live scrubbing; only a target outside the loaded EDL reloads.
 viewer_seek_ms :: proc(a: ^App, ms: i64, exact := true) {
 	v := &a.viewer
 	item, offset := timeline.locate_abs(a.track, ms)
@@ -314,7 +357,7 @@ viewer_seek_ms :: proc(a: ^App, ms: i64, exact := true) {
 	v.load_failed = false
 	if v.preview {
 		viewer_preview_free(v)
-		viewer_load_buffer(a, target, v.playing)
+		viewer_load_buffer(a, target, v.playing, "left clip preview")
 		return
 	}
 	if !v.player_ready || v.suspended {
@@ -328,13 +371,13 @@ viewer_seek_ms :: proc(a: ^App, ms: i64, exact := true) {
 		return
 	}
 	secs, inside := viewer_parts_secs(v.parts[:], target)
-	if v.source == .Buffer && inside && (!v.stale || !exact || v.playing) {
+	if v.source == .Buffer && inside {
 		mpv.player_seek(&v.player, secs, exact)
 		v.hold_until_ms = a.now_ms + VIEWER_SEEK_HOLD_MS
 		v.settle_until_ms = a.now_ms + VIEWER_SETTLE_MS
 		return
 	}
-	viewer_load_buffer(a, target, v.playing)
+	viewer_load_buffer(a, target, v.playing, "seek outside the loaded buffer")
 }
 
 viewer_seek_secs :: proc(a: ^App, track_secs: f64, exact := true) {
@@ -352,8 +395,8 @@ viewer_toggle_play :: proc(a: ^App) {
 	viewer_set_playing(a, !a.viewer.playing)
 }
 
-// viewer_set_playing plays or pauses. Playing a stale buffer reloads it first; playing at the end of a clip
-// preview starts it over; at the end of the buffer there is nothing left to play.
+// viewer_set_playing plays or pauses. Playing at the end of a clip preview starts it over; playing at the
+// loaded end of the buffer continues into newer footage when there is some (the next poll reloads).
 viewer_set_playing :: proc(a: ^App, playing: bool) {
 	v := &a.viewer
 	if !viewer_has_media(a) || v.suspended {
@@ -370,15 +413,11 @@ viewer_set_playing :: proc(a: ^App, playing: bool) {
 		return
 	}
 	p := &v.player
-	if playing && v.source == .Buffer && v.stale {
-		viewer_load_buffer(a, viewer_target_ms(a), true)
-		return
-	}
 	if playing && p.state.eof {
 		if v.source == .Preview {
 			mpv.player_seek(p, 0, true)
 		} else {
-			v.playing = false
+			// viewer_poll reloads when the buffer grew past the loaded end, else stops again.
 			return
 		}
 	}
@@ -399,15 +438,31 @@ viewer_set_speed :: proc(a: ^App, speed: f64) {
 	}
 }
 
-// viewer_step_frame pauses and shows the next or previous frame.
+// viewer_step_frame pauses, then shows exactly the next or previous frame, as a held key repeats it. The
+// playhead follows the stepped frame through mpv's position reports on the next polls. mpv drops a step
+// asked for while a seek or load is still settling, so such a step waits in `step` for viewer_poll.
 viewer_step_frame :: proc(a: ^App, forward: bool) {
 	v := &a.viewer
-	if !v.player_ready || v.source == .None || v.pending || v.suspended {
+	if !v.player_ready || v.source == .None || v.suspended {
 		return
 	}
-	v.playing = false
+	v.playing, v.pending_play = false, false
 	mpv.player_set_pause(&v.player, true)
-	mpv.player_command(&v.player, "frame-step" if forward else "frame-back-step")
+	v.step = 1 if forward else -1
+	viewer_step_issue(a)
+}
+
+// viewer_step_issue sends the waiting frame step once no load or seek is in flight.
+@(private = "file")
+viewer_step_issue :: proc(a: ^App) {
+	v := &a.viewer
+	if v.step == 0 || v.pending || v.player.state.seeking || a.now_ms < v.hold_until_ms {
+		return
+	}
+	mpv.player_command(&v.player, "frame-step" if v.step > 0 else "frame-back-step")
+	v.step = 0
+	// A step is a tiny seek: every position reported from now on is the stepped frame's, so none is held.
+	v.hold_until_ms = a.now_ms
 	v.settle_until_ms = a.now_ms + VIEWER_SETTLE_MS
 }
 
@@ -421,7 +476,7 @@ viewer_preview_clip :: proc(a: ^App, clip: buffer.Clip) {
 	v.preview_name = strings.clone(clip.filename)
 	v.load_failed = false
 	if v.player_ready && !v.suspended {
-		viewer_load(a, .Preview, v.preview_path, 0, v.playing)
+		viewer_load(a, .Preview, v.preview_path, 0, v.playing, "clip preview")
 	}
 }
 
@@ -433,7 +488,7 @@ viewer_exit_preview :: proc(a: ^App) {
 	}
 	viewer_preview_free(v)
 	v.load_failed = false
-	viewer_load_buffer(a, viewer_target_ms(a), v.playing)
+	viewer_load_buffer(a, viewer_target_ms(a), v.playing, "back from clip preview")
 }
 
 viewer_previewing :: proc(a: ^App) -> bool {
@@ -512,24 +567,27 @@ viewer_ensure_player :: proc(a: ^App) -> bool {
 }
 
 // viewer_load replaces the player's source with `url`, starting at `secs` without first showing frame 0, and
-// marks the load pending until mpv reports it loaded.
+// marks the load pending until mpv reports it loaded. The previous picture stays in the target until the new
+// source has a frame (viewer_render). Every load is logged with its reason, so the reload cadence shows.
 @(private = "file")
-viewer_load :: proc(a: ^App, source: Viewer_Source, url: string, secs: f64, play: bool) {
+viewer_load :: proc(a: ^App, source: Viewer_Source, url: string, secs: f64, play: bool, reason: string) {
 	v := &a.viewer
 	p := &v.player
-	p.state.loaded, p.state.eof, p.state.error = false, false, .Success
+	p.state.loaded, p.state.eof, p.state.error, p.state.restarted = false, false, .Success, false
 	mpv.player_set_pause(p, true)
 	mpv.player_command(p, "loadfile", url, "replace", "-1", fmt.tprintf("start=%.3f", max(secs, 0)))
 	v.source = source
 	v.pending, v.pending_play, v.pending_seek = true, play, false
 	v.playing = play
-	v.frame_ready = false
+	v.loads += 1
+	v.load_started_ms = a.now_ms
 	v.settle_until_ms = a.now_ms + VIEWER_SETTLE_MS
+	log.infof("viewer load #%d (%v at %.3f s): %s", v.loads, source, secs, reason)
 }
 
 // viewer_load_buffer loads an EDL of every current segment and starts it at absolute time `target_ms`.
 @(private = "file")
-viewer_load_buffer :: proc(a: ^App, target_ms: i64, play: bool) {
+viewer_load_buffer :: proc(a: ^App, target_ms: i64, play: bool, reason: string) {
 	v := &a.viewer
 	desired := viewer_desired_parts(a)
 	if len(desired) == 0 || !v.player_ready || v.suspended {
@@ -546,7 +604,7 @@ viewer_load_buffer :: proc(a: ^App, target_ms: i64, play: bool) {
 	v.stale = false
 	secs, _ := viewer_parts_secs(v.parts[:], target_ms)
 	v.position_ms, v.has_position = viewer_parts_ms(v.parts[:], secs), true
-	viewer_load(a, .Buffer, mpv.edl_url(edl, context.temp_allocator), secs, play)
+	viewer_load(a, .Buffer, mpv.edl_url(edl, context.temp_allocator), secs, play, reason)
 }
 
 // viewer_desired_parts is the EDL the buffer needs now: every segment with media, the still-written one at

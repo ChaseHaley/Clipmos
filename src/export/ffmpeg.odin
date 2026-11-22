@@ -17,7 +17,7 @@ ffmpeg_argv :: proc(allocator: runtime.Allocator) -> [dynamic]string {
 }
 
 // The speed range export accepts; anything outside is clamped.
-MIN_SPEED :: 0.25
+MIN_SPEED :: 0.1
 MAX_SPEED :: 16.0
 
 // One concat demuxer entry: a file, optionally cut to [inpoint, outpoint] seconds into it.

@@ -34,7 +34,8 @@ Timeline_Drag :: enum {
 // Timeline_View holds the timeline's window onto the track and its pointer state.
 Timeline_View :: struct {
 	view:          timeline.View,
-	// The track's width in pixels as of the last timeline_draw; zoom anchors are mapped with it.
+	// The track's rect in window pixels as of the last timeline_draw (its width maps zoom anchors).
+	track:         Rect,
 	width:         f32,
 	drag:          Timeline_Drag,
 	// The last time a drag seeked to, for the exact seek on release.
@@ -42,6 +43,12 @@ Timeline_View :: struct {
 	// Where in the scrollbar thumb the pointer grabbed it.
 	thumb_grab:    f32,
 	swallow_until: i64,
+	// An Alt+drag on a handle moves the whole range: the time under the press and the bounds it started
+	// from.
+	move_range:    bool,
+	move_press_ms: i64,
+	move_in_ms:    i64,
+	move_out_ms:   i64,
 	// The marker under the pointer last frame; it is drawn enlarged and on top.
 	hover_marker:  Id,
 }
@@ -182,7 +189,7 @@ timeline_draw :: proc(a: ^App, r: Rect) {
 	inner := rect_inset(r, 1, 1)
 	bar := cut_bottom(&inner, dp(a, 6))
 	track := inner
-	tl.width = track.width
+	tl.track, tl.width = track, track.width
 	total := a.track.total_secs
 	timeline.view_clamp(&tl.view, total)
 	has_track := len(a.track.items) > 0 && total > 0
@@ -545,44 +552,65 @@ timeline_draw_handles :: proc(a: ^App, clip: Rect, track: Rect, band: Rect, moda
 	for kind, i in kinds {
 		x := edges[i]
 		zone := Rect{x - half, track.y, 2 * half, track.height}
-		hit := interact(a, id_of("timeline.handle", i), zone, .Resize_Horizontal)
+		// Alt over a handle moves the whole range, which the move cursor announces.
+		moving := .Alt in a.ui.modifiers || (tl.drag == kind && tl.move_range)
+		hit := interact(a, id_of("timeline.handle", i), zone, .Resize_All if moving else .Resize_Horizontal)
 		if !modal {
 			timeline_handle_input(a, track, kind, hit)
 		}
 		active := hit.hovered || tl.drag == kind
 		grip_h := dp(a, 20) * (1.25 if active else 1)
-		grip := Rect{math.round(x - dp(a, 2)), math.round(track.y + (track.height - grip_h) / 2), dp(a, 4), grip_h}
+		grip_y := math.round(track.y + (track.height - grip_h) / 2)
+		grip := Rect{math.round(x - dp(a, 2)), grip_y, dp(a, 4), grip_h}
 		color := timeline_mix(pal.accent, pal.text, 0.3) if active else pal.accent
 		fill(a, grip, color, ui.pill_radius(grip))
 	}
 }
 
+// timeline_handle_input drags one handle. A plain drag moves that bound (kept MIN_CLIP_MS from the other);
+// Alt+drag shifts both bounds by the pointer's travel, keeping the length and staying inside the buffer.
+// Either way the viewer scrubs along with the dragged edge and seeks exactly on release.
 @(private = "file")
 timeline_handle_input :: proc(a: ^App, track: Rect, kind: Timeline_Drag, hit: Interaction) {
 	tl := &a.timeline
+	b := &a.buf
 	if hit.pressed && tl.drag == .None {
 		timeline_menu_close(a)
-		a.buf.active_round = -1
+		b.active_round = -1
 		tl.drag = kind
-		tl.drag_ms = a.buf.in_ms if kind == .In_Handle else a.buf.out_ms
+		tl.drag_ms = b.in_ms if kind == .In_Handle else b.out_ms
+		tl.move_range = .Alt in a.ui.modifiers
+		tl.move_press_ms = timeline_time_at(a, track, hit.pos.x)
+		tl.move_in_ms, tl.move_out_ms = b.in_ms, b.out_ms
 	}
 	if tl.drag != kind {
 		return
 	}
 	if hit.released || .Left not_in a.ui.mouse_down {
 		tl.drag = .None
+		tl.move_range = false
 		tl.swallow_until = a.now_ms + TIMELINE_SWALLOW_MS
 		viewer_seek_ms(a, tl.drag_ms, true)
 		return
 	}
 	target := timeline_time_at(a, track, hit.pos.x)
+	if tl.move_range {
+		items := a.track.items
+		lo := items[0].start_ms - tl.move_in_ms
+		hi := items[len(items) - 1].end_ms - tl.move_out_ms
+		// A range already reaching past an end may stay where it is but never moves further out.
+		delta := clamp(target - tl.move_press_ms, min(lo, 0), max(hi, 0))
+		b.in_ms, b.out_ms = tl.move_in_ms + delta, tl.move_out_ms + delta
+		target = b.in_ms if kind == .In_Handle else b.out_ms
+	} else if target != tl.drag_ms {
+		if kind == .In_Handle {
+			b.in_ms = timeline.clamp_in_handle(target, b.out_ms, b.has_out)
+		} else {
+			b.out_ms = timeline.clamp_out_handle(target, b.in_ms, b.has_in)
+		}
+	}
 	if target == tl.drag_ms {
 		return
-	}
-	if kind == .In_Handle {
-		a.buf.in_ms = timeline.clamp_in_handle(target, a.buf.out_ms, a.buf.has_out)
-	} else {
-		a.buf.out_ms = timeline.clamp_out_handle(target, a.buf.in_ms, a.buf.has_in)
 	}
 	tl.drag_ms = target
 	viewer_seek_ms(a, target, false)

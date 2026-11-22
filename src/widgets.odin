@@ -843,7 +843,14 @@ button_filled :: proc(
 // Centres a glyph and a label in `face`, eliding the label when the face is too narrow.
 @(private = "file")
 button_content :: proc(a: ^App, face: Rect, label: string, glyph: Glyph, kind: Text_Kind, ink: [4]f32) {
-	glyph_size := (label == "" ? ui.ICON_BUTTON : BUTTON_GLYPH) * a.scale
+	if label == "" {
+		// An icon button centres its glyph on the face itself, whatever the face's padding would leave.
+		if glyph == .None {return}
+		size := min(ui.ICON_BUTTON * a.scale, face.width, face.height)
+		glyph_draw(a, glyph, {face.x + (face.width - size) / 2, face.y + (face.height - size) / 2, size, size}, ink)
+		return
+	}
+	glyph_size := BUTTON_GLYPH * a.scale
 	inset := min(dp(a, CHIP_PADDING), face.width / 4)
 	room := max(0, face.width - 2 * inset)
 	total: f32

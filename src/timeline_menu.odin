@@ -8,13 +8,19 @@ import "core:fmt"
 import "core:math"
 import "cosmos:ui"
 
-// Timeline_Menu is the open menu's place and the absolute time it acts on.
+// Timeline_Menu is the open menu's place and the absolute time it acts on, plus the dock's playback speed
+// popup, which shares the menu's look, layer and closing rules.
 Timeline_Menu :: struct {
-	open:        bool,
-	pos:         [2]f32,
-	target_ms:   i64,
+	open:              bool,
+	pos:               [2]f32,
+	target_ms:         i64,
 	// Set by timeline_menu_open: the press that opened the menu must not also close it this frame.
-	just_opened: bool,
+	just_opened:       bool,
+	// The speed popup is open above `speed_anchor`, the dock's speed button, which the dock reports every
+	// frame it draws it (`speed_anchor_seen`); a button no longer drawn closes the popup.
+	speed_open:        bool,
+	speed_anchor:      Rect,
+	speed_anchor_seen: bool,
 }
 
 @(private = "file")
@@ -28,26 +34,38 @@ Timeline_Menu_Item :: enum {
 
 // timeline_menu_open opens the menu at window position `pos` for absolute time `target_ms`.
 timeline_menu_open :: proc(a: ^App, pos: [2]f32, target_ms: i64) {
-	a.menu = {
-		open        = true,
-		pos         = pos,
-		target_ms   = target_ms,
-		just_opened = true,
-	}
+	a.menu.speed_open = false
+	a.menu.open, a.menu.pos, a.menu.target_ms, a.menu.just_opened = true, pos, target_ms, true
 }
 
+// timeline_menu_is_open reports the timeline menu or the speed popup, so Escape closes either first.
 timeline_menu_is_open :: proc(a: ^App) -> bool {
-	return a.menu.open
+	return a.menu.open || a.menu.speed_open
 }
 
 timeline_menu_close :: proc(a: ^App) {
 	a.menu.open = false
 	a.menu.just_opened = false
+	a.menu.speed_open = false
 }
 
-// timeline_menu_draw draws the open menu over everything else and runs the chosen item. Any press outside the
-// panel or Escape closes it (E16, E17); presses inside close it only by choosing an item.
+// speed_menu_anchor records where the dock drew its speed button this frame.
+speed_menu_anchor :: proc(a: ^App, anchor: Rect) {
+	a.menu.speed_anchor, a.menu.speed_anchor_seen = anchor, true
+}
+
+// speed_menu_toggle opens the speed popup above the button at `anchor`, or closes it.
+speed_menu_toggle :: proc(a: ^App, anchor: Rect) {
+	open := !a.menu.speed_open
+	timeline_menu_close(a)
+	a.menu.speed_open, a.menu.speed_anchor = open, anchor
+}
+
+// timeline_menu_draw draws the open menu (or the speed popup) over everything else and runs the chosen
+// item. Any press outside the panel or Escape closes it (E16, E17); presses inside close it only by
+// choosing an item.
 timeline_menu_draw :: proc(a: ^App) {
+	speed_menu_draw(a)
 	m := &a.menu
 	if !m.open {
 		return
@@ -161,5 +179,69 @@ timeline_menu_run :: proc(a: ^App, item: Timeline_Menu_Item, target_ms: i64) {
 		services_add_bookmark(a, target_ms)
 	case .Clear_Range:
 		clear_range(a)
+	}
+}
+
+// speed_menu_draw draws the playback speed popup opening upward from the dock's speed button: every speed,
+// the current one checked. A click selects and closes; a press outside it (other than on the button, which
+// toggles) or Escape closes it.
+@(private = "file")
+speed_menu_draw :: proc(a: ^App) {
+	m := &a.menu
+	seen := m.speed_anchor_seen
+	m.speed_anchor_seen = false
+	if !m.speed_open {
+		return
+	}
+	if !seen || a.mode != .Buffer || modal_open(a) || key_pressed(a, .Escape) {
+		m.speed_open = false
+		return
+	}
+	pal := palette(a)
+	speeds := VIEWER_SPEEDS
+	pad, row_h, check := dp(a, 5), dp(a, 24), dp(a, 14)
+	width := max(m.speed_anchor.width, dp(a, 96))
+	height := pad * 2 + f32(len(speeds)) * row_h
+	x := clamp(m.speed_anchor.x, 0, max(0, f32(a.width) - width))
+	y := max(0, m.speed_anchor.y - dp(a, 4) - height)
+	panel := Rect{math.round(x), math.round(y), width, height}
+
+	layer_push(a, Rect{0, 0, f32(a.width), f32(a.height)})
+	defer layer_pop(a)
+	radius := ui.RADIUS_OVERLAY * a.scale
+	glow(a, panel, pal.scrim, radius, dp(a, 12))
+	fill(a, panel, pal.surface_raised, radius)
+	stroke(a, panel, pal.border, radius, 1)
+	_ = interact(a, id_of("speed_menu.panel"), panel)
+	body := rect_inset(panel, pad, pad)
+	current := viewer_speed(a)
+	chosen := -1
+	// Fastest at the top, as the list opens upward from the button.
+	for i := len(speeds) - 1; i >= 0; i -= 1 {
+		row := cut_top(&body, row_h)
+		hit := interact(a, id_of("speed_menu.item", i), row, .Hand)
+		if hit.hovered {
+			fill(a, row, pal.selection, ui.RADIUS_CONTROL * a.scale)
+		}
+		content := rect_inset(row, dp(a, 8), 0)
+		mark := cut_left(&content, check)
+		if speeds[i] == current {
+			mark_r := Rect{mark.x, math.round(row.y + (row.height - check) / 2), check, check}
+			glyph_draw(a, .Check, mark_r, pal.accent)
+		}
+		_ = cut_left(&content, dp(a, 6))
+		text(a, content, fmt.tprintf("%gx", speeds[i]), .Body, pal.text)
+		if hit.clicked {
+			chosen = i
+		}
+	}
+	if chosen >= 0 {
+		m.speed_open = false
+		viewer_set_speed(a, speeds[chosen])
+		return
+	}
+	pressed := a.ui.mouse_pressed != {}
+	if pressed && !rect_contains(panel, a.ui.pointer) && !rect_contains(m.speed_anchor, a.ui.pointer) {
+		m.speed_open = false
 	}
 }

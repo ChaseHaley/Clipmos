@@ -14,6 +14,7 @@ import "clipmos:config"
 import "clipmos:events"
 import "clipmos:montage"
 import "cosmos:host"
+import "cosmos:input"
 import "cosmos:pixels"
 import "cosmos:render"
 import app "../../src"
@@ -49,6 +50,7 @@ Scenario :: enum {
 	Confirm,
 	Editor,
 	Zoomed,
+	Fullscreen,
 }
 
 @(private = "file")
@@ -60,6 +62,7 @@ SCENARIO_NAMES := [Scenario]string {
 	.Confirm       = "confirm",
 	.Editor        = "editor",
 	.Zoomed        = "zoomed",
+	.Fullscreen    = "fullscreen",
 }
 
 // Every view renders and changes pixels; the captures are left for review.
@@ -122,7 +125,7 @@ run_scenario :: proc(t: ^testing.T, root, media: string, scenario: Scenario) {
 			"Clear Buffer",
 			app.Confirm_Clear_Buffer{},
 		)
-	case .Buffer_Loaded, .Timeline_Menu, .Zoomed:
+	case .Buffer_Loaded, .Timeline_Menu, .Zoomed, .Fullscreen:
 		if !load_scene(t, a, media) {return}
 		// A frame lays the snapshot's segments out on the track, which seeks resolve against.
 		pump(a, 2, nil)
@@ -145,6 +148,17 @@ run_scenario :: proc(t: ^testing.T, root, media: string, scenario: Scenario) {
 			app.timeline_zoom(a, 6, app.viewer_position_secs(a))
 		case .Buffer_Loaded:
 			app.notify(a, .Success, "Selected Round 1")
+		case .Fullscreen:
+			app.app_toggle_fullscreen(a)
+			testing.expectf(t, app.app_fullscreen(a), "%s: fullscreen did not turn on", name)
+			pump(a, 3, nil)
+			// The pointer in the bottom-left corner is near both the left and the bottom edge, so the
+			// sessions rail and the dock slide in over the video.
+			corner := [2]f32{2, f32(a.height) - 2}
+			app.app_event(a, input.Mouse_Move_Event{window = a.window, x = i32(corner.x), y = i32(corner.y)})
+			pump(a, 40, nil)
+			shown := a.fullscreen.shown
+			testing.expectf(t, shown[.Left] && shown[.Bottom] && !shown[.Right], "%s: panels %v", name, shown)
 		case .Buffer_Empty, .Settings, .Confirm, .Editor:
 		}
 	case .Editor:

@@ -184,20 +184,26 @@ right_rail_queue :: proc(a: ^App, body: Rect) {
 			edit = Right_Rail_Remove{part.id}
 		}
 
-		// Row 2: the speed chips; exactly one is selected.
+		// Row 2: the speed chips. A custom speed (set in the Editor) highlights none and shows its value.
 		chip_x := card.x + pad_x
 		chip_y := card.y + pad_y + row_h + row_gap
 		labels := RIGHT_RAIL_SPEED_LABELS
 		speeds := montage.SPEEDS
+		custom := true
 		for speed, k in speeds {
 			chip_w := button_width(a, labels[k], .None, .Chip)
 			chip := Rect{chip_x, chip_y, chip_w, chip_h}
 			chip_x += chip_w + dp(a, RIGHT_RAIL_CHIP_GAP)
 			selected := abs(montage.part_speed(part) - speed) < 0.000_000_001
+			if selected {custom = false}
 			chip_id := id_of(labels[k], int(part.id))
 			if button(a, chip_id, chip, labels[k], .Chip, selected = selected) && !selected {
 				edit = Right_Rail_Speed{part.id, speed}
 			}
+		}
+		if custom {
+			value_r := Rect{chip_x, chip_y, max(0, card.x + card.width - pad_x - chip_x), chip_h}
+			text(a, value_r, editor_speed_label(montage.part_speed(part)), .Small, pal.accent)
 		}
 
 		// Row 3, only for parts whose footage left the buffer: preview and export skip them.

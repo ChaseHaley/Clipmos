@@ -1,0 +1,361 @@
+#+build windows
+package viewer_headless_test
+
+import "core:fmt"
+import "core:log"
+import "core:math"
+import "core:os"
+import w "core:sys/windows"
+import "core:testing"
+import "core:thread"
+import "core:time"
+import "clipmos:buffer"
+import "clipmos:config"
+import "clipmos:timeline"
+import "cosmos:input"
+import app "../../src"
+
+// The Buffer view's viewer and timeline edges the owner sees, on the headless platform and WARP with three
+// ffmpeg-generated 15 s segments: speed and frame stepping reach mpv, Start clip opens a 30 s range, Alt+drag
+// on a handle moves the whole range, and the paused viewer does not reload while the buffer grows or prunes
+// elsewhere, but reloads once when the playhead's own segment goes. Without ffmpeg the test logs and passes.
+
+foreign import kernel32 "system:kernel32.lib"
+
+@(default_calling_convention = "system")
+foreign kernel32 {
+	SetFileTime :: proc(file: w.HANDLE, creation, last_access, last_write: ^w.FILETIME) -> w.BOOL ---
+}
+
+@(private = "file")
+SEGMENTS :: 3
+@(private = "file")
+SEGMENT_MS :: 15_000
+
+@(test)
+viewer_edges :: proc(t: ^testing.T) {
+	root, temp_error := os.make_directory_temp("", "clipmos-viewer-*", context.allocator)
+	if !testing.expect_value(t, temp_error, nil) {return}
+	defer delete(root)
+	defer {_ = os.remove_all(root)}
+	media, _ := os.join_path({root, "media"}, context.allocator)
+	defer delete(media)
+	base := time.time_to_unix_nano(time.now()) / i64(time.Millisecond) - 10 * 60 * 1000
+	if !make_segments(t, media, base) {
+		log.info("ffmpeg is unavailable: the viewer test needs footage and is skipped")
+		return
+	}
+	// mpv's Direct3D 11 setup throws and catches C++ exceptions, which stop a test on its own thread, so the
+	// app runs on a thread of its own (see tests/mpv_headless).
+	worker := thread.create_and_start_with_poly_data3(t, root, media, run, context)
+	thread.join(worker)
+	thread.destroy(worker)
+}
+
+@(private = "file")
+run :: proc(t: ^testing.T, root, media: string) {
+	data, _ := os.join_path({root, "data"}, context.temp_allocator)
+	videos, _ := os.join_path({root, "videos"}, context.temp_allocator)
+	a := new(app.App)
+	defer free(a)
+	started := app.app_init(a, .Warp, {paths = config.paths_at(data, videos), services = false})
+	defer app.app_destroy(a)
+	if !testing.expect(t, started, "Clipmos did not start") {return}
+	cache: buffer.Probe_Cache
+	now := time.time_to_unix_nano(time.now()) / i64(time.Millisecond)
+	a.snapshot = {buffer = buffer.scan(media, &cache, false, now), scanned_ms = now}
+	buffer.cache_destroy(&cache)
+	a.has_snapshot = true
+	segs := &a.snapshot.buffer.segments
+	if !testing.expectf(t, len(segs) == SEGMENTS, "scanned %d segments", len(segs)) {return}
+	pump(a, 2, nil)
+	app.viewer_seek_ms(a, segs[1].start_ms + 1500)
+	if !testing.expect(t, pump(a, 600, shows), "the viewer showed no frame") {return}
+
+	check_speed(t, a)
+	check_step(t, a)
+	check_mark_in(t, a)
+	check_alt_drag(t, a)
+	check_video_clicks(t, a)
+	check_start_button(t, a)
+	check_track_click(t, a)
+	check_reload_cadence(t, a)
+}
+
+// viewer_set_speed reaches mpv, down to the slowest chip.
+@(private = "file")
+check_speed :: proc(t: ^testing.T, a: ^app.App) {
+	app.viewer_set_speed(a, 0.1)
+	pump(a, 100, proc(a: ^app.App) -> bool {return abs(a.viewer.player.state.speed - 0.1) < 1e-6})
+	speed := a.viewer.player.state.speed
+	testing.expectf(t, abs(speed - 0.1) < 1e-6, "mpv speed %v", speed)
+	app.viewer_set_speed(a, 1)
+}
+
+// A frame step while paused moves on by one 30 fps frame.
+@(private = "file")
+check_step :: proc(t: ^testing.T, a: ^app.App) {
+	testing.expect(t, !app.viewer_playing(a), "the viewer is playing")
+	before := a.viewer.player.state.time_pos
+	app.viewer_step_frame(a, true)
+	// mpv plays up to the next frame and pauses again, which takes a few loop turns.
+	for _ in 0 ..< 300 {
+		pump(a, 1, nil)
+		s := a.viewer.player.state
+		if s.time_pos != before && s.paused {break}
+	}
+	pump(a, 20, nil)
+	delta := a.viewer.player.state.time_pos - before
+	testing.expectf(t, delta > 0 && delta < 0.1, "a frame step moved %.4f s", delta)
+	testing.expect(t, !app.viewer_playing(a), "stepping started playback")
+}
+
+// Start clip with no range opens a 30 s range, ending at the buffer's end at most.
+@(private = "file")
+check_mark_in :: proc(t: ^testing.T, a: ^app.App) {
+	segs := a.snapshot.buffer.segments
+	app.clear_range(a)
+	at := segs[0].start_ms + 1000
+	app.mark_in(a, at)
+	testing.expect(t, a.buf.has_in && a.buf.has_out, "Start clip opened no range")
+	testing.expect_value(t, a.buf.out_ms - a.buf.in_ms, i64(30_000))
+	app.clear_range(a)
+	end := a.track.items[len(a.track.items) - 1].end_ms
+	app.mark_in(a, end - 5000)
+	testing.expect(t, a.buf.has_out, "Start clip near the end opened no range")
+	testing.expect_value(t, a.buf.out_ms, end)
+	app.clear_range(a)
+}
+
+// Alt+drag on the End handle shifts both bounds by the same amount and keeps the length.
+@(private = "file")
+check_alt_drag :: proc(t: ^testing.T, a: ^app.App) {
+	segs := a.snapshot.buffer.segments
+	app.clear_range(a)
+	start := segs[0].start_ms + 2000
+	app.mark_in(a, start)
+	app.mark_out(a, start + 5000)
+	pump(a, 3, nil)
+	tl := a.timeline
+	sec := timeline.abs_to_pos_snapped(a.track, a.buf.out_ms)
+	x := tl.track.x + timeline.view_x(tl.view, a.track.total_secs, tl.track.width, sec)
+	y := tl.track.y + tl.track.height / 2
+	alt := input.Modifiers{.Alt}
+	dx := f32(60)
+	move(a, {x, y}, {}, alt)
+	button(a, {x, y}, true, 0, alt)
+	move(a, {x + dx, y}, {.Left}, alt)
+	button(a, {x + dx, y}, false, 0, alt)
+	moved_in := a.buf.in_ms - start
+	moved_out := a.buf.out_ms - (start + 5000)
+	testing.expectf(t, moved_in > 0, "the range did not move (in moved %d ms)", moved_in)
+	testing.expect_value(t, moved_out, moved_in)
+	testing.expect_value(t, a.buf.out_ms - a.buf.in_ms, i64(5000))
+	app.clear_range(a)
+	pump(a, 10, nil)
+}
+
+// A click on the video toggles play; a double-click toggles fullscreen and leaves play where it was.
+@(private = "file")
+check_video_clicks :: proc(t: ^testing.T, a: ^app.App) {
+	app.viewer_set_playing(a, false)
+	pump(a, 3, nil)
+	box := a.viewer.box
+	at := [2]f32{box.x + box.width / 2, box.y + box.height / 2}
+	move(a, at)
+	click(a, at, 1_000_000_000)
+	testing.expect(t, app.viewer_playing(a), "a click on the video did not play")
+	click(a, at, 3_000_000_000)
+	testing.expect(t, !app.viewer_playing(a), "a second click on the video did not pause")
+	click(a, at, 5_000_000_000)
+	click(a, at, 5_100_000_000)
+	testing.expect(t, app.app_fullscreen(a), "a double-click on the video did not go fullscreen")
+	testing.expect(t, !app.viewer_playing(a), "a double-click left the video playing")
+	app.app_toggle_fullscreen(a)
+	pump(a, 10, nil)
+	testing.expect(t, !app.app_fullscreen(a), "fullscreen did not end")
+}
+
+// The dock's Start clip button with no range starts it at the playhead and ends it 30 s later. The button is
+// found as the dock lays it out: after play and the two frame steps, at the controls row's left edge.
+@(private = "file")
+check_start_button :: proc(t: ^testing.T, a: ^app.App) {
+	segs := a.snapshot.buffer.segments
+	app.clear_range(a)
+	app.viewer_seek_ms(a, segs[0].start_ms + 2000)
+	pump(a, 300, shows)
+	pump(a, 40, nil)
+	playhead, _ := app.viewer_current_ms(a)
+	viewport_x := a.timeline.track.x - 1
+	row_y := a.timeline.track.y - 1 + app.dp(a, 56) + app.dp(a, 6)
+	h := app.dp(a, 26)
+	x := viewport_x + 3 * h + 3 * app.dp(a, 5) + app.button_width(a, "Start clip") / 2
+	at := [2]f32{x, row_y + h / 2}
+	move(a, at)
+	click(a, at, 8_000_000_000)
+	testing.expect(t, a.buf.has_in && a.buf.has_out, "Start clip opened no range")
+	testing.expect_value(t, a.buf.in_ms, playhead)
+	testing.expect_value(t, a.buf.out_ms - a.buf.in_ms, i64(30_000))
+	app.clear_range(a)
+	pump(a, 3, nil)
+}
+
+// A left click on the track seeks the playhead to the clicked time, within one frame.
+@(private = "file")
+check_track_click :: proc(t: ^testing.T, a: ^app.App) {
+	pump(a, 10, nil)
+	tl := a.timeline
+	at := [2]f32{math.round(tl.track.x + tl.track.width * 0.7), tl.track.y + tl.track.height / 2}
+	sec := timeline.view_sec(tl.view, a.track.total_secs, tl.track.width, at.x - tl.track.x)
+	want := timeline.pos_to_abs(a.track, sec)
+	move(a, at)
+	click(a, at, 11_000_000_000)
+	pump(a, 300, shows)
+	pump(a, 60, nil)
+	got, _ := app.viewer_current_ms(a)
+	testing.expectf(t, abs(got - want) <= 34, "a click at %v seeked to %v", want, got)
+}
+
+// Paused, the viewer never reloads for a growing recording or for pruning elsewhere; losing the playhead's
+// own segment reloads exactly once.
+@(private = "file")
+check_reload_cadence :: proc(t: ^testing.T, a: ^app.App) {
+	segs := &a.snapshot.buffer.segments
+	app.viewer_seek_ms(a, segs[1].start_ms + 1500)
+	pump(a, 300, shows)
+	loads := a.viewer.loads
+	last := &segs[len(segs) - 1]
+	last.is_active = true
+	for _ in 0 ..< 10 {
+		last.duration_secs += 3
+		last.modified_ms += 3000
+		last.end_ms += 3000
+		pump(a, 15, nil)
+	}
+	testing.expectf(t, a.viewer.loads == loads, "a growing segment reloaded %d times", a.viewer.loads - loads)
+
+	before, _ := app.viewer_current_ms(a)
+	pruned := segs[0]
+	ordered_remove(segs, 0)
+	pump(a, 20, nil)
+	testing.expectf(t, a.viewer.loads == loads, "pruning reloaded %d times", a.viewer.loads - loads)
+	after, _ := app.viewer_current_ms(a)
+	testing.expectf(t, abs(after - before) < 100, "the playhead moved from %v to %v", before, after)
+
+	removed := segs[0]
+	ordered_remove(segs, 0)
+	pump(a, 1, nil)
+	testing.expect(t, a.viewer.frame_ready, "the picture was dropped during the reload")
+	pump(a, 300, shows)
+	testing.expectf(t, a.viewer.loads == loads + 1, "removal reloaded %d times", a.viewer.loads - loads)
+	for s in ([2]buffer.Segment{pruned, removed}) {
+		delete(s.filename)
+		delete(s.path)
+	}
+}
+
+// Moves the pointer, then gives the app a turn of its loop.
+@(private = "file")
+move :: proc(a: ^app.App, at: [2]f32, buttons: input.Mouse_Buttons = {}, modifiers: input.Modifiers = {}) {
+	e := input.Mouse_Move_Event {
+		window    = a.window,
+		x         = i32(at.x),
+		y         = i32(at.y),
+		buttons   = buttons,
+		modifiers = modifiers,
+	}
+	app.app_event(a, e)
+	pump(a, 1, nil)
+}
+
+// Presses or releases the left button at `at` (`time_ns` dates a press for double-click detection), then
+// gives the app a turn of its loop.
+@(private = "file")
+button :: proc(a: ^app.App, at: [2]f32, pressed: bool, time_ns: i64, modifiers: input.Modifiers = {}) {
+	e := input.Mouse_Button_Event {
+		window    = a.window,
+		button    = .Left,
+		pressed   = pressed,
+		x         = i32(at.x),
+		y         = i32(at.y),
+		modifiers = modifiers,
+		time_ns   = time_ns,
+	}
+	app.app_event(a, e)
+	pump(a, 1, nil)
+}
+
+@(private = "file")
+click :: proc(a: ^app.App, at: [2]f32, time_ns: i64) {
+	button(a, at, true, time_ns)
+	button(a, at, false, time_ns + 50_000_000)
+}
+
+@(private = "file")
+pump :: proc(a: ^app.App, frames: int, done: proc(a: ^app.App) -> bool) -> bool {
+	for _ in 0 ..< frames {
+		a.dirty = true
+		app.app_tick(a)
+		free_all(context.temp_allocator)
+		if done != nil && done(a) {return true}
+		time.sleep(10 * time.Millisecond)
+	}
+	return done == nil
+}
+
+@(private = "file")
+shows :: proc(a: ^app.App) -> bool {
+	return a.viewer.frame_ready && !a.viewer.pending && a.viewer.player.state.restarted
+}
+
+// Writes SEGMENTS 30 fps test-pattern segments into `dir`, each created SEGMENT_MS after the last from
+// `base`, as OBS's split recording would leave them. False when ffmpeg cannot run.
+@(private = "file")
+make_segments :: proc(t: ^testing.T, dir: string, base: i64) -> bool {
+	if os.make_directory_all(dir) != nil {return false}
+	for i in 0 ..< SEGMENTS {
+		path := fmt.tprintf("%s/segment_%d.mp4", dir, i + 1)
+		state, stdout, stderr, exec_error := os.process_exec(
+			{
+				command = {
+					"ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+					"-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30",
+					"-t", "15", "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "ultrafast", path,
+				},
+			},
+			context.allocator,
+		)
+		delete(stdout)
+		defer delete(stderr)
+		if exec_error != nil {return false}
+		if !testing.expectf(t, state.exit_code == 0, "ffmpeg failed: %s", string(stderr)) {return false}
+		created := base + i64(i) * SEGMENT_MS
+		if !set_times(t, path, created, created + SEGMENT_MS) {return false}
+	}
+	return true
+}
+
+// Sets a file's creation and modified times, in Unix milliseconds.
+@(private = "file")
+set_times :: proc(t: ^testing.T, path: string, created_ms, modified_ms: i64) -> bool {
+	handle := w.CreateFileW(
+		w.utf8_to_wstring(path, context.temp_allocator),
+		w.FILE_WRITE_ATTRIBUTES,
+		w.FILE_SHARE_READ | w.FILE_SHARE_WRITE,
+		nil,
+		w.OPEN_EXISTING,
+		0,
+		nil,
+	)
+	if !testing.expectf(t, handle != w.INVALID_HANDLE_VALUE, "opening %s failed", path) {return false}
+	defer w.CloseHandle(handle)
+	created, modified := file_time(created_ms), file_time(modified_ms)
+	return testing.expectf(t, SetFileTime(handle, &created, nil, &modified) != w.FALSE, "dating %s failed", path)
+}
+
+// A Win32 file time for Unix milliseconds.
+@(private = "file")
+file_time :: proc(ms: i64) -> w.FILETIME {
+	ticks := u64(ms + 11_644_473_600_000) * 10_000
+	return {dwLowDateTime = w.DWORD(ticks & 0xFFFF_FFFF), dwHighDateTime = w.DWORD(ticks >> 32)}
+}

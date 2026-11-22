@@ -64,6 +64,8 @@ Editor_Player :: struct {
 	want_play:                  bool,
 	// A playhead drag is under way: playback position updates are ignored meanwhile.
 	scrubbing:                  bool,
+	// When the last frame step was asked for; 0 when none is settling.
+	step_ms:                    i64,
 	applied:                    Editor_Applied,
 	// The loaded music path (owned), the last music seek, and the pause state and volume last sent.
 	music_url:                  string,
@@ -99,7 +101,8 @@ editor_device_lost :: proc(a: ^App) {
 
 editor_wants_frames :: proc(a: ^App) -> bool {
 	ep := &a.editor.player
-	return a.mode == .Editor && (ep.want_play || ep.awaiting_load || ep.seek_pending || ep.scrubbing)
+	busy := ep.want_play || ep.awaiting_load || ep.seek_pending || ep.scrubbing || ep.step_ms != 0
+	return a.mode == .Editor && busy
 }
 
 editor_playing :: proc(a: ^App) -> bool {
@@ -215,6 +218,20 @@ editor_seek :: proc(a: ^App, out_secs: f64, exact: bool) {
 	ep.seek_pending, ep.seek_edl, ep.seek_ms = true, edl, a.now_ms
 }
 
+// How long after a frame step the playhead keeps following the video's position.
+EDITOR_STEP_SETTLE_MS :: 500
+
+// Pauses and steps the video one frame forward or back; the playhead, the part settings and the music follow
+// where the step lands.
+editor_step_frame :: proc(a: ^App, forward: bool) {
+	ep := &a.editor.player
+	if !ep.video_ok || ep.url == "" || ep.awaiting_load {return}
+	editor_set_playing(a, false)
+	ep.scrubbing = false
+	mpv.player_command(&ep.video, "frame-step" if forward else "frame-back-step")
+	ep.step_ms = a.now_ms
+}
+
 // Draws the strict 16:9 preview inside `slot`: the video, the part badge and the pruned-footage notice.
 editor_preview_draw :: proc(a: ^App, slot: Rect) {
 	e := &a.editor
@@ -223,6 +240,8 @@ editor_preview_draw :: proc(a: ^App, slot: Rect) {
 	box := render.rect_fit(slot, 16.0 / 9.0)
 	ep.slot_size = {int(box.width), int(box.height)}
 	fill(a, box, pal.video_bg, ui.RADIUS_CONTROL * a.scale)
+	// A click on the picture plays or pauses, as on a video site.
+	if interact(a, id_of("editor.preview"), box, .Hand).clicked {editor_toggle_play(a)}
 	index, _ := montage.locate_out(a.montage, e.out_secs)
 	covered := index >= 0 && montage.part_covered(a.montage.parts[index], services_segments(a))
 	if ep.video_ok && ep.has_frame && ep.url != "" && covered {
@@ -328,6 +347,15 @@ editor_player_track :: proc(a: ^App) {
 		if !done && a.now_ms - ep.seek_ms < EDITOR_SEEK_TIMEOUT_MS {return}
 		ep.seek_pending = false
 		if ep.want_play {mpv.player_set_pause(&ep.video, false)}
+	}
+	if ep.step_ms != 0 && !ep.want_play {
+		// A frame step is under way: follow where it lands until it settles.
+		if a.now_ms - ep.step_ms > EDITOR_STEP_SETTLE_MS {
+			ep.step_ms = 0
+		} else if !st.seeking && ep.url != "" {
+			e.out_secs, _ = editor_edl_to_out(a, st.time_pos)
+		}
+		return
 	}
 	if !ep.want_play || ep.scrubbing || ep.url == "" {return}
 	out, _ := editor_edl_to_out(a, st.time_pos)

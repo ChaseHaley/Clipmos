@@ -31,15 +31,28 @@ dock_draw :: proc(a: ^App, r: Rect) {
 	dock_controls_row(a, controls)
 }
 
-// mark_in sets the clip start; a start at or past the end clears the end (4.8, E5).
+// mark_in sets the clip start; a start at or past the end clears the end (4.8, E5). Starting a clip with no
+// range at all also ends it DOCK_DEFAULT_CLIP_MS later (at most at the buffer's end), unless that leaves less
+// than the minimum clip length.
 mark_in :: proc(a: ^App, ms: i64) {
 	b := &a.buf
+	fresh := !b.has_in && !b.has_out
 	b.active_round = -1
 	b.in_ms, b.has_in = ms, true
 	if b.has_out && b.out_ms <= ms {
 		b.has_out = false
 	}
+	if fresh && len(a.track.items) > 0 {
+		buffer_end := a.track.items[len(a.track.items) - 1].end_ms
+		out := min(ms + DOCK_DEFAULT_CLIP_MS, buffer_end)
+		if out - ms >= timeline.MIN_CLIP_MS {
+			b.out_ms, b.has_out = out, true
+		}
+	}
 }
+
+// DOCK_DEFAULT_CLIP_MS is the length of the range a lone Start clip opens.
+DOCK_DEFAULT_CLIP_MS :: 30_000
 
 // mark_out sets the clip end; an end at or before the start clears the start (4.8, E5).
 mark_out :: proc(a: ^App, ms: i64) {
@@ -126,12 +139,16 @@ dock_meta_row :: proc(a: ^App, r: Rect) {
 	if icon_button(a, id_of("dock.zoom_out"), out_r, .Zoom_Out, "Zoom out (-)", out_enabled) {
 		timeline_zoom(a, 1 / TIMELINE_BUTTON_ZOOM, timeline_centre_secs(a))
 	}
+	// The hint gives way first when the status text needs the room (narrow windows, fullscreen overlay).
 	_ = cut_right(&row, dp(a, 8))
+	status := dock_status_text(a)
 	hint := "Right-click to Start/End clip · Scroll to zoom"
-	hint_w := min(text_width(a, hint, .Small), row.width / 2)
-	text(a, cut_right(&row, hint_w), hint, .Small, pal.muted, .Right)
-	_ = cut_right(&row, dp(a, 8))
-	text(a, row, dock_status_text(a), .Small, pal.muted)
+	hint_w := text_width(a, hint, .Small)
+	if text_width(a, status, .Small) + dp(a, 8) + hint_w <= row.width {
+		text(a, cut_right(&row, hint_w), hint, .Small, pal.muted, .Right)
+		_ = cut_right(&row, dp(a, 8))
+	}
+	text(a, row, status, .Small, pal.muted)
 }
 
 // dock_status_text: "Seg <n>/<count> · <clock>" or "Timeline idle", plus the clip length when the range is
@@ -151,8 +168,10 @@ dock_status_text :: proc(a: ^App) -> string {
 	return status
 }
 
-// dock_controls_row: play/pause, Start clip, End clip, Add to Montage, Bookmark and the speed chips on the
-// left; Open Editor and the hero Save Clip / Export Montage button on the right (6.1).
+// dock_controls_row: play/pause, frame steps, Start clip, End clip, Add to Montage, Bookmark and the speed
+// chips on the left; Open Editor, the hero Save Clip / Export Montage button and fullscreen on the right
+// (6.1). When the row is too narrow (the 1120 DIP minimum window), it compacts step by step: the speed chips
+// fold into one chip that cycles, Bookmark and Add to Montage become icons, then the right labels shorten.
 @(private = "file")
 dock_controls_row :: proc(a: ^App, r: Rect) {
 	row := r
@@ -162,35 +181,89 @@ dock_controls_row :: proc(a: ^App, r: Rect) {
 	has_media := has_current || viewer_previewing(a)
 	modal := modal_open(a)
 
-	// Right group first, so the left group knows how much room is left.
 	parts := len(a.montage.parts)
-	hero_label := "Save Clip"
+	hero_label, hero_short := "Save Clip", "Save Clip"
 	if a.jobs.busy && (a.jobs.kind == .Export_Clip || a.jobs.kind == .Export_Montage) {
 		hero_label = fmt.tprintf("Exporting... %d%%", int(math.round(a.jobs.fraction * 100)))
 		if a.jobs.fraction <= 0 && a.jobs.stage != "" {
 			hero_label = a.jobs.stage
 		}
+		hero_short = hero_label
 	} else if parts > 0 {
-		hero_label = fmt.tprintf("Export Montage (%.1fs)", montage.total_out_secs(a.montage))
+		total := montage.total_out_secs(a.montage)
+		hero_label = fmt.tprintf("Export Montage (%.1fs)", total)
+		hero_short = fmt.tprintf("Export (%.1fs)", total)
 	}
+	editor_label := fmt.tprintf("Open Editor (%d)", parts)
+	editor_short := fmt.tprintf("Editor (%d)", parts)
+	add_label := "Add to Montage"
+	speeds := VIEWER_SPEEDS
+
+	// Pick the least compact layout that fits.
+	speeds_w, fold_w: f32
+	for speed in speeds {
+		label := fmt.tprintf("%gx", speed)
+		speeds_w += button_width(a, label, .None, .Segment) + dp(a, 2)
+		fold_w = max(fold_w, button_width(a, label, .Down))
+	}
+	fixed := 3 * h + button_width(a, "Start clip") + button_width(a, "End clip") + 8 * gap + h + gap
+	add_w := button_width(a, add_label, .Plus, .Primary)
+	mark_w := button_width(a, "Bookmark", .Bookmark)
+	editor_w: f32
+	if parts > 0 {
+		editor_w = gap + button_width(a, editor_label)
+	}
+	hero_w := button_width(a, hero_label, .Scissors, .Hero)
+	hero_short_w := button_width(a, hero_short, .Scissors, .Hero)
+	room := row.width - dp(a, 8)
+	fold_speeds := fixed + speeds_w + add_w + mark_w + editor_w + hero_w > room
+	speed_w := fold_w if fold_speeds else speeds_w
+	icon_mark := fixed + speed_w + add_w + mark_w + editor_w + hero_w > room
+	mark_used := h if icon_mark else mark_w
+	icon_add := fixed + speed_w + add_w + mark_used + editor_w + hero_w > room
+	add_used := h if icon_add else add_w
+	if fixed + speed_w + add_used + mark_used + editor_w + hero_w > room {
+		hero_label, hero_w, editor_label = hero_short, hero_short_w, editor_short
+	}
+
+	// Right group, from the right edge.
+	fullscreen := app_fullscreen(a)
+	fs_glyph: Glyph = .Exit_Fullscreen if fullscreen else .Fullscreen
+	fs_tip := "Exit fullscreen (F)" if fullscreen else "Fullscreen (F)"
+	if icon_button(a, id_of("dock.fullscreen"), cut_right(&row, h), fs_glyph, fs_tip, !modal) {
+		app_toggle_fullscreen(a)
+	}
+	_ = cut_right(&row, gap)
 	hero_enabled := !jobs_busy(a) && (parts > 0 || range_valid(a)) && !modal
-	hero := cut_right(&row, button_width(a, hero_label, .Scissors, .Hero))
+	hero := cut_right(&row, hero_w)
 	if button(a, id_of("dock.export"), hero, hero_label, .Hero, .Scissors, hero_enabled, tooltip = "Ctrl+S") {
 		jobs_export_current(a)
 	}
 	if parts > 0 {
 		_ = cut_right(&row, gap)
-		editor_label := fmt.tprintf("Open Editor (%d)", parts)
 		editor_r := cut_right(&row, button_width(a, editor_label))
 		if button(a, id_of("dock.open_editor"), editor_r, editor_label, enabled = !modal) {
 			app_set_mode(a, .Editor)
 		}
 	}
+	_ = cut_right(&row, dp(a, 8))
 
+	// Left group; anything that no longer fits is left out rather than drawn over the right group.
 	play_glyph: Glyph = .Pause if viewer_playing(a) else .Play
 	play_tip := "Pause (Space)" if viewer_playing(a) else "Play (Space)"
 	if icon_button(a, id_of("dock.play"), cut_left(&row, h), play_glyph, play_tip, has_media, .Normal) {
 		viewer_toggle_play(a)
+	}
+	_ = cut_left(&row, gap)
+	back_tip := "Previous frame (,)"
+	if icon_button(a, id_of("dock.step_back"), cut_left(&row, h), .Step_Back, back_tip, has_media, .Normal) {
+		viewer_step_frame(a, false)
+	}
+	_ = cut_left(&row, gap)
+	next_tip := "Next frame (.)"
+	next_r := cut_left(&row, h)
+	if icon_button(a, id_of("dock.step_forward"), next_r, .Step_Forward, next_tip, has_media, .Normal) {
+		viewer_step_frame(a, true)
 	}
 	_ = cut_left(&row, gap)
 	start_r := cut_left(&row, button_width(a, "Start clip"))
@@ -205,21 +278,51 @@ dock_controls_row :: proc(a: ^App, r: Rect) {
 		mark_out(a, current_ms)
 	}
 	_ = cut_left(&row, gap)
-	add_label := "Add to Montage"
-	add_r := cut_left(&row, button_width(a, add_label, .Plus, .Primary))
 	add_tip := "Add the clip range to the montage (M)"
 	add_enabled := range_valid(a)
-	if button(a, id_of("dock.add_montage"), add_r, add_label, .Primary, .Plus, add_enabled, tooltip = add_tip) {
-		add_range_to_montage(a)
+	if add_used <= row.width {
+		add_r := cut_left(&row, add_used)
+		add_id := id_of("dock.add_montage")
+		clicked: bool
+		if icon_add {
+			clicked = icon_button(a, add_id, add_r, .Plus, add_tip, add_enabled, .Primary)
+		} else {
+			clicked = button(a, add_id, add_r, add_label, .Primary, .Plus, add_enabled, tooltip = add_tip)
+		}
+		if clicked {
+			add_range_to_montage(a)
+		}
+		_ = cut_left(&row, gap)
 	}
-	_ = cut_left(&row, gap)
-	mark_r := cut_left(&row, button_width(a, "Bookmark", .Bookmark))
 	mark_tip := "Bookmark at the playhead (B)"
-	if button(a, id_of("dock.bookmark"), mark_r, "Bookmark", .Normal, .Bookmark, tooltip = mark_tip) {
-		services_add_bookmark(a, dock_bookmark_ms(a))
+	if mark_used <= row.width {
+		mark_r := cut_left(&row, mark_used)
+		mark_id := id_of("dock.bookmark")
+		clicked: bool
+		if icon_mark {
+			clicked = icon_button(a, mark_id, mark_r, .Bookmark, mark_tip, true, .Normal)
+		} else {
+			clicked = button(a, mark_id, mark_r, "Bookmark", .Normal, .Bookmark, tooltip = mark_tip)
+		}
+		if clicked {
+			services_add_bookmark(a, dock_bookmark_ms(a))
+		}
+		_ = cut_left(&row, gap * 2)
 	}
-	_ = cut_left(&row, gap * 2)
-	speeds := VIEWER_SPEEDS
+	speed_tip := "Playback speed ([ / ])"
+	if fold_speeds {
+		// Too narrow for the chips: one button shows the current speed and opens the list of all of them.
+		if fold_w <= row.width {
+			speed_r := cut_left(&row, fold_w)
+			label := fmt.tprintf("%gx", viewer_speed(a))
+			id := id_of("dock.speed_menu")
+			if button(a, id, speed_r, label, .Normal, .Down, selected = a.menu.speed_open, tooltip = speed_tip) {
+				speed_menu_toggle(a, speed_r)
+			}
+			speed_menu_anchor(a, speed_r)
+		}
+		return
+	}
 	for speed, i in speeds {
 		label := fmt.tprintf("%gx", speed)
 		w := button_width(a, label, .None, .Segment)
@@ -228,7 +331,6 @@ dock_controls_row :: proc(a: ^App, r: Rect) {
 		}
 		chip := cut_left(&row, w)
 		selected := viewer_speed(a) == speed
-		speed_tip := "Playback speed ([ / ])"
 		if button(a, id_of("dock.speed", i), chip, label, .Segment, selected = selected, tooltip = speed_tip) {
 			viewer_set_speed(a, speed)
 		}

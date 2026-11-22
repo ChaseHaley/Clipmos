@@ -15,19 +15,24 @@ END_MARGIN_MS :: 1000
 shortcuts_frame :: proc(a: ^App) {
 	if a.mode != .Buffer || text_focused(a) || modal_open(a) {return}
 	if key_pressed(a, .Escape) {
-		if timeline_menu_is_open(a) {
+		switch {
+		case timeline_menu_is_open(a):
 			timeline_menu_close(a)
-		} else if viewer_previewing(a) {
+		case app_fullscreen(a):
+			app_toggle_fullscreen(a)
+		case viewer_previewing(a):
 			viewer_exit_preview(a)
 		}
 	}
+	if key_pressed(a, .F) || key_pressed(a, .F11) {app_toggle_fullscreen(a)}
 	if key_pressed(a, .Space) || key_pressed(a, .K) {viewer_toggle_play(a)}
 	if key_pressed(a, .Arrow_Left) {shortcuts_seek_by(a, -SEEK_STEP_MS)}
 	if key_pressed(a, .Arrow_Right) {shortcuts_seek_by(a, SEEK_STEP_MS)}
 	if key_pressed(a, .Arrow_Left, {.Shift}) {shortcuts_seek_by(a, -SEEK_FINE_MS)}
 	if key_pressed(a, .Arrow_Right, {.Shift}) {shortcuts_seek_by(a, SEEK_FINE_MS)}
-	if key_pressed(a, .Comma) {viewer_step_frame(a, false)}
-	if key_pressed(a, .Period) {viewer_step_frame(a, true)}
+	// `,` `.` and `<` `>` (Shift on the same keys) step one frame.
+	if key_pressed(a, .Comma) || key_pressed(a, .Comma, {.Shift}) {viewer_step_frame(a, false)}
+	if key_pressed(a, .Period) || key_pressed(a, .Period, {.Shift}) {viewer_step_frame(a, true)}
 	if key_pressed(a, .I) {
 		if ms, ok := viewer_current_ms(a); ok {mark_in(a, ms)}
 	}

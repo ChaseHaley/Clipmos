@@ -53,18 +53,18 @@ Edge :: enum {
 	End,
 }
 
-// The speeds the editor offers.
+// The quick speed chips of the Buffer view's montage queue.
 SPEEDS :: [?]f64{0.5, 1, 2, 4, 8}
 
-// Preview and export clamp every part's speed into this range.
-SPEED_MIN :: 0.25
+// Every part's speed is kept in this range, and preview and export clamp to it as well.
+SPEED_MIN :: 0.1
 SPEED_MAX :: 16
 
 // Trimming never leaves a part shorter than this.
 MIN_PART_MS :: 250
 
-// A split must leave at least this much source time on both sides of the playhead.
-SPLIT_MIN_MS :: 400
+// A split must leave at least this much source time, about one frame, on both sides of the playhead.
+SPLIT_MIN_MS :: 20
 
 DEFAULT_TITLE :: "highlight"
 DEFAULT_CLIP_VOLUME :: 1.0

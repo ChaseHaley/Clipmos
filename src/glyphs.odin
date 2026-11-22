@@ -57,6 +57,10 @@ Glyph :: enum {
 	Circle,
 	Zoom_In,
 	Zoom_Out,
+	Step_Back,
+	Step_Forward,
+	Fullscreen,
+	Exit_Fullscreen,
 }
 
 // The glyphs Cosmos already draws, by its own icon.
@@ -112,6 +116,10 @@ GLYPH_ICONS := [Glyph]ui.Icon {
 	.Circle       = .Circle,
 	.Zoom_In      = .None,
 	.Zoom_Out     = .None,
+	.Step_Back    = .None,
+	.Step_Forward = .None,
+	.Fullscreen   = .None,
+	.Exit_Fullscreen = .None,
 }
 
 // Draws `g` centred in `r` in `color`: at the icon-button size where `r` has room, smaller in tight spots.
@@ -373,5 +381,24 @@ glyph_paint :: proc(p: Glyph_Pen, g: Glyph) {
 		pen_path(p, {7, 5}, {7, 9})
 	case .Zoom_Out:
 		pen_magnifier(p)
+	case .Step_Back:
+		// A bar at the start and a solid triangle pointing back at it, as video players mark a frame step.
+		pen_path(p, {3.5, 3.5}, {3.5, 12.5})
+		pen_triangle(p, {5.5, 8}, {12.5, 3.5}, {12.5, 12.5})
+	case .Step_Forward:
+		pen_path(p, {12.5, 3.5}, {12.5, 12.5})
+		pen_triangle(p, {10.5, 8}, {3.5, 3.5}, {3.5, 12.5})
+	case .Fullscreen:
+		// Four corners pointing out.
+		pen_path(p, {2, 6}, {2, 2}, {6, 2})
+		pen_path(p, {10, 2}, {14, 2}, {14, 6})
+		pen_path(p, {14, 10}, {14, 14}, {10, 14})
+		pen_path(p, {6, 14}, {2, 14}, {2, 10})
+	case .Exit_Fullscreen:
+		// Four corners pointing in.
+		pen_path(p, {2, 6}, {6, 6}, {6, 2})
+		pen_path(p, {10, 2}, {10, 6}, {14, 6})
+		pen_path(p, {14, 10}, {10, 10}, {10, 14})
+		pen_path(p, {6, 14}, {6, 10}, {2, 10})
 	}
 }

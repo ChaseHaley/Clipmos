@@ -221,7 +221,10 @@ atempo_chain_keeps_factors_in_range :: proc(t: ^testing.T) {
 		{4, "atempo=2.0,atempo=2.0"},
 		{8, "atempo=2.0,atempo=2.0,atempo=2.0"},
 		{16, "atempo=2.0,atempo=2.0,atempo=2.0,atempo=2.0"},
-		{0.1, "atempo=0.5,atempo=0.5"},
+		{0.1, "atempo=0.5,atempo=0.5,atempo=0.5,atempo=0.8"},
+		{0.05, "atempo=0.5,atempo=0.5,atempo=0.5,atempo=0.8"},
+		{0.15, "atempo=0.5,atempo=0.5,atempo=0.6"},
+		{1.35, "atempo=1.35"},
 		{100, "atempo=2.0,atempo=2.0,atempo=2.0,atempo=2.0"},
 	}
 	for v in vectors {

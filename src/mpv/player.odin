@@ -49,6 +49,10 @@ Player_State :: struct {
 	path:               string,
 	// Why the last file stopped playing, or Success; a new file clears it.
 	error:              Mpv_Error,
+	// Playback (re)started since the last file began loading: the loaded file has decoded the frame to show
+	// at its position, so rendering now shows its picture rather than the blank between files. A new file
+	// clears it; Playback_Restart sets it, after a load as after every seek.
+	restarted:          bool,
 }
 
 // One mpv instance and its Direct3D 11 render context. All its procedures run on the thread that renders
@@ -229,9 +233,9 @@ player_toggle_pause :: proc(p: ^Player) {
 	player_command(p, "cycle", "pause")
 }
 
-// Sets the playback speed, clamped to 0.25 to 8.
+// Sets the playback speed, clamped to 0.1 to 16 (the montage preview plays parts at up to 16x).
 player_set_speed :: proc(p: ^Player, speed: f64) {
-	player_set_double(p, "speed", clamp(speed, 0.25, 8))
+	player_set_double(p, "speed", clamp(speed, 0.1, 16))
 }
 
 // Sets the volume in percent, clamped to 0 to 150; above 100 mpv amplifies.
@@ -262,6 +266,9 @@ player_poll :: proc(p: ^Player) {
 			player_property(p, Observed(event.reply_userdata), (^Mpv_Event_Property)(event.data))
 		case .Start_File:
 			p.state.error = .Success
+			p.state.restarted = false
+		case .Playback_Restart:
+			p.state.restarted = true
 		case .File_Loaded:
 			p.state.loaded = true
 		case .End_File:
