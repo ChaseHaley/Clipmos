@@ -379,6 +379,96 @@ deathmatch_uses_rolling_timer :: proc(t: ^testing.T) {
 	expect_events(t, feed(t, &d, shot_json(shot), 32_000), {{.Multikill_4k, "4K Quadra"}})
 }
 
+// A practice server: phase live throughout, round 0, round_kills growing all match. Without an observed
+// round cycle only the rolling chain counts, and each tier is announced once per chain.
+@(test)
+practice_server_announces_once_per_streak :: proc(t: ^testing.T) {
+	d: gsi.Detector
+	defer gsi.detector_destroy(&d)
+	shot := P2
+	shot.phase = "live"
+	shot.weapon, shot.weapon_type, shot.equip = "weapon_ak47", "Rifle", 4700
+	expect_events(
+		t,
+		feed(t, &d, shot_json(shot), 0),
+		{{.Session_Change, "competitive · de_mirage"}, {.Round_Start, "Round Start"}},
+	)
+	streak_labels := [?]string{"Kill", "2K Double", "3K Triple", "4K Quadra", "ACE! 5K"}
+	streak_kinds := [?]events.Kind{.Kill, .Multikill_2k, .Multikill_3k, .Multikill_4k, .Multikill_5k}
+	for kills in 1 ..= 20 {
+		if kills == 13 {
+			// The death after the 12th kill ends the streak.
+			shot.deaths = 1
+			expect_events(t, feed(t, &d, shot_json(shot), 37_500), {{.Death, "Death"}})
+		}
+		shot.kills = kills
+		streak_index := kills <= 12 ? kills - 1 : kills - 13
+		want := Want{.Kill, "Kill"}
+		if streak_index < 5 {
+			want = {streak_kinds[streak_index], streak_labels[streak_index]}
+		}
+		expect_events(t, feed(t, &d, shot_json(shot), i64(kills) * 3000 + (kills > 12 ? 1000 : 0)), {want})
+	}
+}
+
+// A real round (freezetime -> live): round_kills is the count, so five kills spread over 40 s still ace.
+@(test)
+competitive_round_aces_from_round_kills :: proc(t: ^testing.T) {
+	d: gsi.Detector
+	defer gsi.detector_destroy(&d)
+	shot := start_round(t, &d, P2)
+	shot.weapon, shot.weapon_type, shot.equip = "weapon_ak47", "Rifle", 4700
+	times := [?]i64{10_000, 23_000, 36_000, 45_000, 50_000}
+	wants := [?]Want {
+		{.Kill, "Kill"},
+		{.Multikill_2k, "2K Double"},
+		{.Multikill_3k, "3K Triple"},
+		{.Multikill_4k, "4K Quadra"},
+		{.Multikill_5k, "ACE! 5K"},
+	}
+	for at_ms, i in times {
+		shot.kills = i + 1
+		expect_events(t, feed(t, &d, shot_json(shot), at_ms), {wants[i]})
+	}
+}
+
+// Kills past the ace in one round are ordinary kills; the next round announces again.
+@(test)
+casual_round_extra_kills_are_plain :: proc(t: ^testing.T) {
+	d: gsi.Detector
+	defer gsi.detector_destroy(&d)
+	base := P2
+	base.mode = "casual"
+	expect_events(t, feed(t, &d, shot_json(base), 1000), {{.Session_Change, "casual · de_mirage"}})
+	shot := base
+	shot.phase = "live"
+	expect_events(t, feed(t, &d, shot_json(shot), 2000), {{.Round_Start, "Round Start"}})
+	shot.weapon, shot.weapon_type, shot.equip = "weapon_ak47", "Rifle", 4700
+	wants := [?]Want {
+		{.Kill, "Kill"},
+		{.Multikill_2k, "2K Double"},
+		{.Multikill_3k, "3K Triple"},
+		{.Multikill_4k, "4K Quadra"},
+		{.Multikill_5k, "ACE! 5K"},
+		{.Kill, "Kill"},
+		{.Kill, "Kill"},
+	}
+	for want, i in wants {
+		shot.kills = i + 1
+		expect_events(t, feed(t, &d, shot_json(shot), 10_000 + i64(i) * 20_000), {want})
+	}
+	shot.phase = "over"
+	expect_events(t, feed(t, &d, shot_json(shot), 200_000), {{.Round_End, "Round Over"}})
+	shot.phase, shot.kills = "freezetime", 0
+	expect_events(t, feed(t, &d, shot_json(shot), 205_000), nil)
+	shot.phase = "live"
+	expect_events(t, feed(t, &d, shot_json(shot), 210_000), {{.Round_Start, "Round Start"}})
+	shot.kills = 1
+	expect_events(t, feed(t, &d, shot_json(shot), 220_000), {{.Kill, "Kill"}})
+	shot.kills = 2
+	expect_events(t, feed(t, &d, shot_json(shot), 240_000), {{.Multikill_2k, "2K Double"}})
+}
+
 @(test)
 remembered_round_damage :: proc(t: ^testing.T) {
 	d: gsi.Detector

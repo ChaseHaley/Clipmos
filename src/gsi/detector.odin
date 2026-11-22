@@ -35,6 +35,13 @@ Detector :: struct {
 	location_mode:     Maybe(string),
 	// Timestamps of the kills in the current multikill chain, oldest first.
 	recent_kill_times: [dynamic]i64,
+	// The highest multikill tier (2..5) already announced in the current streak, 0 for none. Each tier
+	// is announced once; later kills in the same streak are ordinary kills.
+	announced_tier:    i64,
+	// Whether rounds really cycle at this location: a phase went from freezetime or over into live. Until
+	// then (practice and aim servers, deathmatch, joining mid-round) round_kills is not a per-round count
+	// and multikills come from the rolling kill chain alone.
+	rounds_cycle:      bool,
 	// The local player's latest round_totaldmg this round, so a player who dies before the round ends
 	// still gets the 300+ DMG event when the round is over.
 	round_damage:      i64,
@@ -119,6 +126,7 @@ detector_process :: proc(
 	if curr, ok := p.deaths.?; ok {
 		if prev, had := d.deaths.?; had && curr > prev {
 			clear(&d.recent_kill_times)
+			d.announced_tier = 0
 			emit(&emitter, .Death, "Death")
 		}
 		d.deaths = curr
@@ -163,6 +171,8 @@ detect_location :: proc(d: ^Detector, e: ^Emitter) {
 		emit(e, .Session_Change, "Main Menu")
 	}
 	clear(&d.recent_kill_times)
+	d.announced_tier = 0
+	d.rounds_cycle = false
 	d.round_damage = 0
 	d.location = loc
 	delete(d.location_map, d.allocator)
@@ -184,7 +194,12 @@ detect_round_phase :: proc(d: ^Detector, e: ^Emitter) {
 	phase_text := phase.? or_else ""
 	if changed && (phase_text == "freezetime" || phase_text == "live") {
 		clear(&d.recent_kill_times)
+		d.announced_tier = 0
 		d.round_damage = 0
+		previous := d.round_phase.? or_else ""
+		if phase_text == "live" && (previous == "freezetime" || previous == "over") {
+			d.rounds_cycle = true
+		}
 	}
 	if dmg, ok := p.totaldmg.?; ok {
 		d.round_damage = dmg
@@ -209,8 +224,10 @@ detect_round_phase :: proc(d: ^Detector, e: ^Emitter) {
 	}
 }
 
-// Kills: one event per packet that raised the local round_kills, naming the multikill count and the
-// extras. In deathmatch round_kills keeps growing all match, so the count there is the rolling chain alone.
+// Kills: one event per packet that raised the local round_kills. The streak count is
+// max(chain, round_kills) once rounds cycle here, else the rolling chain alone (deathmatch, practice
+// servers where round_kills grows all match). Each multikill tier is announced once per streak: once per
+// round when rounds cycle, once per chain otherwise; other kills get the single-kill kinds.
 @(private)
 detect_kills :: proc(d: ^Detector, e: ^Emitter, window_ms: i64) {
 	p := e.packet
@@ -223,9 +240,14 @@ detect_kills :: proc(d: ^Detector, e: ^Emitter, window_ms: i64) {
 	if !has_curr || !has_prev {return}
 	if curr_k == 0 {
 		clear(&d.recent_kill_times)
+		d.announced_tier = 0
 		return
 	}
-	if curr_k <= prev_k {return}
+	if curr_k <= prev_k {
+		// A drop to a non-zero count means the round's zero packet was missed: a new round began.
+		if curr_k < prev_k {d.announced_tier = 0}
+		return
+	}
 
 	is_hs := false
 	if hs, ok := p.round_killhs.?; ok {
@@ -233,15 +255,20 @@ detect_kills :: proc(d: ^Detector, e: ^Emitter, window_ms: i64) {
 			is_hs = true
 		}
 	}
+	round_based := d.rounds_cycle && (p.mode.? or_else "") != "deathmatch"
 	if n := len(d.recent_kill_times); n > 0 && e.now_ms - d.recent_kill_times[n - 1] > window_ms {
 		clear(&d.recent_kill_times)
+		// Without rounds the chain is the streak; with rounds the round is, so its announcements stand.
+		if !round_based {d.announced_tier = 0}
 	}
 	for _ in 0 ..< min(curr_k - prev_k, 5) {
 		append(&d.recent_kill_times, e.now_ms)
 	}
-	deathmatch := (p.mode.? or_else "") == "deathmatch"
 	rapid_count := i64(len(d.recent_kill_times))
-	multi_count := deathmatch ? rapid_count : max(rapid_count, curr_k)
+	multi_count := round_based ? max(rapid_count, curr_k) : rapid_count
+	tier := multi_count >= 2 ? min(multi_count, 5) : 0
+	announce := tier > d.announced_tier
+	if announce {d.announced_tier = tier}
 
 	extras: [6]string
 	extra_count := 0
@@ -262,12 +289,12 @@ detect_kills :: proc(d: ^Detector, e: ^Emitter, window_ms: i64) {
 		extras[extra_count] = "Smoke"
 		extra_count += 1
 	}
-	if multi_count >= 3 && p.equip_value < 2000 {
+	if announce && multi_count >= 3 && p.equip_value < 2000 {
 		extras[extra_count] = "Eco"
 		extra_count += 1
 	}
-	// In deathmatch every chained kill is rapid by definition, so the tag would carry no information.
-	if !deathmatch && rapid_count >= 2 && rapid_count >= curr_k {
+	// Without rounds every chained kill is rapid by definition, so the tag would carry no information.
+	if announce && round_based && rapid_count >= 2 && rapid_count >= curr_k {
 		extras[extra_count] = "Rapid"
 		extra_count += 1
 	}
@@ -281,13 +308,13 @@ detect_kills :: proc(d: ^Detector, e: ^Emitter, window_ms: i64) {
 	kind: events.Kind
 	base: string
 	switch {
-	case multi_count >= 5:
+	case announce && tier == 5:
 		kind, base = .Multikill_5k, "ACE! 5K"
-	case multi_count == 4:
+	case announce && tier == 4:
 		kind, base = .Multikill_4k, "4K Quadra"
-	case multi_count == 3:
+	case announce && tier == 3:
 		kind, base = .Multikill_3k, "3K Triple"
-	case multi_count == 2:
+	case announce && tier == 2:
 		kind, base = .Multikill_2k, "2K Double"
 	case is_knife:
 		kind, base = .Knife_Kill, "Knife Kill"

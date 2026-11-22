@@ -409,12 +409,13 @@ right_rail_events :: proc(a: ^App, body: Rect, scoped: []events.Event) {
 	if count == 0 {
 		content = 2 * pad + dp(a, RAIL_LINE_SMALL)
 	}
-	// scroll.content still holds last frame's height here, so this tells whether the list was at its bottom.
-	at_bottom := scroll.offset + body.height >= scroll.content - 1
-	scroll.pinned_bottom = at_bottom
-	if at_bottom {
-		scroll.offset = max(0, content - body.height)
+	// The widget unpins the list when the user scrolls away from its end; re-pin it once they scroll back to
+	// the end (and on the first frame), judged against last frame's height, then hand scroll_begin this
+	// frame's height so a pinned list lands on the newest row at once.
+	if scroll.offset >= max(0, scroll.content - body.height) - 1 {
+		scroll.pinned_bottom = true
 	}
+	scroll.content = content
 	origin := scroll_begin(a, scroll_id, scroll, body)
 	x := body.x + pad
 	w := body.width - 2 * pad
@@ -506,13 +507,23 @@ right_rail_row :: proc(
 	pad_x := dp(a, RIGHT_RAIL_LIST_PAD_X)
 	size := dp(a, RIGHT_RAIL_BADGE)
 	badge_r := Rect{row.x + pad_x, row.y + (row.height - size) / 2, size, size}
+	// The badge sits on an opaque base so the ace glow, drawn first and kept tight and faint, only rims it;
+	// the ace glyph goes on a layer above so nothing drawn for the badge can cover it.
 	if glows {
-		glow(a, badge_r, color, radius, dp(a, 6))
+		glow(a, badge_r, rail_alpha(color, 0.35), radius, dp(a, 3))
 	}
 	if badge {
+		fill(a, badge_r, pal.surface_raised, radius)
 		fill(a, badge_r, rail_alpha(color, 0.18), radius)
 	}
+	if glows {
+		stroke(a, badge_r, rail_alpha(color, 0.85), radius)
+		layer_push(a, clip)
+	}
 	glyph_draw(a, glyph, rail_square(badge_r, dp(a, RIGHT_RAIL_BADGE_GLYPH)), color)
+	if glows {
+		layer_pop(a)
+	}
 
 	text_x := badge_r.x + size + dp(a, RIGHT_RAIL_LIST_GAP)
 	text_w := row.x + row.width - pad_x - text_x
