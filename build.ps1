@@ -40,7 +40,9 @@ if (-not (Test-CosmosPinned $cosmosRoot $pin.commit)) {
 . "$PSScriptRoot/tools/deps.ps1"
 
 $testPackages = @(Get-Packages 'tests')
-$vetPackages = @('main') + ($testPackages | ForEach-Object { "${_}_test" })
+# The app's subpackages under src/ (clipmos:<name>); package main is src/ itself.
+$sourcePackages = @(Get-Packages 'src')
+$vetPackages = @('main') + $sourcePackages + ($testPackages | ForEach-Object { "${_}_test" })
 
 # Cosmos vets its own packages; these flags vet Clipmos's.
 $flags = @('-collection:clipmos=src', "-collection:cosmos=$cosmosRoot/src") + $CosmosStrictFlags +
@@ -69,6 +71,10 @@ switch ($Task) {
         Invoke-Odin check src @flags
         # The headless platform backend, which the headless tests use, must keep compiling beside Win32.
         Invoke-Odin check src '-define:COSMOS_HEADLESS=true' @flags
+        # Subpackages the app does not import yet still compile and vet on their own.
+        foreach ($name in $sourcePackages) {
+            Invoke-Odin check "src/$name" -no-entry-point @flags
+        }
     }
     'build' { Build-App }
     'run' {
@@ -81,6 +87,10 @@ switch ($Task) {
     'test' {
         . "$cosmosRoot/tools/test-budget.ps1"
         Build-CosmosNative $cosmosRoot
+        # Test executables are built into build/test and load libmpv from beside themselves.
+        $dll = Install-Libmpv $PSScriptRoot
+        New-Item -ItemType Directory -Force build/test | Out-Null
+        Copy-Item -LiteralPath $dll -Destination build/test/ -Force
         $targets = if ($Package) { @($Package) } else { $testPackages }
         if ($targets.Count -eq 0) { throw 'No test packages found under tests/.' }
         foreach ($name in $targets) {

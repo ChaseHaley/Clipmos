@@ -1,0 +1,377 @@
+package mpv
+
+import "base:runtime"
+import "core:c"
+import "core:fmt"
+import "core:log"
+import "core:strings"
+import "cosmos:host"
+
+// How a player decodes and where its sound goes.
+Player_Options :: struct {
+	// mpv's hwdec: "d3d11va" decodes on the render device, which then needs render's Video option; "no"
+	// decodes in software, as WARP needs. Empty keeps mpv's default.
+	hwdec: string,
+	// mpv's ao, such as "wasapi", or "null" for silence, as tests use. Empty keeps mpv's default.
+	ao:    string,
+}
+
+Error :: enum {
+	None,
+	// libmpv-2.dll is missing, incomplete or too old; `load` logged why.
+	Library_Unavailable,
+	Create_Failed,
+	Option_Failed,
+	Initialize_Failed,
+	// mpv could not render on the device, as when its feature level is too low.
+	Render_Context_Failed,
+}
+
+// What the player last heard from mpv, as of the last player_poll.
+Player_State :: struct {
+	// The position and the length of the loaded file or EDL timeline, in seconds.
+	time_pos, duration: f64,
+	paused:             bool,
+	speed:              f64,
+	// Playback reached the end; keep-open holds the last frame there.
+	eof:                bool,
+	// A seek is in progress.
+	seeking:            bool,
+	// The decoded video's size in pixels; zero without video.
+	video_w, video_h:   int,
+	// 0 to 100.
+	volume:             f64,
+	muted:              bool,
+	// A file is loaded: between its File_Loaded and End_File events.
+	loaded:             bool,
+	// The loaded path or URL, owned by the player; empty when nothing is loaded.
+	path:               string,
+	// Why the last file stopped playing, or Success; a new file clears it.
+	error:              Mpv_Error,
+}
+
+// One mpv instance and its Direct3D 11 render context. All its procedures run on the thread that renders
+// Cosmos frames. mpv's callbacks hold the address of `waker`, so a Player stays at one address from
+// player_create to player_destroy.
+Player :: struct {
+	handle:      ^Mpv_Handle,
+	// Nil for an audio-only player.
+	render:      ^Mpv_Render_Context,
+	waker:       host.Waker,
+	// Owns state.path.
+	allocator:   runtime.Allocator,
+	state:       Player_State,
+	// The texture and size the last frame went to; a different one needs a frame even when none is due.
+	target:      rawptr,
+	target_size: [2]int,
+}
+
+// The properties a player observes; each value is the reply_userdata of its Property_Change events.
+@(private)
+Observed :: enum u64 {
+	Time_Pos = 1,
+	Duration,
+	Pause,
+	Speed,
+	Eof_Reached,
+	Path,
+	Width,
+	Height,
+	Seeking,
+	Volume,
+	Mute,
+}
+
+@(private)
+Observed_Property :: struct {
+	name:   cstring,
+	format: Mpv_Format,
+}
+
+@(private)
+observed_properties := [Observed]Observed_Property {
+	.Time_Pos    = {"time-pos", .Double},
+	.Duration    = {"duration", .Double},
+	.Pause       = {"pause", .Flag},
+	.Speed       = {"speed", .Double},
+	.Eof_Reached = {"eof-reached", .Flag},
+	.Path        = {"path", .String},
+	.Width       = {"video-params/w", .Int64},
+	.Height      = {"video-params/h", .Int64},
+	.Seeking     = {"seeking", .Flag},
+	.Volume      = {"volume", .Double},
+	.Mute        = {"mute", .Flag},
+}
+
+// Makes a player that renders on `d3d_device`, an ID3D11Device such as render.device_native_handles
+// returns, and calls `waker` from mpv's threads whenever it has events or a frame, so the UI loop wakes
+// and calls player_poll and player_render. A nil device makes an audio-only player, as for a montage's
+// music: it decodes no video and player_render never renders. Loads libmpv first. On failure `p` is
+// left empty.
+@(require_results)
+player_create :: proc(
+	p: ^Player,
+	d3d_device: rawptr,
+	waker: host.Waker,
+	options: Player_Options,
+	allocator := context.allocator,
+) -> Error {
+	p^ = {waker = waker, allocator = allocator}
+	if err := load(); err != nil {
+		log.errorf("libmpv is unavailable: %v", err)
+		return .Library_Unavailable
+	}
+	p.handle = lib.create()
+	if p.handle == nil {return .Create_Failed}
+	ok := false
+	defer if !ok {player_destroy(p)}
+
+	// libmpv draws only through the render API, never opens a window or reads keys, prints nothing and
+	// holds the last frame at the end. video-timing-offset=0 keeps rendering from blocking the UI thread
+	// until a frame's display time. An audio-only player selects no video track at all.
+	video := d3d_device != nil
+	settings := [?][2]string {
+		{"vo", "libmpv" if video else "null"},
+		{"vid", "" if video else "no"},
+		{"hwdec", options.hwdec},
+		{"ao", options.ao},
+		{"keep-open", "yes"},
+		{"hr-seek", "yes"},
+		{"idle", "yes"},
+		{"osc", "no"},
+		{"input-default-bindings", "no"},
+		{"terminal", "no"},
+		{"msg-level", "all=warn"},
+		{"video-timing-offset", "0"},
+	}
+	for setting in settings {
+		if setting[1] == "" {continue}
+		name := strings.clone_to_cstring(setting[0], context.temp_allocator)
+		value := strings.clone_to_cstring(setting[1], context.temp_allocator)
+		err := Mpv_Error(lib.set_option_string(p.handle, name, value))
+		// A build without Lua has no osc option, which only matters in that it is already off.
+		if err == .Option_Not_Found {
+			log.warnf("mpv has no %s option", setting[0])
+		} else if err != .Success {
+			log.errorf("setting mpv's %s to %s failed: %s", setting[0], setting[1], error_text(err))
+			return .Option_Failed
+		}
+	}
+	if err := Mpv_Error(lib.initialize(p.handle)); err != .Success {
+		log.errorf("starting mpv failed: %s", error_text(err))
+		return .Initialize_Failed
+	}
+	if err := Mpv_Error(lib.request_log_messages(p.handle, "warn")); err != .Success {
+		log.warnf("asking for mpv's log failed: %s", error_text(err))
+	}
+	for property, which in observed_properties {
+		err := Mpv_Error(lib.observe_property(p.handle, u64(which), property.name, property.format))
+		if err != .Success {log.warnf("observing mpv's %s failed: %s", property.name, error_text(err))}
+	}
+	lib.set_wakeup_callback(p.handle, player_wake, &p.waker)
+	if video {
+		init := Mpv_D3D11_Init_Params{d3d_device}
+		api := RENDER_API_TYPE_D3D11
+		params := [?]Mpv_Render_Param{{.Api_Type, rawptr(api)}, {.D3d11_Init_Params, &init}, {}}
+		err := Mpv_Error(lib.render_context_create(&p.render, p.handle, raw_data(params[:])))
+		if err != .Success {
+			log.errorf("making mpv's Direct3D 11 renderer failed: %s", error_text(err))
+			p.render = nil
+			return .Render_Context_Failed
+		}
+		lib.render_context_set_update_callback(p.render, player_wake, &p.waker)
+	}
+	ok = true
+	return .None
+}
+
+// Frees the render context, then stops mpv. On the render thread, since freeing the context uses the
+// device's immediate context.
+player_destroy :: proc(p: ^Player) {
+	if p.render != nil {lib.render_context_free(p.render)}
+	if p.handle != nil {lib.terminate_destroy(p.handle)}
+	delete(p.state.path, p.allocator)
+	p^ = {}
+}
+
+// Plays `url`, a file path or an edl:// URL from edl_url, in place of whatever plays now. The pause state
+// carries over, so a paused player shows the new file's first frame.
+player_load :: proc(p: ^Player, url: string) {
+	player_command(p, {"loadfile", strings.clone_to_cstring(url, context.temp_allocator), "replace", nil})
+}
+
+// Seeks to `seconds` from the start. Exact seeks decode up to that frame; inexact ones go to the nearest
+// keyframe, which is fast enough to follow a dragged playhead.
+player_seek :: proc(p: ^Player, seconds: f64, exact: bool) {
+	target := fmt.ctprintf("%.6f", max(seconds, 0))
+	mode: cstring = "absolute+exact" if exact else "absolute+keyframes"
+	player_command(p, {"seek", target, mode, nil})
+}
+
+player_set_pause :: proc(p: ^Player, paused: bool) {
+	player_set_flag(p, "pause", paused)
+}
+
+player_toggle_pause :: proc(p: ^Player) {
+	player_command(p, {"cycle", "pause", nil})
+}
+
+// Sets the playback speed, clamped to 0.25 to 8.
+player_set_speed :: proc(p: ^Player, speed: f64) {
+	player_set_double(p, "speed", clamp(speed, 0.25, 8))
+}
+
+// Sets the volume, clamped to 0 to 100.
+player_set_volume :: proc(p: ^Player, volume: f64) {
+	player_set_double(p, "volume", clamp(volume, 0, 100))
+}
+
+player_set_mute :: proc(p: ^Player, muted: bool) {
+	player_set_flag(p, "mute", muted)
+}
+
+// Takes every event mpv has queued and updates p.state from them, without waiting.
+player_poll :: proc(p: ^Player) {
+	if p.handle == nil {return}
+	for {
+		event := lib.wait_event(p.handle, 0)
+		#partial switch event.event_id {
+		case .None:
+			return
+		case .Property_Change:
+			player_property(p, Observed(event.reply_userdata), (^Mpv_Event_Property)(event.data))
+		case .Start_File:
+			p.state.error = .Success
+		case .File_Loaded:
+			p.state.loaded = true
+		case .End_File:
+			p.state.loaded = false
+			end := (^Mpv_Event_End_File)(event.data)
+			if end.reason == .Error {
+				p.state.error = Mpv_Error(end.error)
+				log.warnf("mpv stopped playing: %s", error_text(p.state.error))
+			}
+		case .Command_Reply:
+			if err := Mpv_Error(event.error); err != .Success {
+				log.warnf("an mpv command failed: %s", error_text(err))
+			}
+		case .Log_Message:
+			message := (^Mpv_Event_Log_Message)(event.data)
+			text := strings.trim_right_space(string(message.text))
+			if message.log_level <= .Error {
+				log.errorf("mpv %s: %s", message.prefix, text)
+			} else {
+				log.warnf("mpv %s: %s", message.prefix, text)
+			}
+		}
+	}
+}
+
+// Renders the current frame into `texture`, an ID3D11Texture2D of width x height pixels from
+// render.image_target, when mpv has a new one due or the texture is not the one the last frame went to,
+// and returns whether it rendered. Call it on the thread that renders Cosmos frames, between frames.
+player_render :: proc(p: ^Player, texture: rawptr, width, height: int) -> bool {
+	if p.render == nil || texture == nil || width < 1 || height < 1 {return false}
+	flags := lib.render_context_update(p.render)
+	retarget := texture != p.target || p.target_size != [2]int{width, height}
+	if .Frame not_in flags && !retarget {return false}
+	fbo := Mpv_D3D11_Fbo{texture}
+	params := [?]Mpv_Render_Param{{.D3d11_Fbo, &fbo}, {}}
+	if err := Mpv_Error(lib.render_context_render(p.render, raw_data(params[:]))); err != .Success {
+		log.errorf("mpv could not render: %s", error_text(err))
+		return false
+	}
+	p.target, p.target_size = texture, {width, height}
+	return true
+}
+
+// Tells mpv a frame it rendered reached the screen, which helps it pace playback. Call it after every
+// present that showed one of its frames, or never.
+player_report_swap :: proc(p: ^Player) {
+	if p.render != nil {lib.render_context_report_swap(p.render)}
+}
+
+// mpv's wakeup and render update callback, on an mpv thread: it only wakes the UI loop.
+@(private)
+player_wake :: proc "c" (data: rawptr) {
+	host.wake((^host.Waker)(data)^)
+}
+
+// Runs an mpv command without waiting for it; `args` ends with nil. Failures arrive as Command_Reply.
+@(private)
+player_command :: proc(p: ^Player, args: []cstring) {
+	if p.handle == nil {return}
+	if err := Mpv_Error(lib.command_async(p.handle, 0, raw_data(args))); err != .Success {
+		log.warnf("queuing mpv's %s command failed: %s", args[0], error_text(err))
+	}
+}
+
+@(private)
+player_set_flag :: proc(p: ^Player, name: cstring, value: bool) {
+	if p.handle == nil {return}
+	flag: c.int = 1 if value else 0
+	if err := Mpv_Error(lib.set_property(p.handle, name, .Flag, &flag)); err != .Success {
+		log.warnf("setting mpv's %s failed: %s", name, error_text(err))
+	}
+}
+
+@(private)
+player_set_double :: proc(p: ^Player, name: cstring, value: f64) {
+	if p.handle == nil {return}
+	number := value
+	if err := Mpv_Error(lib.set_property(p.handle, name, .Double, &number)); err != .Success {
+		log.warnf("setting mpv's %s failed: %s", name, error_text(err))
+	}
+}
+
+// Records an observed property's new value; an unavailable property reads as zero, false or empty.
+@(private)
+player_property :: proc(p: ^Player, which: Observed, property: ^Mpv_Event_Property) {
+	s := &p.state
+	switch which {
+	case .Time_Pos:
+		s.time_pos = property_double(property)
+	case .Duration:
+		s.duration = property_double(property)
+	case .Pause:
+		s.paused = property_flag(property)
+	case .Speed:
+		s.speed = property_double(property)
+	case .Eof_Reached:
+		s.eof = property_flag(property)
+	case .Path:
+		delete(s.path, p.allocator)
+		s.path = ""
+		if property.format == .String {
+			s.path = strings.clone(string((^cstring)(property.data)^), p.allocator)
+		}
+	case .Width:
+		s.video_w = property_int(property)
+	case .Height:
+		s.video_h = property_int(property)
+	case .Seeking:
+		s.seeking = property_flag(property)
+	case .Volume:
+		s.volume = property_double(property)
+	case .Mute:
+		s.muted = property_flag(property)
+	}
+}
+
+@(private)
+property_double :: proc(property: ^Mpv_Event_Property) -> f64 {
+	if property.format != .Double {return 0}
+	return (^f64)(property.data)^
+}
+
+@(private)
+property_flag :: proc(property: ^Mpv_Event_Property) -> bool {
+	if property.format != .Flag {return false}
+	return (^c.int)(property.data)^ != 0
+}
+
+@(private)
+property_int :: proc(property: ^Mpv_Event_Property) -> int {
+	if property.format != .Int64 {return 0}
+	return int((^i64)(property.data)^)
+}
