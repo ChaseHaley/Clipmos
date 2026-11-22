@@ -10,6 +10,7 @@ import "core:testing"
 import "core:thread"
 import "core:time"
 import "clipmos:buffer"
+import "clipmos:events"
 import "clipmos:config"
 import "clipmos:timeline"
 import "cosmos:input"
@@ -66,6 +67,7 @@ run :: proc(t: ^testing.T, root, media: string) {
 	a.snapshot = {buffer = buffer.scan(media, &cache, false, now), scanned_ms = now}
 	buffer.cache_destroy(&cache)
 	a.has_snapshot = true
+	add_events(a)
 	segs := &a.snapshot.buffer.segments
 	if !testing.expectf(t, len(segs) == SEGMENTS, "scanned %d segments", len(segs)) {return}
 	pump(a, 2, nil)
@@ -79,6 +81,8 @@ run :: proc(t: ^testing.T, root, media: string) {
 	check_video_clicks(t, a)
 	check_start_button(t, a)
 	check_track_click(t, a)
+	check_group_popover(t, a)
+	check_group_zoom(t, a)
 	check_reload_cadence(t, a)
 }
 
@@ -214,6 +218,92 @@ check_track_click :: proc(t: ^testing.T, a: ^app.App) {
 	pump(a, 60, nil)
 	got, _ := app.viewer_current_ms(a)
 	testing.expectf(t, abs(got - want) <= 34, "a click at %v seeked to %v", want, got)
+}
+
+// Adds two isolated events and a dense run of ten within 2.7 s, 20 s into the buffer.
+@(private = "file")
+add_events :: proc(a: ^app.App) {
+	base := a.snapshot.buffer.segments[0].start_ms
+	add :: proc(a: ^app.App, i: int, at: i64, kind: events.Kind, label: string) {
+		e := events.Event {
+			id           = fmt.tprintf("event-%d", i),
+			timestamp_ms = at,
+			kind         = kind,
+			label        = label,
+			game         = "CS2",
+			map_name     = "de_dust2",
+			round        = -1,
+		}
+		events.store_add(&a.event_store, e)
+	}
+	add(a, 0, base + 5000, .Kill, "Isolated kill")
+	add(a, 1, base + 35_000, .Bookmark, "Isolated bookmark")
+	kinds := [?]events.Kind {
+		.Kill, .Headshot, .Kill, .Multikill_3k, .Kill, .Death, .Kill, .Headshot, .Mvp, .Kill,
+	}
+	for kind, i in kinds {
+		add(a, 2 + i, base + 20_000 + i64(i) * 300, kind, fmt.tprintf("Dense %d", i))
+	}
+	a.services.sessions_dirty = true
+}
+
+// The biggest marker group laid out last frame.
+@(private = "file")
+largest_group :: proc(a: ^app.App) -> (group: app.Timeline_Group, ok: bool) {
+	for g in a.timeline.groups {
+		if g.count > group.count {
+			group, ok = g, true
+		}
+	}
+	return
+}
+
+// Hovering the dense group opens its popover; clicking its second row seeks five seconds before that event.
+@(private = "file")
+check_group_popover :: proc(t: ^testing.T, a: ^app.App) {
+	pump(a, 5, nil)
+	group, ok := largest_group(a)
+	if !testing.expect(t, ok && group.count >= 5, "the dense run is not grouped") {return}
+	pill := group.pill
+	move(a, {pill.x + pill.width / 2, pill.y + pill.height / 2})
+	pump(a, 2, nil)
+	rows := a.timeline.popover_rows
+	if !testing.expectf(t, len(rows) == group.count, "the popover lists %d rows", len(rows)) {return}
+	row := rows[1]
+	at := [2]f32{row.rect.x + row.rect.width / 2, row.rect.y + row.rect.height / 2}
+	move(a, at)
+	testing.expect(t, app.timeline_group_open(a), "the popover closed on the way to its rows")
+	click(a, at, 14_000_000_000)
+	testing.expect(t, !app.timeline_group_open(a), "choosing a row left the popover open")
+	pump(a, 300, shows)
+	pump(a, 60, nil)
+	got, _ := app.viewer_current_ms(a)
+	testing.expectf(t, abs(got - (row.ms - 5000)) <= 34, "the row seeked to %v, not %v", got, row.ms - 5000)
+}
+
+// Clicking the group pill zooms so the group spans more of the viewport.
+@(private = "file")
+check_group_zoom :: proc(t: ^testing.T, a: ^app.App) {
+	app.timeline_fit(a)
+	pump(a, 5, nil)
+	group, ok := largest_group(a)
+	if !testing.expect(t, ok, "no group to click") {return}
+	share :: proc(a: ^app.App, g: app.Timeline_Group) -> f64 {
+		visible := timeline.view_visible_secs(a.timeline.view, a.track.total_secs)
+		return f64(g.last_ms - g.first_ms) / 1000 / visible
+	}
+	before := share(a, group)
+	zoom := a.timeline.view.zoom
+	pill := group.pill
+	at := [2]f32{pill.x + pill.width / 2, pill.y + pill.height / 2}
+	move(a, at)
+	click(a, at, 17_000_000_000)
+	pump(a, 3, nil)
+	testing.expectf(t, a.timeline.view.zoom > zoom, "the zoom stayed at %v", a.timeline.view.zoom)
+	after := share(a, group)
+	testing.expectf(t, after > before && after > 0.3, "the group fills %.2f of the viewport", after)
+	app.timeline_fit(a)
+	pump(a, 3, nil)
 }
 
 // Paused, the viewer never reloads for a growing recording or for pruning elsewhere; losing the playhead's

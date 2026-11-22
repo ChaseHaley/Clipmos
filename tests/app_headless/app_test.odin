@@ -51,6 +51,7 @@ Scenario :: enum {
 	Editor,
 	Zoomed,
 	Fullscreen,
+	Timeline_Dense,
 }
 
 @(private = "file")
@@ -63,6 +64,7 @@ SCENARIO_NAMES := [Scenario]string {
 	.Editor        = "editor",
 	.Zoomed        = "zoomed",
 	.Fullscreen    = "fullscreen",
+	.Timeline_Dense = "timeline_dense",
 }
 
 // Every view renders and changes pixels; the captures are left for review.
@@ -125,7 +127,7 @@ run_scenario :: proc(t: ^testing.T, root, media: string, scenario: Scenario) {
 			"Clear Buffer",
 			app.Confirm_Clear_Buffer{},
 		)
-	case .Buffer_Loaded, .Timeline_Menu, .Zoomed, .Fullscreen:
+	case .Buffer_Loaded, .Timeline_Menu, .Zoomed, .Fullscreen, .Timeline_Dense:
 		if !load_scene(t, a, media) {return}
 		// A frame lays the snapshot's segments out on the track, which seeks resolve against.
 		pump(a, 2, nil)
@@ -159,6 +161,8 @@ run_scenario :: proc(t: ^testing.T, root, media: string, scenario: Scenario) {
 			pump(a, 40, nil)
 			shown := a.fullscreen.shown
 			testing.expectf(t, shown[.Left] && shown[.Bottom] && !shown[.Right], "%s: panels %v", name, shown)
+		case .Timeline_Dense:
+			dense_hover(t, a, name)
 		case .Buffer_Empty, .Settings, .Confirm, .Editor:
 		}
 	case .Editor:
@@ -168,6 +172,45 @@ run_scenario :: proc(t: ^testing.T, root, media: string, scenario: Scenario) {
 	}
 	pump(a, 10, nil)
 	capture(t, a, name)
+}
+
+// Adds a run of ten events within 2.7 s beside the scene's isolated ones, then hovers the biggest marker group
+// at 1x so its popover shows in the capture.
+@(private = "file")
+dense_hover :: proc(t: ^testing.T, a: ^app.App, name: string) {
+	base := app.services_segments(a)[0].start_ms
+	kinds := [?]events.Kind {
+		.Kill, .Headshot, .Kill, .Multikill_3k, .Kill, .Death, .Kill, .Headshot, .Mvp, .Kill,
+	}
+	for kind, i in kinds {
+		e := events.Event {
+			id           = fmt.tprintf("dense-%d", i),
+			timestamp_ms = base + 1000 + i64(i) * 300,
+			kind         = kind,
+			label        = fmt.tprintf("Dense event %d", i + 1),
+			game         = "CS2",
+			map_name     = "de_dust2",
+			mode         = "competitive",
+			round        = 0,
+			activity     = "playing",
+		}
+		events.store_add(&a.event_store, e)
+	}
+	a.services.sessions_dirty = true
+	// Every event in the buffer, not just the selected session's.
+	delete(a.buf.selected_session)
+	a.buf.selected_session = ""
+	app.timeline_fit(a)
+	pump(a, 5, nil)
+	biggest: app.Timeline_Group
+	for g in a.timeline.groups {
+		if g.count > biggest.count {biggest = g}
+	}
+	if !testing.expectf(t, biggest.count >= 5, "%s: the dense run is not grouped", name) {return}
+	at := [2]f32{biggest.pill.x + biggest.pill.width / 2, biggest.pill.y + biggest.pill.height / 2}
+	app.app_event(a, input.Mouse_Move_Event{window = a.window, x = i32(at.x), y = i32(at.y)})
+	pump(a, 3, nil)
+	testing.expectf(t, len(a.timeline.popover_rows) == biggest.count, "%s: the popover did not open", name)
 }
 
 // Gives the app `frames` turns of its loop, a frame each, stopping early once `done` holds; reports whether it

@@ -50,16 +50,37 @@ Timeline_View :: struct {
 	move_in_ms:    i64,
 	move_out_ms:   i64,
 	// The marker under the pointer last frame; it is drawn enlarged and on top.
-	hover_marker:  Id,
+	hover_marker:    Id,
+	// The group pills laid out last frame.
+	groups:          [dynamic]Timeline_Group,
+	// The marker group whose popover is open (0 = none), whether a click pinned it, and the popover row
+	// under the pointer (-1 = none), whose tick is lit.
+	group_key:       Id,
+	group_pinned:    bool,
+	group_hover_row: int,
+	// Set by timeline_draw when it laid the open group out this frame, with the group's pill and members
+	// (labels are frame scratch); the popover draws only then.
+	group_seen:      bool,
+	group_pill:      Rect,
+	group_members:   [dynamic]Timeline_Member,
+	popover_scroll:  Scroll,
+	popover_rows:    [dynamic]Timeline_Popover_Row,
 }
 
 timeline_init :: proc(a: ^App) {
 	a.timeline = {
-		view = {zoom = timeline.MIN_ZOOM},
+		view            = {zoom = timeline.MIN_ZOOM},
+		group_hover_row = -1,
+		groups          = make([dynamic]Timeline_Group),
+		group_members   = make([dynamic]Timeline_Member),
+		popover_rows    = make([dynamic]Timeline_Popover_Row),
 	}
 }
 
 timeline_destroy :: proc(a: ^App) {
+	delete(a.timeline.groups)
+	delete(a.timeline.group_members)
+	delete(a.timeline.popover_rows)
 	a.timeline = {}
 }
 
@@ -327,106 +348,321 @@ timeline_band :: proc(a: ^App, track: Rect) -> (band: Rect, ok: bool) {
 	return {in_x, track.y, out_x - in_x, track.height}, true
 }
 
+// Timeline_Marker is one drawn pill: a single event, or a group of nearby events shown by its strongest
+// member with `more` counting the others.
 @(private = "file")
 Timeline_Marker :: struct {
 	rect:    Rect,
 	kind:    events.Kind,
 	tier:    events.Tier,
 	tag:     string,
-	// Index into this frame's scoped events.
-	event:   int,
-	// Drawn icon-only because its full pill would overlap a marker placed before it.
-	compact: bool,
+	more:    int,
 	hovered: bool,
 }
 
-// timeline_draw_markers draws one marker per scoped event that falls on the buffer (so the filter chips and
-// the selected session filter them too, E32), with the hovered one enlarged on top and its tooltip; a click
-// seeks five seconds before the event (E21). In a cluster, markers are placed highest tier first (earliest
-// first within a tier); one whose full pill would overlap an already placed marker drops its tag, so tags
-// never draw over each other. Lower tiers draw first, each group in its own layer, so higher tiers sit on
-// top.
+// Timeline_Member is one event of a marker group, oldest first: its time, its place on the track and what the
+// popover lists. `label` is frame scratch.
+Timeline_Member :: struct {
+	ms:    i64,
+	sec:   f64,
+	x:     f32,
+	kind:  events.Kind,
+	label: string,
+}
+
+// Timeline_Group is a group pill as last laid out, for hit tests and tests: its id, rect, member count and
+// the times of its first and last member.
+Timeline_Group :: struct {
+	key:               Id,
+	pill:              Rect,
+	count:             int,
+	first_ms, last_ms: i64,
+}
+
+// Timeline_Popover_Row is a row of the group popover as last drawn: its rect and its event's time.
+Timeline_Popover_Row :: struct {
+	rect: Rect,
+	ms:   i64,
+}
+
+// TIMELINE_GROUP_SPAN is how many pill spacings a group may span before the next marker starts a new one.
+@(private = "file")
+TIMELINE_GROUP_SPAN :: 3
+
+// TIMELINE_GROUP_FILL is the share of the viewport a clicked group's time span is zoomed to.
+@(private = "file")
+TIMELINE_GROUP_FILL :: 0.4
+
+// timeline_draw_markers draws the scoped events that fall on the visible track (so the filter chips and the
+// selected session filter them too, E32). Events closer than a pill's width are grouped (timeline
+// cluster_markers): a group draws one pill, its strongest member's glyph and tag with a `+N` count, over thin
+// ticks at each member's real time. A single marker enlarges on hover with its tooltip and seeks five seconds
+// before the event on click (E21); a group opens its popover on hover and zooms in on click.
 @(private = "file")
 timeline_draw_markers :: proc(a: ^App, clip: Rect, track: Rect, modal: bool) {
 	tl := &a.timeline
+	pal := palette(a)
 	items := a.track.items
 	first_ms, last_ms := items[0].start_ms, items[len(items) - 1].end_ms
 	scoped := services_scoped_events(a)
-	markers := make([dynamic]Timeline_Marker, 0, len(scoped), context.temp_allocator)
-	centre_y := track.y + track.height * 0.56
-	for e, index in scoped {
+	Entry :: struct {
+		member: Timeline_Member,
+		id:     string,
+	}
+	entries := make([dynamic]Entry, 0, len(scoped), context.temp_allocator)
+	widest := dp(a, 19)
+	for e in scoped {
 		if e.kind == .Session_Change || e.timestamp_ms < first_ms || e.timestamp_ms > last_ms {
 			continue
 		}
-		x := timeline_x(a, track, timeline.abs_to_pos_snapped(a.track, e.timestamp_ms))
-		if x < track.x - dp(a, 40) || x > track.x + track.width + dp(a, 40) {
+		sec := timeline.abs_to_pos_snapped(a.track, e.timestamp_ms)
+		x := timeline_x(a, track, sec)
+		if x < track.x || x > track.x + track.width {
 			continue
 		}
 		tier := events.kind_tier(e.kind)
-		tag := events.kind_tag(e.kind)
-		m := Timeline_Marker {
-			kind  = e.kind,
-			tier  = tier,
-			tag   = tag,
-			event = index,
-		}
-		m.rect = timeline_marker_rect(a, x, centre_y, tier, tag)
-		append(&markers, m)
+		widest = max(widest, timeline_marker_rect(a, x, 0, tier, events.kind_tag(e.kind)).width)
+		append(&entries, Entry{{e.timestamp_ms, sec, x, e.kind, e.label}, e.id})
 	}
-	// Higher tiers claim their room first; the stable sort keeps time order within a tier.
-	slice.stable_sort_by(markers[:], proc(x, y: Timeline_Marker) -> bool {return x.tier > y.tier})
-	gap := dp(a, 2)
-	for &m, i in markers {
-		if m.tag == "" {
+	slice.stable_sort_by(entries[:], proc(p, q: Entry) -> bool {return p.member.ms < q.member.ms})
+	members := make([]Timeline_Member, len(entries), context.temp_allocator)
+	xs := make([]f32, len(entries), context.temp_allocator)
+	for entry, i in entries {
+		members[i], xs[i] = entry.member, entry.member.x
+	}
+	badge_w := timeline_badge_width(a)
+	spacing := widest + badge_w + dp(a, 2)
+	lo, hi := track.x + spacing / 2, track.x + track.width - spacing / 2
+	span := TIMELINE_GROUP_SPAN * spacing
+	clusters := timeline.cluster_markers(xs, spacing, span, lo, hi, context.temp_allocator)
+
+	clear(&tl.groups)
+	open_found := false
+	hover: Id
+	centre_y := track.y + track.height * 0.56
+	layer_push(a, clip)
+	// Ticks first: each grouped event's real time along the track's bottom edge.
+	for c in clusters {
+		if c.count == 1 {
 			continue
 		}
-		for placed in markers[:i] {
-			r := placed.rect
-			if m.rect.x < r.x + r.width + gap && r.x < m.rect.x + m.rect.width + gap {
-				m.compact = true
-				break
-			}
+		open := id_of(entries[c.first].id, c.count) == tl.group_key
+		for m, i in members[c.first:][:c.count] {
+			lit := open && i == tl.group_hover_row
+			tick_h := dp(a, 9) if lit else dp(a, 5)
+			color := pal.accent if open else pal.muted
+			bottom := track.y + track.height
+			line_v(a, math.round(m.x), bottom - tick_h, bottom, color, dp(a, 2) if lit else 1)
 		}
 	}
-	for &m in markers {
-		id := id_of(scoped[m.event].id)
-		m.hovered = tl.hover_marker == id
-		x := m.rect.x + m.rect.width / 2
-		if m.hovered {
-			m.rect = timeline_scale_rect(timeline_marker_rect(a, x, centre_y, m.tier, m.tag), 1.25)
-			m.compact = false
-		} else if m.compact {
-			m.rect = timeline_marker_rect(a, x, centre_y, m.tier, "")
-		}
-	}
-	// Register hits and draw in stacking order: by tier, icon-only before tagged, the hovered one last.
-	hover: Id
-	for tier in events.Tier {
-		for compact in ([2]bool{true, false}) {
-			pushed := false
-			for m in markers {
-				if m.tier != tier || m.compact != compact || m.hovered {
-					continue
-				}
-				if !pushed {
-					layer_push(a, clip)
-					pushed = true
-				}
-				timeline_marker_place(a, scoped[m.event], m, modal, &hover)
+	hovered_single := -1
+	for c, k in clusters {
+		group := members[c.first:][:c.count]
+		if c.count == 1 {
+			if id_of(entries[c.first].id) == tl.hover_marker {
+				// Drawn last, over its neighbours.
+				hovered_single = k
+				continue
 			}
-			if pushed {
-				layer_pop(a)
+			timeline_single_marker(a, group[0], entries[c.first].id, c.x, centre_y, modal, &hover)
+			continue
+		}
+		lead := group[0]
+		for m in group {
+			if events.kind_tier(m.kind) > events.kind_tier(lead.kind) {
+				lead = m
 			}
 		}
-	}
-	for m in markers {
-		if m.hovered {
-			layer_push(a, clip)
-			timeline_marker_place(a, scoped[m.event], m, modal, &hover)
-			layer_pop(a)
+		marker := Timeline_Marker {
+			kind = lead.kind,
+			tier = events.kind_tier(lead.kind),
+			tag  = events.kind_tag(lead.kind),
+			more = c.count - 1,
 		}
+		marker.rect = timeline_marker_rect(a, c.x, centre_y, marker.tier, marker.tag)
+		marker.rect.width += badge_w
+		marker.rect.x = math.round(c.x - marker.rect.width / 2)
+		key := id_of(entries[c.first].id, c.count)
+		append(&tl.groups, Timeline_Group{key, marker.rect, c.count, group[0].ms, group[c.count - 1].ms})
+		hit := interact(a, key, marker.rect, .Hand)
+		if !modal {
+			if hit.hovered && key != tl.group_key {
+				tl.group_key, tl.group_pinned, tl.group_hover_row = key, false, -1
+				tl.popover_scroll = {}
+			}
+			if hit.clicked {
+				timeline_group_click(a, key, group, spacing)
+			}
+		}
+		if key == tl.group_key {
+			open_found = true
+			tl.group_seen, tl.group_pill = true, marker.rect
+			clear(&tl.group_members)
+			append(&tl.group_members, ..group)
+		}
+		marker.hovered = hit.hovered || key == tl.group_key
+		timeline_draw_marker(a, marker)
+	}
+	layer_pop(a)
+	if hovered_single >= 0 {
+		c := clusters[hovered_single]
+		layer_push(a, clip)
+		timeline_single_marker(a, members[c.first], entries[c.first].id, c.x, centre_y, modal, &hover)
+		layer_pop(a)
 	}
 	tl.hover_marker = hover
+	if tl.group_key != 0 && !open_found {
+		timeline_group_close(a)
+	}
+}
+
+// timeline_single_marker draws one ungrouped event marker at `x` (enlarged while hovered; the caller draws
+// that one last, in its own layer) and runs its tooltip and click.
+@(private = "file")
+timeline_single_marker :: proc(
+	a: ^App,
+	m: Timeline_Member,
+	event_id: string,
+	x, centre_y: f32,
+	modal: bool,
+	hover: ^Id,
+) {
+	id := id_of(event_id)
+	marker := Timeline_Marker {
+		kind    = m.kind,
+		tier    = events.kind_tier(m.kind),
+		tag     = events.kind_tag(m.kind),
+		hovered = a.timeline.hover_marker == id,
+	}
+	marker.rect = timeline_marker_rect(a, x, centre_y, marker.tier, marker.tag)
+	if marker.hovered {
+		marker.rect = timeline_scale_rect(marker.rect, 1.25)
+	}
+	hit := interact(a, id, marker.rect, .Hand)
+	if !modal {
+		timeline_marker_input(a, m, id, marker.rect, hit, hover)
+	}
+	timeline_draw_marker(a, marker)
+}
+
+// timeline_group_click zooms so the group's time span fills TIMELINE_GROUP_FILL of the viewport, centred on
+// it; when even MAX_ZOOM cannot pull its members apart, it pins the group's popover open instead.
+@(private = "file")
+timeline_group_click :: proc(a: ^App, key: Id, group: []Timeline_Member, spacing: f32) {
+	tl := &a.timeline
+	total := a.track.total_secs
+	min_gap := math.F64_MAX
+	for i in 1 ..< len(group) {
+		min_gap = min(min_gap, group[i].sec - group[i - 1].sec)
+	}
+	px_per_sec_max := f64(tl.width) * timeline.MAX_ZOOM / total
+	span := group[len(group) - 1].sec - group[0].sec
+	wanted := total / (max(span, 0.001) / TIMELINE_GROUP_FILL)
+	zoom := clamp(math.round(wanted * 100) / 100, timeline.MIN_ZOOM, timeline.MAX_ZOOM)
+	if min_gap * px_per_sec_max < f64(spacing) || zoom <= tl.view.zoom {
+		tl.group_key, tl.group_pinned, tl.group_hover_row = key, true, -1
+		return
+	}
+	centre := (group[0].sec + group[len(group) - 1].sec) / 2
+	tl.view.zoom = zoom
+	tl.view.start_secs = centre - timeline.view_visible_secs(tl.view, total) / 2
+	timeline.view_clamp(&tl.view, total)
+	timeline_group_close(a)
+}
+
+// timeline_group_close closes the marker group popover.
+timeline_group_close :: proc(a: ^App) {
+	tl := &a.timeline
+	tl.group_key, tl.group_pinned, tl.group_hover_row = 0, false, -1
+	clear(&tl.popover_rows)
+}
+
+// timeline_group_open reports whether a marker group popover is showing (hovered or pinned).
+timeline_group_open :: proc(a: ^App) -> bool {
+	return a.timeline.group_key != 0
+}
+
+// timeline_popover_draw draws the open group's popover above the track, over every view: its events oldest
+// first (at most eight rows, then it scrolls), each with its glyph, label and clock. Hovering a row lights
+// its tick; clicking it seeks five seconds before the event and closes. A hovered (not pinned) popover stays
+// while the pointer is over the pill, the popover or the strip between them; a press elsewhere or Escape
+// closes it.
+timeline_popover_draw :: proc(a: ^App) {
+	tl := &a.timeline
+	seen := tl.group_seen
+	tl.group_seen = false
+	clear(&tl.popover_rows)
+	if tl.group_key == 0 {
+		return
+	}
+	if !seen || a.mode != .Buffer || modal_open(a) {
+		timeline_group_close(a)
+		return
+	}
+	pal := palette(a)
+	pad, row_h := dp(a, 5), dp(a, 24)
+	rows := len(tl.group_members)
+	width := dp(a, 250)
+	height := pad * 2 + f32(min(rows, 8)) * row_h
+	pill := tl.group_pill
+	x := clamp(math.round(pill.x + pill.width / 2 - width / 2), 0, max(0, f32(a.width) - width))
+	y := max(0, math.round(tl.track.y - dp(a, 6) - height))
+	panel := Rect{x, y, width, height}
+	bridge := Rect{pill.x, panel.y + panel.height, pill.width, pill.y - (panel.y + panel.height)}
+	pointer := a.ui.pointer
+	over := rect_contains(pill, pointer) || rect_contains(panel, pointer) || rect_contains(bridge, pointer)
+	if (!over && !tl.group_pinned) || (a.ui.mouse_pressed != {} && !over) {
+		timeline_group_close(a)
+		return
+	}
+
+	layer_push(a, Rect{0, 0, f32(a.width), f32(a.height)})
+	defer layer_pop(a)
+	radius := ui.RADIUS_OVERLAY * a.scale
+	glow(a, panel, pal.scrim, radius, dp(a, 12))
+	fill(a, panel, pal.surface_raised, radius)
+	stroke(a, panel, pal.border, radius, 1)
+	_ = interact(a, id_of("timeline.popover"), panel)
+	body := rect_inset(panel, pad, pad)
+	scroll_id := id_of("timeline.popover.scroll")
+	origin := scroll_begin(a, scroll_id, &tl.popover_scroll, body)
+	tl.group_hover_row = -1
+	chosen: i64
+	has_choice := false
+	icon := dp(a, 14)
+	for m, i in tl.group_members {
+		row := Rect{body.x, origin + f32(i) * row_h, body.width, row_h}
+		hit := interact(a, id_of("timeline.popover.row", i), row, .Hand)
+		append(&tl.popover_rows, Timeline_Popover_Row{row, m.ms})
+		if hit.hovered {
+			tl.group_hover_row = i
+			fill(a, row, pal.selection, ui.RADIUS_CONTROL * a.scale)
+		}
+		content := rect_inset(row, dp(a, 8), 0)
+		glyph_r := cut_left(&content, icon)
+		glyph_r = {glyph_r.x, math.round(row.y + (row.height - icon) / 2), icon, icon}
+		glyph_draw(a, event_glyph(m.kind), glyph_r, event_color(a, m.kind))
+		_ = cut_left(&content, dp(a, 8))
+		clock := timeline_clock_text(m.ms)
+		clock_r := cut_right(&content, text_width(a, clock, .Small))
+		text(a, clock_r, clock, .Small, pal.muted, .Right)
+		_ = cut_right(&content, dp(a, 8))
+		text(a, content, m.label, .Body, pal.text)
+		if hit.clicked {
+			chosen, has_choice = m.ms, true
+		}
+	}
+	scroll_end(a, scroll_id, &tl.popover_scroll, body, f32(rows) * row_h)
+	if has_choice {
+		timeline_group_close(a)
+		viewer_seek_ms(a, chosen - 5000, true)
+	}
+}
+
+// timeline_badge_width is the room a group pill adds for its `+N` count.
+@(private = "file")
+timeline_badge_width :: proc(a: ^App) -> f32 {
+	return math.round(text_width(a, "+99", .Tiny) + dp(a, 8))
 }
 
 // timeline_marker_rect is a marker pill centred on x: icon plus the short tag, or icon only for "".
@@ -441,28 +677,17 @@ timeline_marker_rect :: proc(a: ^App, x, centre_y: f32, tier: events.Tier, tag: 
 	return {math.round(x - w / 2), math.round(centre_y - h / 2), w, h}
 }
 
-// timeline_marker_place registers a marker's hit region, runs its input and draws it.
+// timeline_marker_input gives a single marker its tooltip `<label> (<clock>)` and seeks five seconds before
+// the event on click (E21); the click does not reach the track.
 @(private = "file")
-timeline_marker_place :: proc(a: ^App, e: events.Event, m: Timeline_Marker, modal: bool, hover: ^Id) {
-	id := id_of(e.id)
-	hit := interact(a, id, m.rect, .Hand)
-	if !modal {
-		timeline_marker_input(a, e, id, m.rect, hit, hover)
-	}
-	timeline_draw_marker(a, m)
-}
-
-// timeline_marker_input gives a marker its tooltip `<label> (<clock>)` and seeks five seconds before the
-// event on click (E21); the click does not reach the track.
-@(private = "file")
-timeline_marker_input :: proc(a: ^App, e: events.Event, id: Id, rect: Rect, hit: Interaction, hover: ^Id) {
+timeline_marker_input :: proc(a: ^App, m: Timeline_Member, id: Id, rect: Rect, hit: Interaction, hover: ^Id) {
 	if hit.hovered {
 		hover^ = id
-		tooltip_set(a, id, rect, fmt.tprintf("%s (%s)", e.label, timeline_clock_text(e.timestamp_ms)))
+		tooltip_set(a, id, rect, fmt.tprintf("%s (%s)", m.label, timeline_clock_text(m.ms)))
 	}
 	if hit.clicked {
 		timeline_menu_close(a)
-		viewer_seek_ms(a, e.timestamp_ms - 5000, true)
+		viewer_seek_ms(a, m.ms - 5000, true)
 	}
 }
 
@@ -497,13 +722,23 @@ timeline_draw_marker :: proc(a: ^App, m: Timeline_Marker) {
 	pad *= scale
 	icon = math.round(icon * scale)
 	icon_r := Rect{m.rect.x + pad, math.round(m.rect.y + (m.rect.height - icon) / 2), icon, icon}
-	if m.tag == "" || m.compact {
+	if m.tag == "" && m.more == 0 {
 		icon_r.x = math.round(m.rect.x + (m.rect.width - icon) / 2)
 	}
 	glyph_draw(a, event_glyph(m.kind), icon_r, color)
-	if m.tag != "" && !m.compact {
-		tag_x := icon_r.x + icon + dp(a, 3)
-		tag_r := Rect{tag_x, m.rect.y, m.rect.x + m.rect.width - pad - tag_x + dp(a, 2), m.rect.height}
+	body := Rect{icon_r.x + icon, m.rect.y, m.rect.x + m.rect.width - icon_r.x - icon, m.rect.height}
+	if m.more > 0 {
+		// The count sits in a small darker pill at the right end.
+		badge_w := timeline_badge_width(a) - dp(a, 2)
+		badge_r := Rect{m.rect.x + m.rect.width - pad / 2 - badge_w, m.rect.y + dp(a, 3), badge_w, 0}
+		badge_r.height = m.rect.height - dp(a, 6)
+		fill(a, badge_r, timeline_mix(pal.surface, color, 0.15), ui.pill_radius(badge_r))
+		count := fmt.tprintf("+%d", m.more) if m.more < 99 else "+99"
+		text(a, badge_r, count, .Tiny, pal.text, .Center)
+		body.width = badge_r.x - body.x
+	}
+	if m.tag != "" {
+		tag_r := Rect{body.x + dp(a, 3), body.y, body.width - dp(a, 3), body.height}
 		text(a, tag_r, m.tag, .Tiny, pal.text)
 	}
 }

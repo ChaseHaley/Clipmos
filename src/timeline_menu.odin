@@ -38,15 +38,17 @@ timeline_menu_open :: proc(a: ^App, pos: [2]f32, target_ms: i64) {
 	a.menu.open, a.menu.pos, a.menu.target_ms, a.menu.just_opened = true, pos, target_ms, true
 }
 
-// timeline_menu_is_open reports the timeline menu or the speed popup, so Escape closes either first.
+// timeline_menu_is_open reports the timeline menu, the speed popup or a marker group popover, so Escape
+// closes those first.
 timeline_menu_is_open :: proc(a: ^App) -> bool {
-	return a.menu.open || a.menu.speed_open
+	return a.menu.open || a.menu.speed_open || timeline_group_open(a)
 }
 
 timeline_menu_close :: proc(a: ^App) {
 	a.menu.open = false
 	a.menu.just_opened = false
 	a.menu.speed_open = false
+	timeline_group_close(a)
 }
 
 // speed_menu_anchor records where the dock drew its speed button this frame.
@@ -65,6 +67,7 @@ speed_menu_toggle :: proc(a: ^App, anchor: Rect) {
 // item. Any press outside the panel or Escape closes it (E16, E17); presses inside close it only by
 // choosing an item.
 timeline_menu_draw :: proc(a: ^App) {
+	timeline_popover_draw(a)
 	speed_menu_draw(a)
 	m := &a.menu
 	if !m.open {
