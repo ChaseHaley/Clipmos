@@ -20,15 +20,16 @@ Clipmos work is tracked as AIODev work items in the shared `WORK-NNN` sequence u
 the owner gives Clipmos its own. Follow `AIODev/System/Idea capture.md#Purpose` for
 owner requests.
 
-`src` is the app's `package main`, imported as the `clipmos` collection. Tests live in
-`tests/<name>`; packages whose name ends in `_headless` run on Cosmos's headless
-platform. Developer tools live in `tools`. Use `./build.ps1 check`, `build`, `run` and
-`test`.
+`src` is the app's `package main`, imported as the `clipmos` collection; its domain
+packages live in `src/<name>` (`clipmos:<name>`). Tests live in `tests/<name>`; packages
+whose name ends in `_headless` run on Cosmos's headless platform, and `tests/support`
+holds shared test helpers such as the fake OBS server. Developer tools live in `tools`.
+Use `./build.ps1 check`, `build`, `run` and `test` (with `pwsh`). For desktop testing
+without touching real data, run `build/clipmos.exe --data-dir=<dir> --videos-dir=<dir>`.
 
-`reference` holds the retired Tauri prototype. Use it for features, protocols, edge
-cases and layout only. The look and feel comes from Cosmos `ui` and the family themes,
-never from the prototype's CSS or icons. The folder is deleted once the port is done;
-the `tauri-reference` tag keeps it.
+The Tauri prototype this app replaced is kept only by the `tauri-reference` tag. Its
+features and layout were ported; the look and feel comes from Cosmos `ui` and the
+family themes, never from the prototype's CSS or icons.
 
 The product is always called Clipmos: its data lives under `%LOCALAPPDATA%\Clipmos`,
 recordings under `%USERPROFILE%\Videos\Clipmos\buffer`, and the CS2 config is
