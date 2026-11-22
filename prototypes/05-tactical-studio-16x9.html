@@ -1,0 +1,479 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Concept 05 — Tactical Studio 16:9 (Multi-Session + Montage + Speed) | Clipper</title>
+  <style>
+    :root {
+      --bg: #080a0f;
+      --panel: #10141e;
+      --panel-2: #161c2a;
+      --panel-3: #1d2538;
+      --border: #232d42;
+      --border-hi: #354566;
+      --text: #eef2fa;
+      --muted: #8290ab;
+      --ct: #38bdf8;
+      --t: #f59e0b;
+      --gold: #facc15;
+      --accent: #3b82f6;
+      --green: #22c55e;
+      --pink: #ec4899;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; height: 100%; background: var(--bg); color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
+      font-size: 13px; overflow: hidden; user-select: none;
+    }
+    .shell { display: flex; flex-direction: column; height: 100vh; }
+
+    /* Top bar */
+    .topbar {
+      height: 46px; padding: 0 14px; background: var(--panel); border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-shrink: 0;
+    }
+    .row { display: flex; align-items: center; gap: 8px; }
+    .back {
+      color: var(--muted); text-decoration: none; font-size: 12px;
+      padding: 4px 9px; border-radius: 6px; border: 1px solid var(--border);
+    }
+    .back:hover { color: #fff; border-color: var(--border-hi); }
+    .pill {
+      display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px;
+      background: var(--panel-2); border: 1px solid var(--border); font-size: 11.5px; color: var(--muted);
+    }
+    .dot-rec { width: 7px; height: 7px; border-radius: 50%; background: #ef4444; box-shadow: 0 0 8px #ef4444; }
+    button {
+      background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
+      border-radius: 7px; padding: 5px 10px; font-size: 12px; font-weight: 600; cursor: pointer;
+      display: inline-flex; align-items: center; gap: 5px; transition: all 0.12s;
+    }
+    button:hover { background: var(--panel-3); border-color: var(--border-hi); }
+    button.gold { background: linear-gradient(135deg, #f59e0b, #eab308); color: #090b10; border-color: transparent; }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    button.sm { padding: 3px 8px; font-size: 11px; }
+
+    /* Universal Session Bar (Handles Matches, Menu, DM, Retakes, Refrag, Other Games!) */
+    .session-bar {
+      padding: 8px 14px; background: #0c1018; border-bottom: 1px solid var(--border);
+      display: flex; flex-direction: column; gap: 8px; flex-shrink: 0;
+    }
+    .session-chips { display: flex; gap: 6px; align-items: center; overflow-x: auto; }
+    .s-chip {
+      display: inline-flex; align-items: center; gap: 7px; padding: 5px 11px; border-radius: 8px;
+      background: var(--panel); border: 1px solid var(--border); cursor: pointer; white-space: nowrap;
+      font-size: 12px; transition: all 0.12s;
+    }
+    .s-chip:hover { border-color: var(--ct); }
+    .s-chip.active { background: #192338; border-color: var(--ct); box-shadow: 0 0 0 1px rgba(56,189,248,0.4); }
+    .s-chip.muted-chip { opacity: 0.55; border-style: dashed; }
+    .s-chip.muted-chip.active { opacity: 1; }
+    .s-badge { font-size: 10px; font-weight: 800; padding: 1px 6px; border-radius: 4px; text-transform: uppercase; }
+
+    /* Adaptive Sub-Strip: Round Strip for Comp/Retakes, Heatmap for DM, Practice/Freeform bar for Refrag/Menu */
+    .sub-strip { display: flex; gap: 5px; align-items: center; min-height: 36px; }
+    .round-tile {
+      flex: 1; min-width: 42px; padding: 4px 3px; border-radius: 6px; background: var(--panel);
+      border: 1px solid var(--border); text-align: center; cursor: pointer; transition: all 0.12s;
+    }
+    .round-tile:hover { border-color: var(--ct); transform: translateY(-1px); }
+    .round-tile.active { border-color: #fff; background: #1c2840; box-shadow: 0 0 0 1px #fff; }
+    .round-tile.ace { border-color: var(--gold); background: rgba(250,204,21,0.14); }
+    .round-tile.quad { border-color: var(--pink); background: rgba(236,72,153,0.14); }
+    .round-tile.triple { border-color: #f97316; background: rgba(249,115,22,0.12); }
+    .r-top { font-size: 9.5px; color: var(--muted); font-weight: 700; display: flex; justify-content: space-between; padding: 0 3px; }
+    .r-val { font-size: 11.5px; font-weight: 800; margin-top: 1px; }
+    .r-line { height: 2.5px; border-radius: 2px; margin-top: 3px; }
+
+    .freeform-banner {
+      flex: 1; display: flex; align-items: center; justify-content: space-between;
+      padding: 6px 12px; border-radius: 7px; background: var(--panel); border: 1px solid var(--border);
+      font-size: 12px; color: var(--muted);
+    }
+
+    /* TRUE 16:9 MAIN STAGE + ZERO-BLACK-BAR DYNAMIC SIDEBAR */
+    .main-grid {
+      flex: 1; min-height: 0; display: flex; gap: 12px; padding: 12px 14px 8px;
+      align-items: stretch; overflow: hidden;
+    }
+    /* Lock video box to exact 16:9 using height-driven aspect-ratio so zero space is wasted! */
+    .video-col {
+      display: flex; flex-direction: column; justify-content: center;
+      height: 100%; max-width: 72%; flex-shrink: 0;
+    }
+    .video-16x9 {
+      height: 100%;
+      aspect-ratio: 16 / 9;
+      max-width: 100%;
+      background: radial-gradient(circle at 50% 44%, #1a2538 0%, #090c12 76%);
+      border: 1px solid var(--border-hi);
+      border-radius: 10px;
+      position: relative;
+      overflow: hidden;
+      display: flex; align-items: center; justify-content: center;
+      box-shadow: 0 10px 30px rgba(0,0,0,0.45);
+    }
+    .ratio-tag {
+      position: absolute; top: 10px; left: 10px; font-size: 10.5px; font-weight: 700;
+      padding: 3px 8px; border-radius: 6px; background: rgba(8,10,15,0.82); border: 1px solid var(--border);
+      color: var(--ct);
+    }
+    .speed-hud {
+      position: absolute; top: 10px; right: 10px; font-size: 11px; font-weight: 800;
+      padding: 3px 9px; border-radius: 6px; background: rgba(245,158,11,0.18); border: 1px solid var(--t);
+      color: var(--gold);
+    }
+    .transport-float {
+      position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%);
+      display: flex; gap: 6px; padding: 5px 8px; border-radius: 999px;
+      background: rgba(10,13,20,0.85); border: 1px solid var(--border-hi); backdrop-filter: blur(10px);
+    }
+
+    /* Right side fills EVERY remaining pixel next to the 16:9 video! */
+    .side-col {
+      flex: 1; min-width: 280px; display: flex; flex-direction: column; gap: 10px; min-height: 0;
+    }
+    .panel-box {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+      display: flex; flex-direction: column; min-height: 0; overflow: hidden;
+    }
+    .panel-head {
+      padding: 8px 12px; border-bottom: 1px solid var(--border);
+      display: flex; justify-content: space-between; align-items: center; font-size: 12px; font-weight: 700;
+    }
+    .panel-list { flex: 1; overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+    .evt-row {
+      padding: 7px 10px; border-radius: 7px; background: var(--panel-2); border: 1px solid var(--border);
+      display: flex; justify-content: space-between; align-items: center; cursor: pointer;
+    }
+    .evt-row:hover { border-color: var(--ct); }
+
+    /* Montage / Multi-Clip + Speed Composer */
+    .montage-item {
+      padding: 8px 10px; border-radius: 8px; background: var(--panel-2); border: 1px solid var(--border);
+      display: flex; flex-direction: column; gap: 6px;
+    }
+    .montage-item.selected { border-color: var(--gold); background: #1e2234; }
+    .speed-pills { display: flex; gap: 4px; flex-wrap: wrap; }
+    .spd {
+      padding: 2px 7px; font-size: 10.5px; border-radius: 5px; background: #0f131d;
+      border: 1px solid var(--border); color: var(--muted); cursor: pointer; font-weight: 700;
+    }
+    .spd.active { background: var(--t); color: #090b10; border-color: var(--t); }
+
+    /* Bottom Zoomable Timeline */
+    .timeline-dock {
+      padding: 8px 14px 12px; background: var(--panel); border-top: 1px solid var(--border);
+      display: flex; flex-direction: column; gap: 7px; flex-shrink: 0;
+    }
+    .tl-viewport {
+      width: 100%; overflow-x: auto; background: #0a0d14; border: 1px solid var(--border); border-radius: 7px;
+    }
+    .tl-viewport::-webkit-scrollbar { height: 6px; }
+    .tl-viewport::-webkit-scrollbar-thumb { background: #2c3852; border-radius: 999px; }
+    .tl-track { height: 50px; min-width: 100%; position: relative; cursor: pointer; }
+    .tl-sel {
+      position: absolute; top: 0; bottom: 0; background: rgba(56,189,248,0.22);
+      border-left: 2px solid var(--ct); border-right: 2px solid var(--ct); pointer-events: none;
+    }
+    .tl-head { position: absolute; top: 0; bottom: 0; width: 2px; background: #fff; pointer-events: none; z-index: 6; }
+    .tl-pin {
+      position: absolute; top: 50%; transform: translate(-50%,-50%); padding: 2px 6px; border-radius: 999px;
+      font-size: 10px; font-weight: 800; border: 1.5px solid #080a0f; cursor: pointer; z-index: 4;
+    }
+
+    .ctx {
+      position: fixed; z-index: 80; width: 205px; background: #161d2c; border: 1px solid var(--border-hi);
+      border-radius: 9px; padding: 5px; display: none; flex-direction: column; gap: 2px; box-shadow: 0 14px 36px rgba(0,0,0,0.65);
+    }
+    .ctx button { width: 100%; justify-content: flex-start; border: none; background: transparent; padding: 7px 9px; }
+    .ctx button:hover { background: rgba(56,189,248,0.18); }
+    .toast {
+      position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%);
+      background: #172033; border: 1px solid var(--ct); padding: 8px 16px; border-radius: 999px;
+      font-size: 12px; opacity: 0; transition: opacity 0.2s; pointer-events: none; z-index: 90;
+    }
+    .toast.show { opacity: 1; }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="row">
+        <a class="back" href="index.html">← All Concepts</a>
+        <strong>⚔️ Clipper · Tactical Studio 16:9</strong>
+        <span class="pill"><span class="dot-rec"></span> Auto-REC · cs2.exe</span>
+      </div>
+      <div class="row">
+        <span class="pill">2h Buffer: 1h 54m / 2h 00m · 12.1 GB</span>
+        <button class="gold" onclick="exportMontage()">🎬 Export Montage (<span id="montageDurTop">21.5s</span>)</button>
+      </div>
+    </header>
+
+    <!-- Session Bar: Smoothly handles multiple matches, menu, DM, Retakes, Refrag -->
+    <section class="session-bar">
+      <div class="session-chips" id="sessionChips"></div>
+      <div class="sub-strip" id="subStrip"></div>
+    </section>
+
+    <!-- True 16:9 Video + Zero-Black-Bar Side Panel -->
+    <div class="main-grid">
+      <div class="video-col">
+        <div class="video-16x9">
+          <div class="ratio-tag">16:9 Native Fit · Zero Black Bars</div>
+          <div class="speed-hud" id="speedHud">Playback: 1.0x</div>
+          <div style="text-align:center;padding:20px">
+            <div style="font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:var(--ct);font-weight:700" id="stageSession">PREMIER · DE_MIRAGE · ROUND 14</div>
+            <div style="font-size:48px;font-weight:800;font-variant-numeric:tabular-nums;margin:4px 0" id="stageClock">0:42</div>
+            <div style="color:var(--muted);font-size:12px;max-width:420px">
+              Resize the browser window — the video stays locked to <strong>16:9</strong> while the right panel absorbs all extra horizontal space.
+            </div>
+          </div>
+          <div class="transport-float">
+            <button class="sm" onclick="setStart(cur)">Start clip</button>
+            <button class="sm" onclick="setEnd(cur)">End clip</button>
+            <button class="sm primary" onclick="addCurrentRangeToMontage()">+ Add to Montage</button>
+            <button class="sm" onclick="addBookmark(cur)">🔖 Bookmark</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Right Column: Events (top) + Multi-Clip & Speed Composer (bottom) -->
+      <aside class="side-col">
+        <div class="panel-box" style="flex: 0.95">
+          <div class="panel-head">
+            <span id="eventsTitle">Round 14 Events</span>
+            <span style="color:var(--muted);font-weight:500;font-size:11px">Click to jump -4s</span>
+          </div>
+          <div class="panel-list" id="eventsList"></div>
+        </div>
+
+        <div class="panel-box" style="flex: 1.15">
+          <div class="panel-head">
+            <span>🎞️ Clip Montage &amp; Speed (<span id="clipCount">3</span> parts)</span>
+            <button class="sm" onclick="clearMontage()">Clear</button>
+          </div>
+          <div class="panel-list" id="montageList"></div>
+        </div>
+      </aside>
+    </div>
+
+    <!-- Bottom Zoomable Timeline -->
+    <section class="timeline-dock">
+      <div style="display:flex;justify-content:space-between;align-items:center;font-size:11.5px;color:var(--muted)">
+        <span id="tlRange">Selection: 0:28 → 0:54 (26s) · Right-click timeline to Start clip / End clip / Add to Montage</span>
+        <div class="row">
+          <button class="sm" onclick="zoomBy(1/1.4)">−</button>
+          <span id="zoomLbl" style="min-width:34px;text-align:center">1.0x</span>
+          <button class="sm" onclick="zoomBy(1.4)">+</button>
+          <button class="sm" onclick="setZoom(1)">Fit</button>
+        </div>
+      </div>
+      <div class="tl-viewport" id="tlViewport" onwheel="onWheel(event)">
+        <div class="tl-track" id="tlTrack" onclick="onTrackClick(event)" oncontextmenu="onTrackCtx(event)">
+          <div class="tl-sel" id="tlSel"></div>
+          <div class="tl-head" id="tlHead"></div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <div class="ctx" id="ctx">
+    <button onclick="ctxDo('start')">✂️ Start clip here</button>
+    <button onclick="ctxDo('end')">✂️ End clip here</button>
+    <button onclick="ctxDo('add')">➕ Add selection to Montage</button>
+    <button onclick="ctxDo('bm')">🔖 Add bookmark here</button>
+  </div>
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const sessions = [
+      {
+        id: 'match1', type: 'rounds', badge: 'PREMIER', badgeBg: '#38bdf8', badgeFg: '#080a0f',
+        title: 'de_mirage (13–9)', dur: 2280,
+        rounds: [
+          { n:1, side:'ct', tag:'1K', cls:'', dur:95, events:[{s:28,t:'🎯 Kill',bg:'#ef4444',fg:'#fff'}] },
+          { n:4, side:'ct', tag:'3K', cls:'triple', dur:110, events:[{s:30,t:'🎯 HS',bg:'#fde047',fg:'#000'},{s:36,t:'⚡ 2K',bg:'#fbbf24',fg:'#000'},{s:41,t:'🔥 3K',bg:'#f97316',fg:'#000'}] },
+          { n:8, side:'ct', tag:'4K', cls:'quad', dur:112, events:[{s:26,t:'🎯 HS',bg:'#fde047',fg:'#000'},{s:31,t:'⚡ 2K',bg:'#fbbf24',fg:'#000'},{s:38,t:'🔥 3K',bg:'#f97316',fg:'#000'},{s:43,t:'🔥 4K',bg:'#ec4899',fg:'#fff'}] },
+          { n:9, side:'ct', tag:'🛡️', cls:'', dur:115, events:[{s:50,t:'💣 Plant',bg:'#fb923c',fg:'#000'},{s:86,t:'🛡️ Defuse',bg:'#22c55e',fg:'#000'}] },
+          { n:14, side:'ct', tag:'👑 5K', cls:'ace', dur:115, events:[{s:32,t:'🎯 HS',bg:'#fde047',fg:'#000'},{s:36,t:'⚡ 2K',bg:'#fbbf24',fg:'#000'},{s:41,t:'🔥 3K',bg:'#f97316',fg:'#000'},{s:46,t:'🔥 4K',bg:'#ec4899',fg:'#fff'},{s:51,t:'👑 ACE 5K',bg:'#facc15',fg:'#000'}] },
+          { n:19, side:'t', tag:'💣', cls:'', dur:102, events:[{s:48,t:'💣 Plant',bg:'#fb923c',fg:'#000'},{s:88,t:'💥 Exploded',bg:'#b91c1c',fg:'#fff'}] },
+          { n:22, side:'ct', tag:'2K', cls:'', dur:98, events:[{s:33,t:'🎯 Kill',bg:'#ef4444',fg:'#fff'},{s:58,t:'⚡ 2K',bg:'#fbbf24',fg:'#000'}] },
+        ]
+      },
+      {
+        id: 'menu', type: 'menu', badge: 'MENU', badgeBg: '#475569', badgeFg: '#e2e8f0',
+        title: 'Lobby (3m)', dur: 180,
+        note: 'Main menu / queue idle period — automatically collapsed so it never clutters your rounds, but still scrubbable if Discord was funny!',
+        events: [{ s: 92, t: '🔖 Funny Discord moment', bg: '#c084fc', fg: '#000' }]
+      },
+      {
+        id: 'refrag', type: 'practice', badge: 'REFRAG', badgeBg: '#a855f7', badgeFg: '#fff',
+        title: 'de_anubis · Practice (14m)', dur: 840,
+        note: 'Community / Practice / Refrag mode detected (no standard rounds) — switches smoothly to a clean continuous timeline with bookmarks.',
+        events: [
+          { s: 140, t: '🔖 A-Main Instant Smoke', bg: '#c084fc', fg: '#000' },
+          { s: 410, t: '🔖 Mid Window Popflash', bg: '#c084fc', fg: '#000' },
+          { s: 690, t: '🎯 Prefire Drill 3K', bg: '#f97316', fg: '#000' },
+        ]
+      },
+      {
+        id: 'dm', type: 'dm', badge: 'DM', badgeBg: '#f97316', badgeFg: '#080a0f',
+        title: 'de_dust2 · Deathmatch (11m)', dur: 660,
+        note: 'Deathmatch mode detected (no rounds) — shows rapid kill-streaks directly on a continuous zoomable timeline.',
+        events: [
+          { s: 85, t: '🔥 3K Rapid', bg: '#f97316', fg: '#000' },
+          { s: 240, t: '🔥 4K Rapid (HS)', bg: '#ec4899', fg: '#fff' },
+          { s: 495, t: '👑 5K Streak', bg: '#facc15', fg: '#000' },
+        ]
+      },
+      {
+        id: 'retakes', type: 'rounds', badge: 'RETAKES', badgeBg: '#22c55e', badgeFg: '#080a0f',
+        title: 'de_ancient · Retakes (18m)', dur: 1080,
+        rounds: [
+          { n:1, side:'ct', tag:'2K', cls:'', dur:42, events:[{s:14,t:'🎯 HS',bg:'#fde047',fg:'#000'},{s:21,t:'⚡ 2K',bg:'#fbbf24',fg:'#000'}] },
+          { n:2, side:'t', tag:'💀', cls:'', dur:38, events:[{s:19,t:'💀 Death',bg:'#64748b',fg:'#fff'}] },
+          { n:3, side:'ct', tag:'🔥 3K', cls:'triple', dur:45, events:[{s:11,t:'🎯 HS',bg:'#fde047',fg:'#000'},{s:17,t:'⚡ 2K',bg:'#fbbf24',fg:'#000'},{s:24,t:'🔥 3K + Defuse',bg:'#f97316',fg:'#000'}] },
+          { n:4, side:'ct', tag:'🛡️', cls:'', dur:40, events:[{s:28,t:'🛡️ Defuse',bg:'#22c55e',fg:'#000'}] },
+        ]
+      }
+    ];
+
+    let sIdx = 0, rIdx = 4, cur = 42, st = 28, en = 55, zoom = 1, ctxS = 0;
+    let montage = [
+      { id: 1, label: 'Mirage R14 · Kills 1–3', rawSecs: 11, speed: 1, source: 'de_mirage R14' },
+      { id: 2, label: 'Mirage R14 · Rotate A→B', rawSecs: 16, speed: 4, source: 'de_mirage R14' },
+      { id: 3, label: 'Mirage R14 · 4K + ACE Flick', rawSecs: 6.5, speed: 1, source: 'de_mirage R14' },
+    ];
+    let selectedMontageId = 2;
+
+    const fmt = s => `${Math.floor(s/60)}:${String(Math.floor(s%60)).padStart(2,'0')}`;
+    function toast(m) { const t = document.getElementById('toast'); t.textContent = m; t.classList.add('show'); clearTimeout(window._t); window._t = setTimeout(() => t.classList.remove('show'), 2500); }
+
+    function activeScope() {
+      const s = sessions[sIdx];
+      if (s.type === 'rounds') {
+        const r = s.rounds[Math.min(rIdx, s.rounds.length - 1)];
+        return { dur: r.dur, events: r.events, title: `${s.badge} · ${s.title} · ROUND ${r.n}`, sideTitle: `Round ${r.n} Events` };
+      }
+      return { dur: s.dur, events: s.events, title: `${s.badge} · ${s.title}`, sideTitle: `${s.badge} Events` };
+    }
+
+    function render() {
+      // 1. Session chips
+      const sc = document.getElementById('sessionChips'); sc.innerHTML = '';
+      sessions.forEach((s, i) => {
+        const d = document.createElement('div');
+        d.className = `s-chip ${i === sIdx ? 'active' : ''} ${s.type === 'menu' ? 'muted-chip' : ''}`;
+        d.innerHTML = `<span class="s-badge" style="background:${s.badgeBg};color:${s.badgeFg}">${s.badge}</span><span>${s.title}</span>`;
+        d.onclick = () => { sIdx = i; rIdx = 0; zoom = 1; const sc2 = activeScope(); cur = sc2.events[0]?.s ?? 10; st = Math.max(0, cur - 5); en = Math.min(sc2.dur, cur + 15); render(); };
+        sc.appendChild(d);
+      });
+
+      // 2. Adaptive sub-strip
+      const sub = document.getElementById('subStrip'); sub.innerHTML = '';
+      const s = sessions[sIdx];
+      if (s.type === 'rounds') {
+        s.rounds.forEach((r, i) => {
+          const t = document.createElement('div');
+          t.className = `round-tile ${r.cls} ${i === rIdx ? 'active' : ''}`;
+          t.innerHTML = `<div class="r-top"><span>R${r.n}</span><span>${fmt(r.dur)}</span></div><div class="r-val">${r.tag}</div><div class="r-line" style="background:${r.side==='ct'?'#38bdf8':'#f59e0b'}"></div>`;
+          t.onclick = () => { rIdx = i; cur = r.events[0]?.s ?? 15; st = Math.max(0, cur - 5); en = Math.min(r.dur, (r.events[r.events.length-1]?.s ?? cur) + 6); render(); };
+          sub.appendChild(t);
+        });
+      } else {
+        sub.innerHTML = `<div class="freeform-banner"><span>${s.note}</span><strong style="color:var(--text)">Continuous Mode · ${fmt(s.dur)}</strong></div>`;
+      }
+
+      // 3. Stage & timeline
+      const scope = activeScope();
+      document.getElementById('stageSession').textContent = scope.title;
+      document.getElementById('stageClock').textContent = fmt(cur);
+      document.getElementById('eventsTitle').textContent = scope.sideTitle;
+      document.getElementById('zoomLbl').textContent = zoom.toFixed(1) + 'x';
+      document.getElementById('tlTrack').style.width = (zoom * 100) + '%';
+      document.getElementById('tlSel').style.left = (st / scope.dur * 100) + '%';
+      document.getElementById('tlSel').style.width = (Math.max(0, en - st) / scope.dur * 100) + '%';
+      document.getElementById('tlHead').style.left = (cur / scope.dur * 100) + '%';
+      document.getElementById('tlRange').textContent = `Clip: ${fmt(st)} → ${fmt(en)} (${Math.max(0, Math.round(en - st))}s) · Scroll to zoom · Right-click to Start/End clip`;
+
+      const tr = document.getElementById('tlTrack');
+      tr.querySelectorAll('.tl-pin').forEach(p => p.remove());
+      const el = document.getElementById('eventsList'); el.innerHTML = '';
+      scope.events.forEach(ev => {
+        const p = document.createElement('div'); p.className = 'tl-pin';
+        p.style.left = (ev.s / scope.dur * 100) + '%'; p.style.background = ev.bg; p.style.color = ev.fg; p.textContent = ev.t;
+        p.onclick = e => { e.stopPropagation(); cur = Math.max(0, ev.s - 4); render(); };
+        tr.appendChild(p);
+        const row = document.createElement('div'); row.className = 'evt-row';
+        row.innerHTML = `<span style="font-weight:600">${ev.t}</span><span style="color:var(--muted);font-size:11px">${fmt(ev.s)}</span>`;
+        row.onclick = () => { cur = Math.max(0, ev.s - 4); render(); };
+        el.appendChild(row);
+      });
+
+      // 4. Montage + Speed Composer
+      const ml = document.getElementById('montageList'); ml.innerHTML = '';
+      let totalOut = 0;
+      montage.forEach((m, idx) => {
+        const outSecs = m.rawSecs / m.speed;
+        totalOut += outSecs;
+        const card = document.createElement('div');
+        card.className = `montage-item ${m.id === selectedMontageId ? 'selected' : ''}`;
+        card.onclick = () => { selectedMontageId = m.id; document.getElementById('speedHud').textContent = `Playback: ${m.speed}x`; render(); };
+        const speeds = [0.5, 1, 2, 4, 8].map(sp => `<span class="spd ${m.speed === sp ? 'active' : ''}" onclick="event.stopPropagation();setSpeed(${m.id},${sp})">${sp}x</span>`).join('');
+        card.innerHTML = `
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <strong style="font-size:12px">${idx+1}. ${m.label}</strong>
+            <div class="row" style="gap:4px">
+              <span style="font-size:11px;color:var(--muted)">${outSecs.toFixed(1)}s</span>
+              <button class="sm" style="padding:1px 5px" onclick="event.stopPropagation();removeMontage(${m.id})">✕</button>
+            </div>
+          </div>
+          <div class="speed-pills">${speeds}</div>`;
+        ml.appendChild(card);
+      });
+      document.getElementById('clipCount').textContent = montage.length;
+      document.getElementById('montageDurTop').textContent = totalOut.toFixed(1) + 's';
+    }
+
+    function setSpeed(id, sp) {
+      const m = montage.find(x => x.id === id);
+      if (m) { m.speed = sp; selectedMontageId = id; document.getElementById('speedHud').textContent = `Playback: ${sp}x`; render(); toast(`Set "${m.label}" to ${sp}x`); }
+    }
+    function removeMontage(id) { montage = montage.filter(x => x.id !== id); render(); }
+    function clearMontage() { montage = []; render(); }
+    function addCurrentRangeToMontage() {
+      const dur = Math.max(1, Math.round(en - st));
+      const scope = activeScope();
+      montage.push({ id: Date.now(), label: `${scope.title.split('·').slice(-1)[0].trim()} (${fmt(st)}–${fmt(en)})`, rawSecs: dur, speed: 1, source: scope.title });
+      render(); toast(`Added ${dur}s clip to Montage!`);
+    }
+    function exportMontage() {
+      const hasSpeed = montage.some(m => m.speed !== 1);
+      toast(hasSpeed ? `Exporting ${montage.length}-part montage with NVENC speed ramps!` : `Losslessly stitching ${montage.length} clips (ffmpeg -c copy)!`);
+    }
+    function secAt(e) {
+      const scope = activeScope(), r = document.getElementById('tlTrack').getBoundingClientRect();
+      return Math.min(scope.dur, Math.max(0, ((e.clientX - r.left)/r.width) * scope.dur));
+    }
+    function onTrackClick(e) { document.getElementById('ctx').style.display='none'; cur = secAt(e); render(); }
+    function onTrackCtx(e) { e.preventDefault(); ctxS = secAt(e); const c = document.getElementById('ctx'); c.style.display='flex'; c.style.left=Math.min(e.clientX,window.innerWidth-215)+'px'; c.style.top=(e.clientY-135)+'px'; }
+    window.addEventListener('click', () => document.getElementById('ctx').style.display='none');
+    function ctxDo(a) {
+      if (a==='start') setStart(ctxS);
+      if (a==='end') setEnd(ctxS);
+      if (a==='add') addCurrentRangeToMontage();
+      if (a==='bm') addBookmark(ctxS);
+    }
+    function setStart(s) { st = s; render(); toast('Start clip set to ' + fmt(s)); }
+    function setEnd(s) { en = s; render(); toast('End clip set to ' + fmt(s)); }
+    function addBookmark(s) { activeScope().events.push({ s, t:'🔖 Bookmark', bg:'#c084fc', fg:'#000' }); render(); toast('Bookmarked ' + fmt(s)); }
+    function zoomBy(f) { zoom = Math.min(16, Math.max(1, +(zoom * f).toFixed(2))); render(); }
+    function setZoom(z) { zoom = z; render(); }
+    function onWheel(e) { e.preventDefault(); zoomBy(e.deltaY < 0 ? 1.25 : 1/1.25); }
+    render();
+  </script>
+</body>
+</html>
