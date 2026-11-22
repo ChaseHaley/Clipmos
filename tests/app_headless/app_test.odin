@@ -1,175 +1,320 @@
+#+build windows
 package app_headless_test
 
-import "core:math"
+import "core:fmt"
+import "core:log"
 import "core:os"
-import "core:path/filepath"
+import "core:strings"
+import w "core:sys/windows"
 import "core:testing"
+import "core:thread"
 import "core:time"
+import "clipmos:buffer"
+import "clipmos:config"
+import "clipmos:events"
+import "clipmos:montage"
 import "cosmos:host"
-import "cosmos:input"
-import "cosmos:platform"
+import "cosmos:pixels"
 import "cosmos:render"
-import "cosmos:ui"
 import app "../../src"
 
-// The headless platform and WARP: nothing opens on the desktop and the pixels are the same everywhere.
-@(private = "file")
-open :: proc(t: ^testing.T, a: ^app.App) -> bool {
-	return testing.expect(t, app.app_init(a, .Warp), "Clipmos did not start")
+// Clipmos on the headless platform and WARP, one scenario per view: each starts the app on temporary folders
+// without the recorder or the GSI server, sets the scene through the app's own procedures, renders until the
+// players have drawn, and writes a capture to build/test/captures/<name>.png for review. The scenarios with
+// footage use three 4 s segments generated with ffmpeg; without ffmpeg only the empty ones run.
+
+foreign import kernel32 "system:kernel32.lib"
+
+@(default_calling_convention = "system")
+foreign kernel32 {
+	SetFileTime :: proc(file: w.HANDLE, creation, last_access, last_write: ^w.FILETIME) -> w.BOOL ---
 }
 
 @(private = "file")
-expect_color :: proc(t: ^testing.T, pixels: []u8, width: i32, x, y: f32, color: [4]f32, what: string) {
-	index := (int(y) * int(width) + int(x)) * 4
-	if !testing.expect(t, index + 4 <= len(pixels), what) {return}
-	// The surface is BGRA.
-	expected := [4]f32{color.b, color.g, color.r, color.a}
-	for channel in 0 ..< 4 {
-		actual := int(pixels[index + channel])
-		wanted := int(math.round(expected[channel] * 255))
-		testing.expectf(t, abs(actual - wanted) <= 2, "%s channel %d: got %d, expected %d", what, channel, actual, wanted)
+CAPTURES :: "build/test/captures"
+// The generated segments: how many, how long, and how far before now the first begins.
+@(private = "file")
+SEGMENTS :: 3
+@(private = "file")
+SEGMENT_MS :: 4000
+@(private = "file")
+BUFFER_AGE_MS :: 10 * 60 * 1000
+
+@(private = "file")
+Scenario :: enum {
+	Buffer_Empty,
+	Buffer_Loaded,
+	Timeline_Menu,
+	Settings,
+	Confirm,
+	Editor,
+	Zoomed,
+}
+
+@(private = "file")
+SCENARIO_NAMES := [Scenario]string {
+	.Buffer_Empty  = "buffer_empty",
+	.Buffer_Loaded = "buffer_loaded",
+	.Timeline_Menu = "timeline_menu",
+	.Settings      = "settings",
+	.Confirm       = "confirm",
+	.Editor        = "editor",
+	.Zoomed        = "zoomed",
+}
+
+// Every view renders and changes pixels; the captures are left for review.
+@(test)
+app_renders_every_view :: proc(t: ^testing.T) {
+	root, temp_error := os.make_directory_temp("", "clipmos-app-*", context.allocator)
+	if !testing.expect_value(t, temp_error, nil) {return}
+	defer delete(root)
+	defer {_ = os.remove_all(root)}
+	media, _ := os.join_path({root, "media"}, context.allocator)
+	defer delete(media)
+	base := time.time_to_unix_nano(time.now()) / i64(time.Millisecond) - BUFFER_AGE_MS
+	have_media := make_segments(t, media, base)
+	if !have_media {log.info("ffmpeg is unavailable: only the scenarios without footage run")}
+	if !testing.expect_value(t, os.make_directory_all(CAPTURES), nil) {return}
+	// mpv's Direct3D 11 setup throws and catches C++ exceptions; the test runner stops a test at the first
+	// one raised on its own thread, so the app runs on a thread of its own (see tests/mpv_headless).
+	worker := thread.create_and_start_with_poly_data4(t, root, media, have_media, run_all, context)
+	thread.join(worker)
+	thread.destroy(worker)
+}
+
+@(private = "file")
+run_all :: proc(t: ^testing.T, root, media: string, have_media: bool) {
+	for scenario in Scenario {
+		if !have_media && scenario != .Buffer_Empty && scenario != .Settings && scenario != .Confirm {continue}
+		run_scenario(t, root, media, scenario)
+		free_all(context.temp_allocator)
 	}
 }
 
 @(private = "file")
-read_frame :: proc(t: ^testing.T, a: ^app.App) -> ([]u8, bool) {
+run_scenario :: proc(t: ^testing.T, root, media: string, scenario: Scenario) {
+	name := SCENARIO_NAMES[scenario]
+	dir, _ := os.join_path({root, name}, context.temp_allocator)
+	data, _ := os.join_path({dir, "data"}, context.temp_allocator)
+	videos, _ := os.join_path({dir, "videos"}, context.temp_allocator)
+	a := new(app.App)
+	defer free(a)
+	started := app.app_init(a, .Warp, {paths = config.paths_at(data, videos), services = false})
+	defer app.app_destroy(a)
+	if !testing.expectf(t, started, "%s: Clipmos did not start", name) {return}
+	pump(a, 3, nil)
+	switch scenario {
+	case .Buffer_Empty:
+	case .Settings:
+		app.settings_open(a)
+	case .Confirm:
+		app.confirm_open(
+			a,
+			"Delete all completed segments and events in your rolling buffer? (Saved clips are untouched.)",
+			"Clear Buffer",
+			app.Confirm_Clear_Buffer{},
+		)
+	case .Buffer_Loaded, .Timeline_Menu, .Zoomed:
+		if !load_scene(t, a, media) {return}
+		// A frame lays the snapshot's segments out on the track, which seeks resolve against.
+		pump(a, 2, nil)
+		segments := app.services_segments(a)
+		app.viewer_seek_ms(a, segments[1].start_ms + 1500)
+		if !testing.expectf(t, pump(a, 600, viewer_shows), "%s: the viewer showed no frame", name) {return}
+		at, known := app.viewer_current_ms(a)
+		testing.expectf(
+			t,
+			known && at >= segments[1].start_ms && at < segments[2].start_ms,
+			"%s: the playhead is at %v, not in segment 2",
+			name,
+			at,
+		)
+		switch scenario {
+		case .Timeline_Menu:
+			target := segments[1].start_ms + 2000
+			app.timeline_menu_open(a, {f32(a.width) / 2, f32(a.height) - 120 * a.scale}, target)
+		case .Zoomed:
+			app.timeline_zoom(a, 6, app.viewer_position_secs(a))
+		case .Buffer_Empty, .Buffer_Loaded, .Settings, .Confirm, .Editor:
+		}
+	case .Editor:
+		if !load_scene(t, a, media) {return}
+		app.app_set_mode(a, .Editor)
+		if !testing.expectf(t, pump(a, 600, editor_shows), "%s: the editor showed no frame", name) {return}
+	}
+	pump(a, 10, nil)
+	capture(t, a, name)
+}
+
+// Gives the app `frames` turns of its loop, a frame each, stopping early once `done` holds; reports whether it
+// did (always true without `done`).
+@(private = "file")
+pump :: proc(a: ^app.App, frames: int, done: proc(a: ^app.App) -> bool) -> bool {
+	for _ in 0 ..< frames {
+		a.dirty = true
+		app.app_tick(a)
+		free_all(context.temp_allocator)
+		if done != nil && done(a) {return true}
+		time.sleep(10 * time.Millisecond)
+	}
+	return done == nil
+}
+
+@(private = "file")
+viewer_shows :: proc(a: ^app.App) -> bool {
+	return a.viewer.frame_ready && !a.viewer.pending
+}
+
+@(private = "file")
+editor_shows :: proc(a: ^app.App) -> bool {
+	ep := &a.editor.player
+	return ep.has_frame && ep.video.state.loaded && !ep.awaiting_load && !ep.seek_pending
+}
+
+// Renders one more frame, checks that it is not one flat colour and writes it as a PNG capture.
+@(private = "file")
+capture :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	app.app_frame(a)
-	pixels, err := render.surface_read_pixels(a.device, a.surface.(^render.Surface), context.allocator)
-	return pixels, testing.expect_value(t, err, render.Error.None)
-}
-
-@(private = "file")
-key :: proc(a: ^app.App, k: input.Key, modifiers: input.Modifiers = {}) {
-	app.app_event(a, input.Key_Event{window = a.window, key = k, modifiers = modifiers, pressed = true})
-}
-
-@(private = "file")
-press :: proc(a: ^app.App, button: input.Mouse_Button, point: [2]f32) {
-	app.app_event(a, input.Mouse_Button_Event{window = a.window, button = button, pressed = true, x = i32(point.x), y = i32(point.y)})
-}
-
-@(private = "file")
-move :: proc(a: ^app.App, point: [2]f32) {
-	app.app_event(a, input.Mouse_Move_Event{window = a.window, x = i32(point.x), y = i32(point.y)})
-}
-
-@(private = "file")
-row_center :: proc(a: ^app.App, m: ^ui.Menu, row: int) -> [2]f32 {
-	r := ui.menu_row_rect(m, row, f32(a.width), f32(a.height), a.scale)
-	return {r.x + r.width / 2, r.y + r.height / 2}
-}
-
-// The family theme's window colour fills the background and its accent draws the playhead over the
-// renderer's viewer.
-@(test)
-frame_shows_the_renderers_viewer_under_its_marker :: proc(t: ^testing.T) {
-	a: app.App
-	if !open(t, &a) {return}
-	defer app.app_destroy(&a)
-	pixels, ok := read_frame(t, &a)
-	if !ok {return}
-	defer delete(pixels)
-	viewer := app.viewer_rect(a.width, a.height, a.scale)
-	// Whole-pixel edges keep the ratio within a pixel of 16:9.
-	testing.expect(t, abs(viewer.width - viewer.height * app.VIEWER_ASPECT) <= 1, "viewer is not 16:9")
-	middle := viewer.y + viewer.height / 2
-	expect_color(t, pixels, a.width, viewer.x + viewer.width * 0.75, middle, app.pattern_color(0), "viewer")
-	expect_color(t, pixels, a.width, app.marker_rect(viewer, a.scale).x + 1, middle, a.theme.accent, "marker")
-	expect_color(t, pixels, a.width, 4, 4, a.theme.window, "background")
-}
-
-// Ctrl+O opens a dialog for many videos; the probe reads each chosen one on its worker and hands its size
-// back. Ctrl+S picks where to export.
-@(test)
-dialogs_choose_videos_the_probe_reads_and_an_export :: proc(t: ^testing.T) {
-	a: app.App
-	if !open(t, &a) {return}
-	defer app.app_destroy(&a)
-	directory := os.get_working_directory(context.temp_allocator) or_else "."
-	video, _ := filepath.join({directory, "clipmos-probe.mp4"}, context.temp_allocator)
-	if !testing.expect_value(t, os.write_entire_file(video, transmute([]u8)string("not really a video")), nil) {return}
-	defer os.remove(video)
-	missing, _ := filepath.join({directory, "clipmos-missing.mp4"}, context.temp_allocator)
-	testing.expect_value(t, platform.file_pick_script(&a.desktop, video, missing), platform.Error.None)
-	key(&a, .O, {.Control})
-	if !testing.expect(t, a.pick != nil, "Ctrl+O opened no dialog") {return}
-	app.app_poll_dialog(&a)
-	testing.expect(t, a.pick == nil, "the finished dialog stayed open")
-	testing.expect_value(t, len(a.videos), 2)
-	deadline := time.tick_add(time.tick_now(), 5 * time.Second)
-	for len(a.probed) < 2 && time.tick_diff(time.tick_now(), deadline) > 0 {
-		time.sleep(time.Millisecond)
-		app.app_collect_probes(&a)
-	}
-	if !testing.expect_value(t, len(a.probed), 2) {return}
-	for result in a.probed {
-		if result.path == video {
-			testing.expect(t, result.ok && result.size == len("not really a video"), "the probe read the video")
-		} else {
-			testing.expect(t, !result.ok, "a missing video probes as unreadable")
+	surface := host.surface_get(a.surface)
+	if !testing.expectf(t, surface != nil, "%s: no surface", name) {return}
+	bgra, err := render.surface_read_pixels(a.device, surface, context.allocator)
+	defer delete(bgra)
+	if !testing.expectf(t, err == .None, "%s: reading the frame failed: %v", name, err) {return}
+	uniform := true
+	for i := 4; i + 4 <= len(bgra); i += 4 {
+		if bgra[i] != bgra[0] || bgra[i + 1] != bgra[1] || bgra[i + 2] != bgra[2] {
+			uniform = false
+			break
 		}
 	}
-	records := a.desktop.record.file_picks[:]
-	testing.expect_value(t, records[0].options.mode, platform.File_Pick_Mode.Open_Many)
-	testing.expect_value(t, len(records[0].options.filters), 2)
-
-	testing.expect_value(t, platform.file_pick_script(&a.desktop, `C:\clips\cut.mp4`), platform.Error.None)
-	key(&a, .S, {.Control})
-	app.app_poll_dialog(&a)
-	testing.expect_value(t, a.export, `C:\clips\cut.mp4`)
-	testing.expect_value(t, a.desktop.record.file_picks[1].options.mode, platform.File_Pick_Mode.Save)
-	testing.expect_value(t, a.desktop.record.file_picks[1].options.default_extension, "mp4")
+	testing.expectf(t, !uniform, "%s: the frame is one flat colour", name)
+	img, image_error := pixels.image_from_bgra(bgra, int(a.width), {0, 0, int(a.width), int(a.height)})
+	if !testing.expectf(t, image_error == .None, "%s: converting the frame failed", name) {return}
+	defer pixels.image_destroy(&img)
+	path := fmt.tprintf("%s/%s.png", CAPTURES, name)
+	testing.expectf(t, pixels.png_write(path, img) == .None, "%s: writing %s failed", name, path)
 }
 
-// A right click opens the menu; resting on Playback speed opens its submenu, which draws over the viewer
-// in the theme's surface colour; choosing 2× sets the speed and closes both.
-@(test)
-context_menu_sets_the_playback_speed_through_its_submenu :: proc(t: ^testing.T) {
-	a: app.App
-	if !open(t, &a) {return}
-	defer app.app_destroy(&a)
-	viewer := app.viewer_rect(a.width, a.height, a.scale)
-	press(&a, .Right, {viewer.x + 40, viewer.y + 40})
-	if !testing.expect(t, a.menu.shown, "a right click opened no menu") {return}
-	speed := row_center(&a, &a.menu.menu, 3)
-	move(&a, speed)
-	app.menu_tick(&a, time.tick_add(time.tick_now(), 10 * time.Millisecond))
-	testing.expect(t, !ui.submenu_shown(&a.menu.submenu), "not before the delay")
-	app.menu_tick(&a, time.tick_add(time.tick_now(), time.Second))
-	if !testing.expect(t, ui.submenu_shown(&a.menu.submenu), "resting opened no submenu") {return}
-
-	pixels, ok := read_frame(t, &a)
-	if !ok {return}
-	defer delete(pixels)
-	surface, _ := ui.menu_layout(&a.menu.submenu.menu, f32(a.width), f32(a.height), a.scale)
-	inside := [2]f32{surface.x + surface.width - 6, surface.y + surface.height / 2}
-	index := (int(inside.y) * int(a.width) + int(inside.x)) * 4
-	behind := app.pattern_color(0)
-	drawn := [3]f32{f32(pixels[index + 2]), f32(pixels[index + 1]), f32(pixels[index])} / 255
-	testing.expect(t, abs(drawn.r - behind.r) + abs(drawn.g - behind.g) + abs(drawn.b - behind.b) > 0.1, "the submenu draws over the viewer")
-
-	press(&a, .Left, row_center(&a, &a.menu.submenu.menu, 2))
-	testing.expect_value(t, a.speed, f32(2))
-	testing.expect(t, !a.menu.shown && !ui.submenu_shown(&a.menu.submenu), "choosing closed the menus")
+// Fills the app with the generated buffer and a CS2 session over it: three rounds with kills, a 3K, an ace, a
+// plant and a bookmark; selects the session, marks a 3 s range and queues two montage parts.
+@(private = "file")
+load_scene :: proc(t: ^testing.T, a: ^app.App, media: string) -> bool {
+	cache: buffer.Probe_Cache
+	now := time.time_to_unix_nano(time.now()) / i64(time.Millisecond)
+	summary := buffer.scan(media, &cache, false, now)
+	buffer.cache_destroy(&cache)
+	if !testing.expectf(t, len(summary.segments) == SEGMENTS, "scanned %d segments", len(summary.segments)) {
+		buffer.summary_destroy(&summary)
+		return false
+	}
+	a.snapshot = {buffer = summary, scanned_ms = now}
+	a.has_snapshot = true
+	base := summary.oldest_ms
+	Spec :: struct {
+		at:    i64,
+		kind:  events.Kind,
+		label: string,
+		round: int,
+	}
+	specs := [?]Spec {
+		{200, .Session_Change, "de_dust2", -1},
+		{500, .Round_Start, "Round start", 0},
+		{1500, .Kill, "AK-47", 0},
+		{2200, .Headshot, "AK-47 HS", 0},
+		{3000, .Round_End, "Round end", 0},
+		{3500, .Round_Start, "Round start", 1},
+		{4500, .Kill, "M4A1-S", 1},
+		{5000, .Multikill_3k, "3K", 1},
+		{6000, .Bomb_Planted, "Bomb planted", 1},
+		{7000, .Round_End, "Round end", 1},
+		{7500, .Round_Start, "Round start", 2},
+		{9500, .Multikill_5k, "ACE", 2},
+		{10500, .Round_End, "Round end", 2},
+		{11000, .Bookmark, "Bookmark", -1},
+	}
+	for spec, i in specs {
+		e := events.Event {
+			id           = fmt.tprintf("event-%d", i),
+			timestamp_ms = base + spec.at,
+			kind         = spec.kind,
+			label        = spec.label,
+			game         = "CS2",
+			map_name     = "de_dust2",
+			mode         = "competitive",
+			round        = spec.round,
+			activity     = "playing",
+		}
+		events.store_add(&a.event_store, e)
+	}
+	// services_poll rebuilds the sessions once they are marked stale, as after a GSI event.
+	a.services.sessions_dirty = true
+	app.services_poll(a)
+	for session in a.sessions {
+		if session.title == "de_dust2" {
+			a.buf.selected_session = strings.clone(session.id)
+			break
+		}
+	}
+	testing.expect(t, a.buf.selected_session != "", "no de_dust2 session was derived")
+	a.buf.in_ms, a.buf.has_in = base + 4000, true
+	a.buf.out_ms, a.buf.has_out = base + 7000, true
+	_ = montage.add_part(&a.montage, base + 1000, base + 3000, "Round 1")
+	_ = montage.add_part(&a.montage, base + 5000, base + 8000, "3K")
+	app.montage_changed(a)
+	return true
 }
 
-// The keyboard opens the submenu at once with Right, and Escape closes the menu before it quits.
-@(test)
-menu_keys_open_the_submenu_and_escape_closes_before_quitting :: proc(t: ^testing.T) {
-	a: app.App
-	if !open(t, &a) {return}
-	defer app.app_destroy(&a)
-	press(&a, .Right, {100, 100})
-	ui.menu_select(&a.menu.menu, 3)
-	key(&a, .Arrow_Right)
-	testing.expect(t, ui.submenu_shown(&a.menu.submenu), "Right opened no submenu")
-	testing.expect_value(t, ui.menu_selected(&a.menu.submenu.menu), 0)
-	key(&a, .Enter)
-	testing.expect_value(t, a.speed, f32(0.5))
-	press(&a, .Right, {100, 100})
-	key(&a, .Escape)
-	testing.expect(t, !a.menu.shown)
-	testing.expect_value(t, a.run, host.Run.Running)
-	key(&a, .Escape)
-	testing.expect(t, a.run == .Quit, "Escape with no menu quits")
+// Writes SEGMENTS test-pattern segments with a tone into `dir`, each created SEGMENT_MS after the last from
+// `base`, as OBS's split recording would leave them. False when ffmpeg cannot run.
+@(private = "file")
+make_segments :: proc(t: ^testing.T, dir: string, base: i64) -> bool {
+	if os.make_directory_all(dir) != nil {return false}
+	for i in 0 ..< SEGMENTS {
+		path := fmt.tprintf("%s/segment_%d.mp4", dir, i + 1)
+		source := "testsrc2=size=320x180:rate=30"
+		tone := fmt.tprintf("sine=frequency=%d:sample_rate=48000", 330 + 110 * i)
+		state, stdout, stderr, exec_error := os.process_exec(
+			{
+				command = {
+					"ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+					"-f", "lavfi", "-i", source,
+					"-f", "lavfi", "-i", tone,
+					"-t", "4", "-pix_fmt", "yuv420p", "-c:v", "libx264", "-c:a", "aac", path,
+				},
+			},
+			context.allocator,
+		)
+		delete(stdout)
+		defer delete(stderr)
+		if exec_error != nil {return false}
+		if !testing.expectf(t, state.exit_code == 0, "ffmpeg failed: %s", string(stderr)) {return false}
+		created := base + i64(i) * SEGMENT_MS
+		if !set_times(t, path, created, created + SEGMENT_MS) {return false}
+	}
+	return true
+}
+
+// A Win32 file time for Unix milliseconds.
+@(private = "file")
+file_time :: proc(ms: i64) -> w.FILETIME {
+	ticks := u64(ms + 11_644_473_600_000) * 10_000
+	return {dwLowDateTime = w.DWORD(ticks & 0xFFFF_FFFF), dwHighDateTime = w.DWORD(ticks >> 32)}
+}
+
+// Sets a file's creation and modified times, in Unix milliseconds.
+@(private = "file")
+set_times :: proc(t: ^testing.T, path: string, created_ms, modified_ms: i64) -> bool {
+	handle := w.CreateFileW(
+		w.utf8_to_wstring(path, context.temp_allocator),
+		w.FILE_WRITE_ATTRIBUTES,
+		w.FILE_SHARE_READ | w.FILE_SHARE_WRITE | w.FILE_SHARE_DELETE,
+		nil,
+		w.OPEN_EXISTING,
+		w.FILE_ATTRIBUTE_NORMAL,
+		nil,
+	)
+	if !testing.expectf(t, handle != w.INVALID_HANDLE_VALUE, "could not open %s", path) {return false}
+	defer w.CloseHandle(handle)
+	creation, last_write := file_time(created_ms), file_time(modified_ms)
+	return testing.expectf(t, bool(SetFileTime(handle, &creation, nil, &last_write)), "could not time %s", path)
 }

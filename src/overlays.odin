@@ -1,0 +1,262 @@
+package main
+
+import "core:math"
+import "core:strings"
+import "core:time"
+import "cosmos:host"
+import "cosmos:ui"
+
+// What a toast reports; Success and Error carry a status dot.
+Notice_Kind :: enum {
+	Info,
+	Success,
+	Error,
+}
+
+// The confirmation that clears the whole rolling buffer.
+Confirm_Clear_Buffer :: struct {}
+
+// The confirmation that deletes one session's span of the buffer. The dialog owns `title` and `id`.
+Confirm_Delete_Session :: struct {
+	start_ms, end_ms: i64,
+	title:            string,
+	id:               string,
+}
+
+// What a confirmed dialog does.
+Confirm_Action :: union {
+	Confirm_Clear_Buffer,
+	Confirm_Delete_Session,
+}
+
+// How long a toast shows.
+@(private = "file")
+TOAST_DURATION :: 3800 * time.Millisecond
+
+// The floating surfaces over every view: one toast at a time and the modal confirm dialog. The tooltip's
+// state lives in the widget layer, which decides what the pointer rests on; it is drawn here.
+Overlays :: struct {
+	toast_text:    string,
+	toast_kind:    Notice_Kind,
+	toast_until:   time.Tick,
+	toast_shown:   bool,
+	confirm_shown: bool,
+	confirm_text:  string,
+	confirm_label: string,
+	confirm:       Confirm_Action,
+}
+
+overlays_init :: proc(a: ^App) {
+	a.overlays = {}
+}
+
+overlays_destroy :: proc(a: ^App) {
+	o := &a.overlays
+	delete(o.toast_text)
+	confirm_release(a)
+	o^ = {}
+}
+
+// Shows `text` as the toast, replacing any other, for its full time again even when it repeats the shown
+// message. The text is copied.
+notify :: proc(a: ^App, kind: Notice_Kind, text: string) {
+	o := &a.overlays
+	delete(o.toast_text)
+	o.toast_text = strings.clone(text)
+	o.toast_kind = kind
+	o.toast_until = time.tick_add(host.clock_now(&a.clock), TOAST_DURATION)
+	o.toast_shown = true
+	a.dirty = true
+}
+
+// Asks before `action` runs: `message` above Cancel and a destructive `confirm_label` button. Copies the two
+// strings; takes ownership of the strings inside `action`. A question still open is dropped.
+confirm_open :: proc(a: ^App, message: string, confirm_label: string, action: Confirm_Action) {
+	confirm_release(a)
+	o := &a.overlays
+	o.confirm_text = strings.clone(message)
+	o.confirm_label = strings.clone(confirm_label)
+	o.confirm = action
+	o.confirm_shown = true
+	focus_clear(a)
+	a.dirty = true
+}
+
+// Whether a modal surface has the input: the confirm dialog or the settings panel.
+modal_open :: proc(a: ^App) -> bool {
+	return a.overlays.confirm_shown || settings_is_open(a)
+}
+
+// Frees the open question, if any.
+@(private = "file")
+confirm_release :: proc(a: ^App) {
+	o := &a.overlays
+	delete(o.confirm_text)
+	delete(o.confirm_label)
+	if v, ok := o.confirm.(Confirm_Delete_Session); ok {
+		delete(v.title)
+		delete(v.id)
+	}
+	o.confirm_text, o.confirm_label, o.confirm, o.confirm_shown = "", "", nil, false
+}
+
+// Hides the toast once its time is up; true when it did.
+overlays_tick :: proc(a: ^App, now: time.Tick) -> bool {
+	o := &a.overlays
+	if !o.toast_shown || time.tick_diff(o.toast_until, now) < 0 {return false}
+	delete(o.toast_text)
+	o.toast_text, o.toast_shown = "", false
+	return true
+}
+
+// When the toast leaves, if one shows.
+overlays_deadline :: proc(a: ^App) -> (time.Tick, bool) {
+	return a.overlays.toast_until, a.overlays.toast_shown
+}
+
+// Draws the confirm dialog, the tooltip and the toast, in that order, each on a layer of its own.
+overlays_draw :: proc(a: ^App) {
+	if a.overlays.confirm_shown {confirm_draw(a)}
+	if tooltip_due(a) && !modal_open(a) {tooltip_draw(a)}
+	if a.overlays.toast_shown {toast_draw(a)}
+}
+
+// The dialog's width, inner padding and gaps, in DIPs.
+@(private = "file")
+CONFIRM_WIDTH :: 440
+@(private = "file")
+CONFIRM_BUTTON_GAP :: 8
+
+// The modal question over a scrim: its message, Cancel and the destructive confirm button. Escape cancels;
+// Enter confirms. The scrim takes the pointer from everything under it.
+@(private = "file")
+confirm_draw :: proc(a: ^App) {
+	o := &a.overlays
+	full := Rect{0, 0, f32(a.width), f32(a.height)}
+	layer_push(a, full)
+	defer layer_pop(a)
+	fill(a, full, a.colors.scrim)
+	_ = interact(a, id_of("confirm.scrim"), full)
+	padding := ui.DIALOG_PADDING * a.scale
+	width := min(dp(a, CONFIRM_WIDTH), f32(a.width) - 2 * padding)
+	body_width := max(1, width - 2 * padding)
+	body_height := text_wrap_height(a, body_width, o.confirm_text, .Body)
+	button_height := dp(a, ui.HEIGHT_STANDARD)
+	height := padding + body_height + padding + button_height + padding
+	panel := Rect {
+		math.round((f32(a.width) - width) / 2),
+		math.round((f32(a.height) - height) / 2),
+		width,
+		height,
+	}
+	_ = ui.panel_draw(&a.list, ui.dialog_panel(panel, a.scale), a.theme)
+	_ = interact(a, id_of("confirm.panel"), panel)
+	body := Rect{panel.x + padding, panel.y + padding, body_width, body_height}
+	_ = text_wrap(a, body, o.confirm_text, .Body, a.colors.text)
+	row := Rect{panel.x + padding, panel.y + height - padding - button_height, body_width, button_height}
+	confirm_width := button_width(a, o.confirm_label, .None, .Danger)
+	confirm_rect := cut_right(&row, confirm_width)
+	_ = cut_right(&row, dp(a, CONFIRM_BUTTON_GAP))
+	cancel_rect := cut_right(&row, button_width(a, "Cancel"))
+	cancel := button(a, id_of("confirm.cancel"), cancel_rect, "Cancel")
+	accept := button(a, id_of("confirm.accept"), confirm_rect, o.confirm_label, .Danger)
+	if key_pressed(a, .Escape) {cancel = true}
+	if key_pressed(a, .Enter) || key_pressed(a, .Numpad_Enter) {accept = true}
+	switch {
+	case accept:
+		confirm_run(a)
+	case cancel:
+		confirm_release(a)
+	}
+	a.dirty = a.dirty || accept || cancel
+}
+
+// Runs the confirmed action, then lets the question go.
+@(private = "file")
+confirm_run :: proc(a: ^App) {
+	switch v in a.overlays.confirm {
+	case Confirm_Clear_Buffer:
+		services_clear_buffer(a)
+	case Confirm_Delete_Session:
+		services_delete_session(a, v.start_ms, v.end_ms, v.title, v.id)
+	}
+	confirm_release(a)
+}
+
+// The tooltip's distance from the pointer and its widest, in DIPs.
+@(private = "file")
+TOOLTIP_OFFSET :: 16
+@(private = "file")
+TOOLTIP_MAX_WIDTH :: 360
+
+// The tooltip of the control the pointer rests on: a small card below and right of the pointer, above it
+// near the window's bottom, kept inside the window.
+@(private = "file")
+tooltip_draw :: proc(a: ^App) {
+	label := tooltip_text(a)
+	if label == "" {return}
+	inset := ui.CONTROL_INSET * a.scale
+	margin := dp(a, ui.SPACE_1)
+	width := min(text_width(a, label, .Small) + 2 * inset, dp(a, TOOLTIP_MAX_WIDTH), f32(a.width) - 2 * margin)
+	height := dp(a, ui.HEIGHT_COMPACT)
+	offset := dp(a, TOOLTIP_OFFSET)
+	x := a.ui.pointer.x + offset / 2
+	y := a.ui.pointer.y + offset
+	if y + height > f32(a.height) - margin {y = a.ui.pointer.y - offset / 2 - height}
+	x = clamp(x, margin, max(margin, f32(a.width) - margin - width))
+	y = clamp(y, margin, max(margin, f32(a.height) - margin - height))
+	card := Rect{math.round(x), math.round(y), math.round(width), height}
+	layer_push(a, {0, 0, f32(a.width), f32(a.height)})
+	defer layer_pop(a)
+	_ = ui.panel_draw(&a.list, ui.popover_panel(card, a.scale), a.theme)
+	layer_push(a, card)
+	text(a, rect_inset(card, inset, 0), label, .Small, a.colors.text)
+	layer_pop(a)
+}
+
+// The toast's distance from the window's bottom and its padding, in DIPs.
+@(private = "file")
+TOAST_BOTTOM :: 14
+@(private = "file")
+TOAST_PADDING_X :: 15
+@(private = "file")
+TOAST_PADDING_Y :: 7
+@(private = "file")
+TOAST_DOT :: 6
+@(private = "file")
+TOAST_DOT_GAP :: 8
+
+// The toast: a pill at the bottom centre over everything, modals included.
+@(private = "file")
+toast_draw :: proc(a: ^App) {
+	o := &a.overlays
+	t := &a.ui.styles[.Body]
+	dot := o.toast_kind != .Info
+	padding_x := dp(a, TOAST_PADDING_X)
+	content := text_width(a, o.toast_text, .Body)
+	if dot {content += dp(a, TOAST_DOT + TOAST_DOT_GAP)}
+	width := min(content + 2 * padding_x, f32(a.width) - 2 * dp(a, ui.SPACE_4))
+	height := t.line_height + 2 * dp(a, TOAST_PADDING_Y)
+	pill_rect := Rect {
+		math.round((f32(a.width) - width) / 2),
+		f32(a.height) - dp(a, TOAST_BOTTOM) - height,
+		math.round(width),
+		height,
+	}
+	layer_push(a, {0, 0, f32(a.width), f32(a.height)})
+	defer layer_pop(a)
+	panel := ui.popover_panel(pill_rect, a.scale)
+	panel.radius = ui.pill_radius(pill_rect)
+	_ = ui.panel_draw(&a.list, panel, a.theme)
+	inner := rect_inset(pill_rect, padding_x, 0)
+	if dot {
+		size := dp(a, TOAST_DOT)
+		mark := Rect{inner.x, math.round(inner.y + (inner.height - size) / 2), size, size}
+		color := o.toast_kind == .Error ? a.colors.danger : a.colors.success
+		fill(a, mark, color, ui.pill_radius(mark))
+		_ = cut_left(&inner, dp(a, TOAST_DOT + TOAST_DOT_GAP))
+	}
+	layer_push(a, pill_rect)
+	text(a, inner, o.toast_text, .Body, a.colors.text, .Center)
+	layer_pop(a)
+}

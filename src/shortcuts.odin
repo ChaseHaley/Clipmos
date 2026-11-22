@@ -1,0 +1,85 @@
+package main
+
+// How far the arrow keys seek, in milliseconds, without and with Shift.
+@(private = "file")
+SEEK_STEP_MS :: 5000
+@(private = "file")
+SEEK_FINE_MS :: 1000
+// How far before the buffer's end the End key lands, in milliseconds.
+@(private = "file")
+END_MARGIN_MS :: 1000
+
+// The Buffer view's keyboard shortcuts (spec-buffer-ui 4.9), taken before the frame draws so they act on it.
+// They stay out of the way of a focused text field, the settings panel and the confirm dialog; the Editor
+// handles its own keys while it draws.
+shortcuts_frame :: proc(a: ^App) {
+	if a.mode != .Buffer || text_focused(a) || modal_open(a) {return}
+	if key_pressed(a, .Escape) {
+		if timeline_menu_is_open(a) {
+			timeline_menu_close(a)
+		} else if viewer_previewing(a) {
+			viewer_exit_preview(a)
+		}
+	}
+	if key_pressed(a, .Space) || key_pressed(a, .K) {viewer_toggle_play(a)}
+	if key_pressed(a, .Arrow_Left) {shortcuts_seek_by(a, -SEEK_STEP_MS)}
+	if key_pressed(a, .Arrow_Right) {shortcuts_seek_by(a, SEEK_STEP_MS)}
+	if key_pressed(a, .Arrow_Left, {.Shift}) {shortcuts_seek_by(a, -SEEK_FINE_MS)}
+	if key_pressed(a, .Arrow_Right, {.Shift}) {shortcuts_seek_by(a, SEEK_FINE_MS)}
+	if key_pressed(a, .Comma) {viewer_step_frame(a, false)}
+	if key_pressed(a, .Period) {viewer_step_frame(a, true)}
+	if key_pressed(a, .I) {
+		if ms, ok := viewer_current_ms(a); ok {mark_in(a, ms)}
+	}
+	if key_pressed(a, .O) {
+		if ms, ok := viewer_current_ms(a); ok {mark_out(a, ms)}
+	}
+	if key_pressed(a, .M) && range_valid(a) {add_range_to_montage(a)}
+	if key_pressed(a, .B) {services_add_bookmark(a, shortcuts_bookmark_ms(a))}
+	if key_pressed(a, .X) {clear_range(a)}
+	if key_pressed(a, .S, {.Control}) && !jobs_busy(a) && (len(a.montage.parts) > 0 || range_valid(a)) {
+		jobs_export_current(a)
+	}
+	zoom_in := key_pressed(a, .Equal) || key_pressed(a, .Equal, {.Shift}) || key_pressed(a, .Numpad_Add)
+	if zoom_in {timeline_zoom(a, TIMELINE_BUTTON_ZOOM, viewer_position_secs(a))}
+	if key_pressed(a, .Minus) || key_pressed(a, .Numpad_Subtract) {
+		timeline_zoom(a, 1 / TIMELINE_BUTTON_ZOOM, viewer_position_secs(a))
+	}
+	if key_pressed(a, .Digit_0) || key_pressed(a, .Numpad_0) {timeline_fit(a)}
+	if key_pressed(a, .Bracket_Left) {shortcuts_step_speed(a, -1)}
+	if key_pressed(a, .Bracket_Right) {shortcuts_step_speed(a, 1)}
+	segments := services_segments(a)
+	if len(segments) > 0 {
+		if key_pressed(a, .Home) {viewer_seek_ms(a, segments[0].start_ms)}
+		if key_pressed(a, .End) {
+			last := segments[len(segments) - 1]
+			viewer_seek_ms(a, max(last.start_ms, last.end_ms - END_MARGIN_MS))
+		}
+	}
+}
+
+// Seeks the buffer `delta_ms` from the playhead.
+@(private = "file")
+shortcuts_seek_by :: proc(a: ^App, delta_ms: i64) {
+	if ms, ok := viewer_current_ms(a); ok {viewer_seek_ms(a, ms + delta_ms)}
+}
+
+// Where B bookmarks: the playhead, else the buffer's newest moment, else now (spec E20).
+@(private = "file")
+shortcuts_bookmark_ms :: proc(a: ^App) -> i64 {
+	if ms, ok := viewer_current_ms(a); ok {return ms}
+	if a.has_snapshot && len(a.snapshot.buffer.segments) > 0 {return a.snapshot.buffer.newest_ms}
+	return a.now_ms
+}
+
+// Moves the playback speed one step through the speed chips, from the chip nearest the current speed.
+@(private = "file")
+shortcuts_step_speed :: proc(a: ^App, step: int) {
+	speeds := VIEWER_SPEEDS
+	current := viewer_speed(a)
+	nearest := 0
+	for speed, i in speeds {
+		if abs(speed - current) < abs(speeds[nearest] - current) {nearest = i}
+	}
+	viewer_set_speed(a, speeds[clamp(nearest + step, 0, len(speeds) - 1)])
+}

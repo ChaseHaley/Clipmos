@@ -1,0 +1,711 @@
+package main
+
+// The Buffer view's video viewer: one mpv player that plays the whole rolling buffer as a single EDL of every
+// segment (so EDL time runs back to back like `a.track` and the joins are seamless), or one saved clip while
+// previewing it. mpv renders into a render.image_target between frames; viewer_draw shows that texture in a
+// strict 16:9 box. The playhead is kept as an absolute time, so pruning, which shifts every timeline
+// position, never moves what the user is looking at (spec-buffer-ui E1).
+
+import "core:fmt"
+import "core:log"
+import "core:math"
+import "core:strings"
+import "cosmos:host"
+import "cosmos:platform"
+import "cosmos:render"
+import "cosmos:ui"
+import "clipmos:buffer"
+import "clipmos:mpv"
+import "clipmos:timeline"
+
+// VIEWER_IMAGE_KEY names the texture mpv renders the buffer or a previewed clip into.
+VIEWER_IMAGE_KEY :: render.IMAGE_KEY_TARGET | 0x5649
+
+// VIEWER_SPEEDS are the playback speeds the dock's speed chips and the `[`/`]` shortcuts step through.
+VIEWER_SPEEDS :: [?]f64{0.5, 1, 2, 4, 8}
+
+// How long after a seek or load the player's reported position is ignored (it still reports where it was)
+// and frames keep being drawn so the new picture shows.
+@(private = "file")
+VIEWER_SEEK_HOLD_MS :: 300
+@(private = "file")
+VIEWER_SETTLE_MS :: 600
+
+// How close to the loaded end, in seconds, counts as having reached it.
+@(private = "file")
+VIEWER_END_SLACK :: 0.05
+
+// How much more buffer, in seconds, must exist past the playhead before reaching the loaded end reloads and
+// keeps playing rather than stopping there.
+@(private = "file")
+VIEWER_MORE_SECS :: 0.25
+
+// Viewer_Part is one segment file in the loaded EDL: `length` seconds of `path` starting at absolute time
+// `start_ms`. The viewer owns `path`.
+Viewer_Part :: struct {
+	path:     string,
+	start_ms: i64,
+	length:   f64,
+}
+
+// Viewer_Source is what the player has loaded.
+Viewer_Source :: enum {
+	None,
+	Buffer,
+	Preview,
+}
+
+// Viewer is the viewer's state. `playing` is the user's intent (mpv's own pause flag follows it); the player
+// stays at one address inside App, as mpv's callbacks require.
+Viewer :: struct {
+	player:          mpv.Player,
+	player_ready:    bool,
+	// Creating the player failed on this device; it is retried only after a device change.
+	player_failed:   bool,
+	texture:         rawptr,
+	target_size:     [2]int,
+	// The box's size in physical pixels as of the last viewer_draw; the target follows it.
+	box_size:        [2]int,
+	// The target holds a frame of the loaded source.
+	frame_ready:     bool,
+	source:          Viewer_Source,
+	// The segments the loaded (or last attempted) buffer EDL plays, and their summed length.
+	parts:           [dynamic]Viewer_Part,
+	parts_length:    f64,
+	// The buffer's segments differ from `parts`: the next reload picks the change up.
+	stale:           bool,
+	// The last load failed; it is not retried until the buffer changes or the user acts.
+	load_failed:     bool,
+	// A load is in flight: positions are ignored until mpv reports the file loaded (E9).
+	pending:         bool,
+	pending_play:    bool,
+	// A seek asked for while loading, applied once the file is loaded.
+	pending_seek:    bool,
+	pending_secs:    f64,
+	hold_until_ms:   i64,
+	settle_until_ms: i64,
+	// The playhead as an absolute time; without one the buffer start is the playhead.
+	position_ms:     i64,
+	has_position:    bool,
+	playing:         bool,
+	speed:           f64,
+	preview:         bool,
+	preview_path:    string,
+	preview_name:    string,
+	// The Editor is showing: the player is paused and not rendered.
+	suspended:       bool,
+}
+
+viewer_init :: proc(a: ^App) {
+	a.viewer.speed = 1
+	a.viewer.parts = make([dynamic]Viewer_Part)
+}
+
+viewer_destroy :: proc(a: ^App) {
+	v := &a.viewer
+	if v.player_ready {
+		mpv.player_destroy(&v.player)
+	}
+	if v.texture != nil && a.device != nil {
+		render.image_target_release(a.device, VIEWER_IMAGE_KEY)
+	}
+	viewer_parts_clear(v)
+	delete(v.parts)
+	delete(v.preview_path)
+	delete(v.preview_name)
+	v^ = {}
+}
+
+// viewer_device_lost drops the player and its texture, which belong to the lost device; the next poll makes
+// a new player on the new device and reloads the source at the remembered position and play state.
+viewer_device_lost :: proc(a: ^App) {
+	v := &a.viewer
+	if v.player_ready {
+		mpv.player_destroy(&v.player)
+	}
+	v.player_ready, v.player_failed = false, false
+	v.texture, v.target_size, v.frame_ready = nil, {}, false
+	v.source, v.pending, v.pending_seek, v.load_failed = .None, false, false, false
+}
+
+// viewer_poll takes mpv's news: finishes pending loads, follows the playhead, keeps the loaded EDL in step
+// with the buffer under the reload policy (contract §6, E7-E9, E26) and creates the player lazily.
+viewer_poll :: proc(a: ^App) {
+	v := &a.viewer
+	desired := viewer_desired_parts(a)
+	if !v.player_ready {
+		if (len(desired) == 0 && !v.preview) || v.suspended || !viewer_ensure_player(a) {
+			return
+		}
+	}
+	p := &v.player
+	mpv.player_poll(p)
+	if v.pending {
+		if p.state.error != .Success {
+			// A failed load stops playback without a message, as the prototype did (E27).
+			v.pending, v.pending_seek, v.playing = false, false, false
+			v.source, v.load_failed, v.frame_ready = .None, true, false
+		} else if p.state.loaded {
+			v.pending = false
+			// The loaded file starts where `start=` asked; a seek asked for meanwhile goes after it.
+			if v.pending_seek {
+				mpv.player_seek(p, v.pending_secs, true)
+				v.pending_seek = false
+			}
+			v.hold_until_ms = a.now_ms + VIEWER_SEEK_HOLD_MS
+			mpv.player_set_pause(p, !v.pending_play)
+			v.playing = v.pending_play
+			v.settle_until_ms = a.now_ms + VIEWER_SETTLE_MS
+		}
+	}
+	was_stale := v.stale
+	v.stale = !viewer_parts_equal(v.parts[:], desired)
+	if v.stale && !was_stale {
+		v.load_failed = false
+	}
+	if v.suspended {
+		return
+	}
+	if v.preview {
+		if v.source != .Preview && !v.load_failed {
+			viewer_load(a, .Preview, v.preview_path, 0, v.playing)
+		} else if v.source == .Preview && !v.pending && v.playing && p.state.eof {
+			v.playing = false
+		}
+		return
+	}
+	if len(desired) == 0 {
+		if v.source != .None {
+			mpv.player_command(p, "stop")
+			v.source, v.pending, v.playing, v.frame_ready = .None, false, false, false
+			viewer_parts_clear(v)
+		}
+		return
+	}
+	if v.source != .Buffer {
+		if !v.load_failed {
+			viewer_load_buffer(a, viewer_target_ms(a), v.playing)
+		}
+		return
+	}
+	if v.pending {
+		return
+	}
+	if a.now_ms >= v.hold_until_ms && !p.state.seeking && p.state.loaded {
+		v.position_ms = viewer_parts_ms(v.parts[:], p.state.time_pos)
+		v.has_position = true
+	}
+	at_end := p.state.eof || (p.state.loaded && p.state.time_pos >= v.parts_length - VIEWER_END_SLACK)
+	if v.playing && at_end {
+		secs, _ := viewer_parts_secs(desired, v.position_ms)
+		if v.stale && secs < viewer_parts_total(desired) - VIEWER_MORE_SECS {
+			// The buffer grew past the loaded end: reload and keep playing (E26).
+			viewer_load_buffer(a, v.position_ms, true)
+		} else {
+			v.playing = false
+			mpv.player_set_pause(p, true)
+		}
+	} else if v.stale && !v.playing && a.timeline.drag == .None {
+		// Paused: take the new segment list now, at the same position (E7, E8).
+		viewer_load_buffer(a, v.position_ms, false)
+	}
+}
+
+// viewer_render lets mpv draw its current frame into the viewer's texture, between frames on the UI thread;
+// the texture follows the box size viewer_draw last laid out.
+viewer_render :: proc(a: ^App) {
+	v := &a.viewer
+	if !v.player_ready || v.suspended || a.mode != .Buffer || a.device == nil {
+		return
+	}
+	if v.box_size.x < 2 || v.box_size.y < 2 {
+		return
+	}
+	if v.texture == nil || v.target_size != v.box_size {
+		texture, err := render.image_target(a.device, VIEWER_IMAGE_KEY, v.box_size.x, v.box_size.y)
+		if err != .None {
+			log.errorf("making the viewer texture failed: %v", err)
+			v.texture, v.target_size = nil, {}
+			return
+		}
+		v.texture, v.target_size, v.frame_ready = texture, v.box_size, false
+	}
+	if v.source == .None {
+		return
+	}
+	if mpv.player_render(&v.player, v.texture, v.target_size.x, v.target_size.y) {
+		v.frame_ready = true
+	}
+}
+
+// viewer_draw lays out the strict 16:9 box centred in `slot` (spec-buffer-ui 2.2) and draws the video, its
+// outline, the clip preview badge or the empty-state card.
+viewer_draw :: proc(a: ^App, slot: Rect) {
+	v := &a.viewer
+	pal := palette(a)
+	h := min(slot.height, slot.width * 9 / 16)
+	w := math.floor(h * 16 / 9 / 2) * 2
+	h = math.round(w * 9 / 16)
+	if w < 2 || h < 2 {
+		v.box_size = {}
+		return
+	}
+	box := Rect{math.round(slot.x + (slot.width - w) / 2), math.round(slot.y + (slot.height - h) / 2), w, h}
+	v.box_size = {int(w), int(h)}
+	radius := ui.RADIUS_OVERLAY * a.scale
+	fill(a, box, pal.video_bg, radius)
+	media := viewer_has_media(a)
+	if media && v.source != .None && v.frame_ready && v.texture != nil && v.target_size == v.box_size {
+		layer_push(a, box)
+		// A rounded clip inside the pushed layer rounds the video's corners like the outline.
+		_ = render.push_layer(&a.list, box, radius)
+		_ = render.push_image(&a.list, {rect = box, uv = {0, 0, 1, 1}, key = VIEWER_IMAGE_KEY})
+		layer_pop(a)
+	}
+	stroke(a, box, pal.border, radius, 1)
+	if !media {
+		viewer_empty_card(a, box)
+	}
+	if v.preview {
+		viewer_preview_badge(a, box)
+	}
+}
+
+viewer_wants_frames :: proc(a: ^App) -> bool {
+	v := &a.viewer
+	if !v.player_ready || v.suspended {
+		return false
+	}
+	if v.playing || v.pending || v.player.state.seeking || a.now_ms < v.settle_until_ms {
+		return true
+	}
+	return v.source != .None && v.box_size != v.target_size
+}
+
+// viewer_current_ms is the playhead as an absolute time, kept on the buffer (the remembered position while
+// previewing a clip); without a playhead yet it is the buffer start. False when the buffer is empty.
+viewer_current_ms :: proc(a: ^App) -> (ms: i64, ok: bool) {
+	if len(a.track.items) == 0 {
+		return 0, false
+	}
+	return viewer_target_ms(a), true
+}
+
+// viewer_position_secs is the playhead on `a.track` in timeline seconds.
+viewer_position_secs :: proc(a: ^App) -> f64 {
+	ms, ok := viewer_current_ms(a)
+	if !ok {
+		return 0
+	}
+	return timeline.abs_to_pos_snapped(a.track, ms)
+}
+
+// viewer_seek_ms moves the playhead to absolute time `ms`, leaving clip preview first. A time in a gap goes
+// to the next segment's start, one outside the buffer to its nearer end (E22). Inexact seeks go to keyframes
+// for live scrubbing; a seek beyond the loaded EDL, or an exact seek while paused on a stale EDL, reloads.
+viewer_seek_ms :: proc(a: ^App, ms: i64, exact := true) {
+	v := &a.viewer
+	item, offset := timeline.locate_abs(a.track, ms)
+	if item < 0 {
+		return
+	}
+	target := a.track.items[item].start_ms + i64(math.round(offset * 1000))
+	v.position_ms, v.has_position = target, true
+	v.load_failed = false
+	if v.preview {
+		viewer_preview_free(v)
+		viewer_load_buffer(a, target, v.playing)
+		return
+	}
+	if !v.player_ready || v.suspended {
+		return
+	}
+	if v.pending {
+		if v.source == .Buffer {
+			secs, _ := viewer_parts_secs(v.parts[:], target)
+			v.pending_seek, v.pending_secs = true, secs
+		}
+		return
+	}
+	secs, inside := viewer_parts_secs(v.parts[:], target)
+	if v.source == .Buffer && inside && (!v.stale || !exact || v.playing) {
+		mpv.player_seek(&v.player, secs, exact)
+		v.hold_until_ms = a.now_ms + VIEWER_SEEK_HOLD_MS
+		v.settle_until_ms = a.now_ms + VIEWER_SETTLE_MS
+		return
+	}
+	viewer_load_buffer(a, target, v.playing)
+}
+
+viewer_seek_secs :: proc(a: ^App, track_secs: f64, exact := true) {
+	if len(a.track.items) == 0 {
+		return
+	}
+	viewer_seek_ms(a, timeline.pos_to_abs(a.track, track_secs), exact)
+}
+
+viewer_playing :: proc(a: ^App) -> bool {
+	return a.viewer.playing
+}
+
+viewer_toggle_play :: proc(a: ^App) {
+	viewer_set_playing(a, !a.viewer.playing)
+}
+
+// viewer_set_playing plays or pauses. Playing a stale buffer reloads it first; playing at the end of a clip
+// preview starts it over; at the end of the buffer there is nothing left to play.
+viewer_set_playing :: proc(a: ^App, playing: bool) {
+	v := &a.viewer
+	if !viewer_has_media(a) || v.suspended {
+		return
+	}
+	v.playing = playing
+	v.load_failed = false
+	if !v.player_ready || v.source == .None {
+		// The next poll loads the source with this play state.
+		return
+	}
+	if v.pending {
+		v.pending_play = playing
+		return
+	}
+	p := &v.player
+	if playing && v.source == .Buffer && v.stale {
+		viewer_load_buffer(a, viewer_target_ms(a), true)
+		return
+	}
+	if playing && p.state.eof {
+		if v.source == .Preview {
+			mpv.player_seek(p, 0, true)
+		} else {
+			v.playing = false
+			return
+		}
+	}
+	mpv.player_set_pause(p, !playing)
+	v.settle_until_ms = a.now_ms + VIEWER_SETTLE_MS
+}
+
+viewer_speed :: proc(a: ^App) -> f64 {
+	return a.viewer.speed
+}
+
+// viewer_set_speed sets the playback speed; it lasts across reloads, clip previews and view switches.
+viewer_set_speed :: proc(a: ^App, speed: f64) {
+	v := &a.viewer
+	v.speed = clamp(speed, VIEWER_SPEEDS[0], VIEWER_SPEEDS[len(VIEWER_SPEEDS) - 1])
+	if v.player_ready {
+		mpv.player_set_speed(&v.player, v.speed)
+	}
+}
+
+// viewer_step_frame pauses and shows the next or previous frame.
+viewer_step_frame :: proc(a: ^App, forward: bool) {
+	v := &a.viewer
+	if !v.player_ready || v.source == .None || v.pending || v.suspended {
+		return
+	}
+	v.playing = false
+	mpv.player_set_pause(&v.player, true)
+	mpv.player_command(&v.player, "frame-step" if forward else "frame-back-step")
+	v.settle_until_ms = a.now_ms + VIEWER_SETTLE_MS
+}
+
+// viewer_preview_clip shows a saved clip from its start in place of the buffer, keeping the play state and
+// the buffer position (spec-buffer-ui 5.3).
+viewer_preview_clip :: proc(a: ^App, clip: buffer.Clip) {
+	v := &a.viewer
+	viewer_preview_free(v)
+	v.preview = true
+	v.preview_path = strings.clone(clip.path)
+	v.preview_name = strings.clone(clip.filename)
+	v.load_failed = false
+	if v.player_ready && !v.suspended {
+		viewer_load(a, .Preview, v.preview_path, 0, v.playing)
+	}
+}
+
+// viewer_exit_preview returns to the buffer at the remembered position and play state (E8).
+viewer_exit_preview :: proc(a: ^App) {
+	v := &a.viewer
+	if !v.preview {
+		return
+	}
+	viewer_preview_free(v)
+	v.load_failed = false
+	viewer_load_buffer(a, viewer_target_ms(a), v.playing)
+}
+
+viewer_previewing :: proc(a: ^App) -> bool {
+	return a.viewer.preview
+}
+
+// viewer_suspend pauses for the Editor; the play state is dropped so returning does not resume (E10).
+viewer_suspend :: proc(a: ^App) {
+	v := &a.viewer
+	if v.suspended {
+		return
+	}
+	v.suspended = true
+	v.playing, v.pending_play = false, false
+	if v.player_ready {
+		mpv.player_set_pause(&v.player, true)
+	}
+}
+
+// viewer_resume shows the buffer again, paused where it was; a buffer that changed meanwhile reloads at the
+// same position on the next poll.
+viewer_resume :: proc(a: ^App) {
+	v := &a.viewer
+	v.suspended = false
+	v.settle_until_ms = a.now_ms + VIEWER_SETTLE_MS
+}
+
+// viewer_has_media reports whether there is anything to show: buffer segments or a previewed clip.
+@(private = "file")
+viewer_has_media :: proc(a: ^App) -> bool {
+	return len(a.track.items) > 0 || len(services_segments(a)) > 0 || a.viewer.preview
+}
+
+// viewer_target_ms is the remembered playhead, kept inside the buffer: a pruned position falls forward to the
+// oldest remaining segment, a gap to the next segment (spec-buffer-ui §10.7, E22).
+@(private = "file")
+viewer_target_ms :: proc(a: ^App) -> i64 {
+	v := &a.viewer
+	if len(a.track.items) == 0 {
+		return v.position_ms
+	}
+	if !v.has_position {
+		return a.track.items[0].start_ms
+	}
+	item, offset := timeline.locate_abs(a.track, v.position_ms)
+	return a.track.items[item].start_ms + i64(math.round(offset * 1000))
+}
+
+// viewer_ensure_player makes the player on the current device: hardware decoding where the device supports
+// it, software on WARP; no sound on the headless test platform.
+@(private = "file")
+viewer_ensure_player :: proc(a: ^App) -> bool {
+	v := &a.viewer
+	if v.player_ready {
+		return true
+	}
+	if v.player_failed || a.device == nil {
+		return false
+	}
+	native, _ := render.device_native_handles(a.device)
+	options := mpv.Player_Options {
+		hwdec = "d3d11va",
+		ao    = "null" if platform.HEADLESS else "",
+	}
+	if a.driver == .Warp || render.device_driver(a.device) == .Warp || .Video not_in a.device_options {
+		options.hwdec = "no"
+	}
+	if err := mpv.player_create(&v.player, native, host.waker_platform(&a.desktop), options); err != .None {
+		log.errorf("the viewer could not start mpv: %v", err)
+		v.player_failed = true
+		return false
+	}
+	v.player_ready = true
+	mpv.player_set_speed(&v.player, v.speed)
+	return true
+}
+
+// viewer_load replaces the player's source with `url`, starting at `secs` without first showing frame 0, and
+// marks the load pending until mpv reports it loaded.
+@(private = "file")
+viewer_load :: proc(a: ^App, source: Viewer_Source, url: string, secs: f64, play: bool) {
+	v := &a.viewer
+	p := &v.player
+	p.state.loaded, p.state.eof, p.state.error = false, false, .Success
+	mpv.player_set_pause(p, true)
+	mpv.player_command(p, "loadfile", url, "replace", "-1", fmt.tprintf("start=%.3f", max(secs, 0)))
+	v.source = source
+	v.pending, v.pending_play, v.pending_seek = true, play, false
+	v.playing = play
+	v.frame_ready = false
+	v.settle_until_ms = a.now_ms + VIEWER_SETTLE_MS
+}
+
+// viewer_load_buffer loads an EDL of every current segment and starts it at absolute time `target_ms`.
+@(private = "file")
+viewer_load_buffer :: proc(a: ^App, target_ms: i64, play: bool) {
+	v := &a.viewer
+	desired := viewer_desired_parts(a)
+	if len(desired) == 0 || !v.player_ready || v.suspended {
+		return
+	}
+	viewer_parts_clear(v)
+	edl := make([]mpv.Edl_Part, len(desired), context.temp_allocator)
+	for part, i in desired {
+		path := strings.clone(part.path)
+		append(&v.parts, Viewer_Part{path = path, start_ms = part.start_ms, length = part.length})
+		edl[i] = {path = part.path, start = 0, length = part.length}
+	}
+	v.parts_length = viewer_parts_total(v.parts[:])
+	v.stale = false
+	secs, _ := viewer_parts_secs(v.parts[:], target_ms)
+	v.position_ms, v.has_position = viewer_parts_ms(v.parts[:], secs), true
+	viewer_load(a, .Buffer, mpv.edl_url(edl, context.temp_allocator), secs, play)
+}
+
+// viewer_desired_parts is the EDL the buffer needs now: every segment with media, the still-written one at
+// the length already on disk. Paths are borrowed from the snapshot; the slice is frame scratch.
+@(private = "file")
+viewer_desired_parts :: proc(a: ^App) -> []Viewer_Part {
+	segments := services_segments(a)
+	parts := make([dynamic]Viewer_Part, 0, len(segments), context.temp_allocator)
+	for s in segments {
+		length := s.duration_secs
+		if s.is_active {
+			length = max(length, f64(s.modified_ms - s.start_ms) / 1000)
+		}
+		if !(length > 0) || math.is_inf(length) {
+			continue
+		}
+		append(&parts, Viewer_Part{path = s.path, start_ms = s.start_ms, length = length})
+	}
+	return parts[:]
+}
+
+@(private = "file")
+viewer_parts_equal :: proc(x, y: []Viewer_Part) -> bool {
+	if len(x) != len(y) {
+		return false
+	}
+	for part, i in x {
+		if part.path != y[i].path || part.start_ms != y[i].start_ms || abs(part.length - y[i].length) > 0.001 {
+			return false
+		}
+	}
+	return true
+}
+
+@(private = "file")
+viewer_parts_total :: proc(parts: []Viewer_Part) -> f64 {
+	total: f64
+	for part in parts {
+		total += part.length
+	}
+	return total
+}
+
+// viewer_parts_secs is where absolute time `ms` sits on the EDL of `parts`. `inside` is false when the time
+// is not in any part: then `secs` is the start of the next part, or the end.
+@(private = "file")
+viewer_parts_secs :: proc(parts: []Viewer_Part, ms: i64) -> (secs: f64, inside: bool) {
+	begin: f64
+	for part in parts {
+		if ms < part.start_ms {
+			return begin, false
+		}
+		if ms <= part.start_ms + i64(part.length * 1000) {
+			return begin + clamp(f64(ms - part.start_ms) / 1000, 0, part.length), true
+		}
+		begin += part.length
+	}
+	return begin, false
+}
+
+// viewer_parts_ms is the absolute time at EDL position `secs` of `parts`.
+@(private = "file")
+viewer_parts_ms :: proc(parts: []Viewer_Part, secs: f64) -> i64 {
+	begin: f64
+	for part in parts {
+		if secs < begin + part.length {
+			return part.start_ms + i64(math.round(max(secs - begin, 0) * 1000))
+		}
+		begin += part.length
+	}
+	if len(parts) == 0 {
+		return 0
+	}
+	last := parts[len(parts) - 1]
+	return last.start_ms + i64(math.round(last.length * 1000))
+}
+
+@(private = "file")
+viewer_parts_clear :: proc(v: ^Viewer) {
+	for part in v.parts {
+		delete(part.path)
+	}
+	clear(&v.parts)
+	v.parts_length = 0
+}
+
+@(private = "file")
+viewer_preview_free :: proc(v: ^Viewer) {
+	delete(v.preview_path)
+	delete(v.preview_name)
+	v.preview_path, v.preview_name, v.preview = "", "", false
+}
+
+// viewer_empty_card is the centred card shown while there is no footage (spec-buffer-ui 8, States). It is
+// drawn top-down from the box centre, then moved up by half its measured height.
+@(private = "file")
+viewer_empty_card :: proc(a: ^App, box: Rect) {
+	pal := palette(a)
+	pad := dp(a, 20)
+	card_w := min(dp(a, 400), box.width - dp(a, 32))
+	if card_w <= 2 * pad {
+		return
+	}
+	heading := "Armed & waiting for your game"
+	body := ""
+	if a.config.auto_record {
+		games := "cs2.exe"
+		if len(a.config.watched_games) > 0 {
+			games = strings.join(a.config.watched_games[:], ", ", context.temp_allocator)
+		}
+		minutes := a.config.rolling_minutes if a.config.rolling_minutes > 0 else 120
+		body = fmt.tprintf(
+			"With Auto: Armed on, launching %s automatically connects OBS and rolls your %d-minute buffer.",
+			games,
+			minutes,
+		)
+	} else {
+		heading = "Auto-Record is off — press Record or turn on Auto"
+	}
+	mark := render.draw_mark(&a.list)
+	x := math.round(box.x + (box.width - card_w) / 2)
+	top := math.round(box.y + box.height / 2)
+	inner := Rect{x + pad, top + pad, card_w - 2 * pad, 0}
+	used := text_wrap(a, {inner.x, inner.y, inner.width, box.height}, heading, .Title, pal.text)
+	if body != "" {
+		used += dp(a, 8)
+		used += text_wrap(a, {inner.x, inner.y + used, inner.width, box.height}, body, .Body, pal.muted)
+	}
+	card := Rect{x, top, card_w, used + 2 * pad}
+	// Rects draw before text within a layer, so the card fills behind the text drawn above.
+	fill(a, card, pal.surface_raised, ui.RADIUS_OVERLAY * a.scale)
+	stroke(a, card, pal.border, ui.RADIUS_OVERLAY * a.scale, 1)
+	render.draw_translate(&a.list, mark, {0, -math.round(card.height / 2)}, box)
+}
+
+// viewer_preview_badge is the "Preview: <file>" badge with its "Back to Buffer" button, inset in the box's
+// top-left corner (spec-buffer-ui 5.3).
+@(private = "file")
+viewer_preview_badge :: proc(a: ^App, box: Rect) {
+	pal := palette(a)
+	inset, pad_x, pad_y, gap := dp(a, 10), dp(a, 10), dp(a, 4), dp(a, 8)
+	label := fmt.tprintf("Preview: %s", a.viewer.preview_name)
+	back := "Back to Buffer"
+	button_w := button_width(a, back)
+	button_h := dp(a, 24)
+	w := min(pad_x + text_width(a, label, .Small) + gap + button_w + pad_x, box.width - 2 * inset)
+	badge := Rect{box.x + inset, box.y + inset, w, button_h + 2 * pad_y}
+	if badge.width <= button_w + 2 * pad_x {
+		return
+	}
+	surface := pal.surface
+	surface.a = 0.92
+	fill(a, badge, surface, ui.RADIUS_OVERLAY * a.scale)
+	stroke(a, badge, pal.border, ui.RADIUS_OVERLAY * a.scale, 1)
+	row := rect_inset(badge, pad_x, pad_y)
+	button_r := cut_right(&row, button_w)
+	_ = cut_right(&row, gap)
+	text(a, row, label, .Small, pal.text)
+	if button(a, id_of("viewer.back_to_buffer"), button_r, back) {
+		viewer_exit_preview(a)
+	}
+}

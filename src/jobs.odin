@@ -1,0 +1,513 @@
+package main
+
+import "base:runtime"
+import "core:fmt"
+import "core:strings"
+import "core:sync"
+import "core:thread"
+import "clipmos:audiolib"
+import "clipmos:buffer"
+import "clipmos:export"
+import "clipmos:montage"
+import "cosmos:host"
+
+// How long an export waits for OBS to finalize the segment it needs before it gives up.
+JOBS_FINALIZE_TIMEOUT_MS :: 20_000
+// Progress closer than this to the last reported fraction is not posted, so ffmpeg's line rate does not
+// flood the UI inbox.
+JOBS_PROGRESS_STEP :: 0.005
+JOBS_FINALIZING_STAGE :: "Finalizing recording..."
+
+Job_Kind :: enum {
+	None,
+	Export_Clip,
+	Export_Montage,
+	Youtube_Import,
+}
+
+/*
+The one long job that may run at a time (an export or a YouTube import). `busy` covers the wait for
+OBS to finalize a segment too; `fraction` (0..1) and `stage` (owned) report progress; `cancel` is set
+by jobs_cancel. The worker thread and its queue live behind `worker`.
+*/
+Jobs :: struct {
+	busy:               bool,
+	kind:               Job_Kind,
+	fraction:           f64,
+	stage:              string,
+	cancel:             bool,
+	worker:             ^Jobs_Worker,
+	// The export waiting for its range to leave the segment OBS is still recording, since when, and
+	// the scan time of the snapshot it was asked against.
+	waiting:            bool,
+	plan:               Jobs_Plan,
+	wait_since_ms:      i64,
+	wait_after_scan_ms: i64,
+	batch:              [dynamic]Jobs_Message,
+}
+
+/*
+What an export needs from the UI, captured when the user asks for it, so edits made while it waits for
+OBS do not change what is exported. Strings and parts are owned.
+*/
+Jobs_Plan :: struct {
+	kind:              Job_Kind,
+	parts:             [dynamic]export.Part,
+	title:             string,
+	clips_dir:         string,
+	clip_volume:       f64,
+	music_path:        string,
+	music_volume:      f64,
+	music_offset_secs: f64,
+}
+
+// A job handed to the worker; it owns everything in it.
+Jobs_Request :: struct {
+	plan:    Jobs_Plan,
+	// The buffer segments at launch (a deep copy), for exports.
+	summary: buffer.Summary,
+	// The audio library folder and the URL, for YouTube imports.
+	dir:     string,
+	url:     string,
+}
+
+Jobs_Progress :: struct {
+	fraction: f64,
+	stage:    string,
+}
+
+// A finished job: `message` is the error text, `filename` the saved clip or library item name.
+Jobs_Done :: struct {
+	kind:      Job_Kind,
+	ok:        bool,
+	cancelled: bool,
+	message:   string,
+	filename:  string,
+}
+
+Jobs_Message :: union {
+	Jobs_Progress,
+	Jobs_Done,
+}
+
+// The worker thread: a queue guarded by `mutex`, and the inbox its progress and results go back through.
+Jobs_Worker :: struct {
+	thread:        ^thread.Thread,
+	mutex:         sync.Mutex,
+	cond:          sync.Cond,
+	queue:         [dynamic]Jobs_Request,
+	stop:          bool,
+	// Read by the export / yt-dlp runner on the worker thread; set from the UI thread.
+	cancel:        bool,
+	inbox:         host.Inbox(Jobs_Message),
+	last_fraction: f64,
+	last_stage:    string,
+}
+
+// Starts the worker thread. Without it every job reports that it could not start.
+jobs_init :: proc(a: ^App) {
+	j := &a.jobs
+	j.batch = make([dynamic]Jobs_Message)
+	w := new(Jobs_Worker)
+	w.queue = make([dynamic]Jobs_Request)
+	host.inbox_init(&w.inbox, host.waker_platform(&a.desktop))
+	w.thread = thread.create(jobs_run)
+	if w.thread == nil {
+		jobs_worker_free(w)
+		return
+	}
+	w.thread.data = w
+	w.thread.init_context = context
+	thread.start(w.thread)
+	j.worker = w
+}
+
+// Cancels a running job, joins the worker and frees everything.
+jobs_destroy :: proc(a: ^App) {
+	j := &a.jobs
+	if w := j.worker; w != nil {
+		sync.atomic_store(&w.cancel, true)
+		sync.mutex_lock(&w.mutex)
+		w.stop = true
+		sync.cond_signal(&w.cond)
+		sync.mutex_unlock(&w.mutex)
+		thread.join(w.thread)
+		thread.destroy(w.thread)
+		jobs_worker_free(w)
+	}
+	for &m in j.batch {jobs_message_destroy(&m)}
+	delete(j.batch)
+	jobs_plan_destroy(&j.plan)
+	delete(j.stage)
+	j^ = {}
+}
+
+/*
+Takes the worker's progress and results, and starts a waiting export once a newer snapshot shows its
+range no longer touches the segment OBS is recording (or fails it after 20 s).
+*/
+jobs_poll :: proc(a: ^App) {
+	j := &a.jobs
+	if j.waiting {
+		now := services_now_ms(a)
+		if a.has_snapshot && a.snapshot.scanned_ms > j.wait_after_scan_ms &&
+		   !jobs_touches_active(j.plan.parts[:], services_segments(a), now) {
+			j.waiting = false
+			jobs_launch(a)
+		} else if now - j.wait_since_ms > JOBS_FINALIZE_TIMEOUT_MS {
+			j.waiting = false
+			jobs_plan_destroy(&j.plan)
+			jobs_finish(a)
+			notify(a, .Error, "Export failed: OBS did not finish the recording segment in time")
+		}
+	}
+	w := j.worker
+	if w == nil || !host.inbox_pending(&w.inbox) {return}
+	_ = host.inbox_take(&w.inbox, &j.batch)
+	a.dirty = true
+	for &m in j.batch {
+		switch &v in m {
+		case Jobs_Progress:
+			j.fraction = v.fraction
+			jobs_set_stage(a, v.stage)
+		case Jobs_Done:
+			jobs_done(a, v)
+		}
+		jobs_message_destroy(&m)
+	}
+	clear(&j.batch)
+}
+
+/*
+Saves the montage when it has parts, else the in/out range (E19). A range reaching into the segment
+OBS is still writing first asks the recorder to split, then waits in jobs_poll for the finalized file.
+*/
+jobs_export_current :: proc(a: ^App) {
+	j := &a.jobs
+	if j.busy {return}
+	plan := Jobs_Plan {
+		clips_dir         = strings.clone(a.config.clips_dir),
+		title             = strings.clone(a.montage.title),
+		clip_volume       = a.montage.clip_volume,
+		music_path        = strings.clone(a.montage.music.path),
+		music_volume      = a.montage.music_volume,
+		music_offset_secs = a.montage.music_offset_secs,
+		parts             = make([dynamic]export.Part),
+	}
+	segments := services_segments(a)
+	if len(a.montage.parts) > 0 {
+		plan.kind = .Export_Montage
+		skipped := 0
+		for part in a.montage.parts {
+			if !montage.part_covered(part, segments) {
+				skipped += 1
+				continue
+			}
+			append(
+				&plan.parts,
+				export.Part{start_ms = part.start_ms, end_ms = part.end_ms, speed = part.speed, muted = part.muted},
+			)
+		}
+		if len(plan.parts) == 0 {
+			jobs_plan_destroy(&plan)
+			notify(a, .Error, "Export failed: the montage's footage is no longer in the buffer")
+			return
+		}
+		if skipped > 0 {
+			notify(a, .Info, fmt.tprintf("Skipping %d montage part(s): footage pruned", skipped))
+		}
+	} else if a.buf.has_in && a.buf.has_out && a.buf.out_ms > a.buf.in_ms {
+		plan.kind = .Export_Clip
+		append(&plan.parts, export.Part{start_ms = a.buf.in_ms, end_ms = a.buf.out_ms, speed = 1})
+	} else {
+		jobs_plan_destroy(&plan)
+		notify(a, .Info, "Set Start clip & End clip (or add parts to Montage) first")
+		return
+	}
+
+	j.plan = plan
+	j.busy = true
+	j.kind = plan.kind
+	j.fraction = 0
+	j.cancel = false
+	now := services_now_ms(a)
+	if a.recorder_running && jobs_touches_active(plan.parts[:], segments, now) {
+		j.waiting = true
+		j.wait_since_ms = now
+		j.wait_after_scan_ms = a.has_snapshot ? a.snapshot.scanned_ms : 0
+		jobs_set_stage(a, JOBS_FINALIZING_STAGE)
+		services_split_now(a)
+		return
+	}
+	jobs_launch(a)
+}
+
+// Downloads a YouTube track's audio into the library on the worker.
+jobs_import_youtube :: proc(a: ^App, url: string) {
+	j := &a.jobs
+	trimmed := strings.trim_space(url)
+	if trimmed == "" {
+		notify(a, .Info, "Paste a YouTube URL first")
+		return
+	}
+	if j.busy {return}
+	j.busy = true
+	j.kind = .Youtube_Import
+	j.fraction = 0
+	j.cancel = false
+	jobs_set_stage(a, "Downloading...")
+	jobs_submit(
+		a,
+		Jobs_Request {
+			plan = Jobs_Plan{kind = .Youtube_Import},
+			dir = strings.clone(a.paths.audio_cache_dir),
+			url = strings.clone(trimmed),
+		},
+	)
+}
+
+// Cancels the running job: a waiting export stops at once, a running one when ffmpeg / yt-dlp is killed.
+jobs_cancel :: proc(a: ^App) {
+	j := &a.jobs
+	if !j.busy {return}
+	j.cancel = true
+	if j.waiting {
+		j.waiting = false
+		jobs_plan_destroy(&j.plan)
+		jobs_finish(a)
+		notify(a, .Info, "Export cancelled")
+		return
+	}
+	if j.worker != nil {sync.atomic_store(&j.worker.cancel, true)}
+}
+
+jobs_busy :: proc(a: ^App) -> bool {
+	return a.jobs.busy
+}
+
+// Hands the captured plan with a copy of the current segments to the worker.
+@(private = "file")
+jobs_launch :: proc(a: ^App) {
+	j := &a.jobs
+	request := Jobs_Request {
+		plan = j.plan,
+	}
+	j.plan = {}
+	if a.has_snapshot {request.summary = buffer.summary_clone(a.snapshot.buffer)}
+	jobs_set_stage(a, request.plan.kind == .Export_Clip ? "Exporting clip" : "Exporting montage")
+	jobs_submit(a, request)
+}
+
+@(private = "file")
+jobs_submit :: proc(a: ^App, request: Jobs_Request) {
+	request := request
+	w := a.jobs.worker
+	if w == nil {
+		jobs_request_destroy(&request)
+		jobs_finish(a)
+		notify(a, .Error, "Could not start the background worker")
+		return
+	}
+	sync.atomic_store(&w.cancel, false)
+	sync.mutex_lock(&w.mutex)
+	append(&w.queue, request)
+	sync.cond_signal(&w.cond)
+	sync.mutex_unlock(&w.mutex)
+}
+
+// Applies a finished job: toasts per spec, and after a saved export shows the Clips tab with the new file.
+@(private = "file")
+jobs_done :: proc(a: ^App, done: Jobs_Done) {
+	jobs_finish(a)
+	switch done.kind {
+	case .Export_Clip, .Export_Montage:
+		switch {
+		case done.ok:
+			notify(a, .Success, fmt.tprintf("Saved: %s", done.filename))
+			a.buf.sidebar_tab = .Clips
+			services_refresh(a)
+		case done.cancelled:
+			notify(a, .Info, done.message)
+		case:
+			notify(a, .Error, fmt.tprintf("Export failed: %s", done.message))
+		}
+	case .Youtube_Import:
+		if done.ok {
+			audiolib.items_destroy(&a.library)
+			a.library = audiolib.list(a.paths.audio_cache_dir)
+			notify(a, .Success, fmt.tprintf("Saved to Audio Library: %s", done.filename))
+		} else {
+			notify(a, done.cancelled ? Notice_Kind.Info : Notice_Kind.Error, done.message)
+		}
+	case .None:
+	}
+}
+
+// Marks the jobs idle.
+@(private = "file")
+jobs_finish :: proc(a: ^App) {
+	j := &a.jobs
+	j.busy = false
+	j.kind = .None
+	j.fraction = 0
+	j.cancel = false
+	jobs_set_stage(a, "")
+}
+
+@(private = "file")
+jobs_set_stage :: proc(a: ^App, stage: string) {
+	if a.jobs.stage == stage {return}
+	delete(a.jobs.stage)
+	a.jobs.stage = strings.clone(stage)
+}
+
+/*
+Whether any part overlaps the segment OBS is still writing; that segment's end follows the wall clock,
+since the last scan only knows how far it had grown then.
+*/
+@(private = "file")
+jobs_touches_active :: proc(parts: []export.Part, segments: []buffer.Segment, now_ms: i64) -> bool {
+	for segment in segments {
+		if !segment.is_active {continue}
+		end := max(segment.end_ms, now_ms)
+		for part in parts {
+			if part.end_ms > segment.start_ms && part.start_ms < end {return true}
+		}
+	}
+	return false
+}
+
+// The worker thread: runs one queued request at a time until told to stop.
+@(private = "file")
+jobs_run :: proc(t: ^thread.Thread) {
+	w := (^Jobs_Worker)(t.data)
+	// The worker gets its own scratch arena so it never shares the UI thread's temp allocator.
+	temp: runtime.Default_Temp_Allocator
+	runtime.default_temp_allocator_init(&temp, 64 * runtime.Kilobyte, runtime.heap_allocator())
+	defer runtime.default_temp_allocator_destroy(&temp)
+	context.temp_allocator = runtime.default_temp_allocator(&temp)
+
+	for {
+		sync.mutex_lock(&w.mutex)
+		for len(w.queue) == 0 && !w.stop {sync.cond_wait(&w.cond, &w.mutex)}
+		if w.stop {
+			sync.mutex_unlock(&w.mutex)
+			return
+		}
+		request := pop_front(&w.queue)
+		sync.mutex_unlock(&w.mutex)
+
+		w.last_fraction = -1
+		delete(w.last_stage)
+		w.last_stage = ""
+		done := jobs_execute(w, &request)
+		jobs_request_destroy(&request)
+		message: Jobs_Message = done
+		if host.inbox_push(&w.inbox, message) != nil {jobs_message_destroy(&message)}
+		free_all(context.temp_allocator)
+	}
+}
+
+// Runs one request on the worker thread and returns its outcome (strings owned by the message).
+@(private = "file")
+jobs_execute :: proc(w: ^Jobs_Worker, request: ^Jobs_Request) -> Jobs_Done {
+	plan := &request.plan
+	done := Jobs_Done {
+		kind = plan.kind,
+	}
+	switch plan.kind {
+	case .Export_Clip, .Export_Montage:
+		result: export.Result
+		if plan.kind == .Export_Clip {
+			req := export.Clip_Request {
+				segments  = request.summary.segments[:],
+				start_ms  = plan.parts[0].start_ms,
+				end_ms    = plan.parts[0].end_ms,
+				title     = plan.title,
+				clips_dir = plan.clips_dir,
+			}
+			result = export.export_clip(req, jobs_progress, w, &w.cancel)
+		} else {
+			req := export.Montage_Request {
+				segments          = request.summary.segments[:],
+				parts             = plan.parts[:],
+				title             = plan.title,
+				clips_dir         = plan.clips_dir,
+				clip_volume       = plan.clip_volume,
+				music_path        = plan.music_path,
+				music_volume      = plan.music_volume,
+				music_offset_secs = plan.music_offset_secs,
+			}
+			result = export.export_montage(req, jobs_progress, w, &w.cancel)
+		}
+		done.ok, done.cancelled = result.ok, result.cancelled
+		done.message = strings.clone(result.message)
+		done.filename = strings.clone(result.saved.filename)
+		export.result_destroy(&result)
+	case .Youtube_Import:
+		item, message, ok := audiolib.import_youtube(request.dir, request.url, jobs_progress, w, &w.cancel)
+		done.ok = ok
+		done.cancelled = !ok && sync.atomic_load(&w.cancel)
+		done.message = message
+		done.filename = strings.clone(item.filename)
+		audiolib.item_destroy(item)
+	case .None:
+	}
+	return done
+}
+
+// Progress from export / yt-dlp, on the worker thread; posted when it moved enough or the stage changed.
+@(private = "file")
+jobs_progress :: proc(fraction: f64, stage: string, user: rawptr) {
+	w := (^Jobs_Worker)(user)
+	if stage == w.last_stage && fraction - w.last_fraction < JOBS_PROGRESS_STEP {return}
+	w.last_fraction = fraction
+	// The stage text is only valid during the call, so the worker keeps its own copy to compare with.
+	if stage != w.last_stage {
+		delete(w.last_stage)
+		w.last_stage = strings.clone(stage)
+	}
+	message: Jobs_Message = Jobs_Progress {
+		fraction = fraction,
+		stage    = strings.clone(stage),
+	}
+	if host.inbox_push(&w.inbox, message) != nil {jobs_message_destroy(&message)}
+}
+
+@(private = "file")
+jobs_message_destroy :: proc(m: ^Jobs_Message) {
+	switch &v in m^ {
+	case Jobs_Progress:
+		delete(v.stage)
+	case Jobs_Done:
+		delete(v.message)
+		delete(v.filename)
+	}
+	m^ = nil
+}
+
+@(private = "file")
+jobs_plan_destroy :: proc(plan: ^Jobs_Plan) {
+	delete(plan.parts)
+	delete(plan.title)
+	delete(plan.clips_dir)
+	delete(plan.music_path)
+	plan^ = {}
+}
+
+@(private = "file")
+jobs_request_destroy :: proc(request: ^Jobs_Request) {
+	jobs_plan_destroy(&request.plan)
+	buffer.summary_destroy(&request.summary)
+	delete(request.dir)
+	delete(request.url)
+}
+
+@(private = "file")
+jobs_worker_free :: proc(w: ^Jobs_Worker) {
+	for &request in w.queue {jobs_request_destroy(&request)}
+	delete(w.queue)
+	delete(w.last_stage)
+	host.inbox_destroy(&w.inbox, jobs_message_destroy)
+	free(w)
+}

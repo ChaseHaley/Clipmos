@@ -1,0 +1,417 @@
+package main
+
+import "core:fmt"
+import "core:math"
+import "core:strings"
+import "cosmos:ui"
+import "clipmos:montage"
+
+// Layout of the Editor body, in DIPs.
+EDITOR_PAD_X :: 10
+EDITOR_PAD_Y :: 8
+EDITOR_GAP :: 8
+EDITOR_INSPECTOR_W :: 312
+EDITOR_TRANSPORT_H :: 36
+EDITOR_TIMELINE_H :: 148
+EDITOR_TITLE_FIELD_W :: 200
+EDITOR_ROW_H :: 28
+EDITOR_CHIP_H :: 24
+EDITOR_CAPTION_H :: 18
+// How far the playhead keys and the fine-trim buttons move, in seconds and milliseconds.
+EDITOR_KEY_SEEK_SECS :: 1
+EDITOR_TRIM_MS :: 1000
+
+// The Editor's state: the playhead in output time, the selected part (by id, with the index it last had so a
+// deleted part's neighbour can take over), the preview players, the audio library panel and the text fields.
+Editor :: struct {
+	player:      Editor_Player,
+	library:     Library_View,
+	out_secs:    f64,
+	selected:    u64,
+	sel_index:   int,
+	// The label field edits the part with id label_for; another selection loads its label first.
+	label_field: Field,
+	label_for:   u64,
+	title_field: Field,
+}
+
+editor_init :: proc(a: ^App) {
+	library_init(a)
+	field_set(&a.editor.title_field, a.montage.title)
+	editor_selection_fix(a)
+}
+
+editor_destroy :: proc(a: ^App) {
+	e := &a.editor
+	editor_player_destroy(a)
+	library_destroy(a)
+	field_destroy(&e.label_field)
+	field_destroy(&e.title_field)
+}
+
+// Entering the Editor pauses the Buffer viewer (it must not resume on its own later), reloads the audio
+// library and the title, which the Buffer view may have edited.
+editor_enter :: proc(a: ^App) {
+	viewer_suspend(a)
+	library_refresh(a)
+	field_set(&a.editor.title_field, a.montage.title)
+	a.editor.label_for = 0
+	editor_selection_fix(a)
+}
+
+// Leaving the Editor stops its playback and gives the viewer back its rendering.
+editor_leave :: proc(a: ^App) {
+	editor_set_playing(a, false)
+	a.editor.player.scrubbing = false
+	focus_clear(a)
+	viewer_resume(a)
+}
+
+// Keeps the selection on an existing part: when the selected part is gone, the part that took its place
+// (or the last part) is selected; with no parts nothing is.
+editor_selection_fix :: proc(a: ^App) {
+	e := &a.editor
+	n := len(a.montage.parts)
+	if n == 0 {
+		e.selected, e.sel_index = 0, 0
+		return
+	}
+	if index, ok := montage.find_part(a.montage, e.selected); ok {
+		e.sel_index = index
+		return
+	}
+	e.sel_index = clamp(e.sel_index, 0, n - 1)
+	e.selected = a.montage.parts[e.sel_index].id
+}
+
+editor_draw :: proc(a: ^App, r: Rect) {
+	pal := palette(a)
+	fill(a, r, pal.window)
+	editor_selection_fix(a)
+	if len(a.montage.parts) == 0 {
+		editor_empty_draw(a, r)
+		return
+	}
+	editor_keys(a)
+	body := rect_inset(r, dp(a, EDITOR_PAD_X), dp(a, EDITOR_PAD_Y))
+	timeline := cut_bottom(&body, dp(a, EDITOR_TIMELINE_H))
+	_ = cut_bottom(&body, dp(a, EDITOR_GAP))
+	transport := cut_bottom(&body, dp(a, EDITOR_TRANSPORT_H))
+	_ = cut_bottom(&body, dp(a, EDITOR_GAP))
+	inspector := cut_right(&body, dp(a, EDITOR_INSPECTOR_W))
+	_ = cut_right(&body, dp(a, EDITOR_GAP))
+	editor_preview_draw(a, body)
+	editor_inspector_draw(a, inspector)
+	editor_transport_draw(a, transport)
+	editor_timeline_draw(a, timeline)
+}
+
+// The output time as m:ss.t, floored; negative times read as 0.
+editor_fmt_secs :: proc(secs: f64) -> string {
+	s := max(secs, 0) if secs == secs else 0
+	whole := int(math.floor(s))
+	tenths := int(math.floor((s - f64(whole)) * 10))
+	return fmt.tprintf("%d:%02d.%d", whole / 60, whole % 60, tenths)
+}
+
+// A speed as its chip shows it: "0.5x", "1x", "2x".
+editor_speed_label :: proc(speed: f64) -> string {
+	digits := fmt.tprintf("%.2f", speed)
+	digits = strings.trim_right(digits, "0")
+	digits = strings.trim_suffix(digits, ".")
+	return fmt.tprintf("%sx", digits)
+}
+
+// The part under the selection, if any.
+editor_selected_part :: proc(a: ^App) -> (part: ^montage.Part, ok: bool) {
+	index, found := montage.find_part(a.montage, a.editor.selected)
+	if !found {return nil, false}
+	return &a.montage.parts[index], true
+}
+
+// Selects a part, so the label field loads its label.
+editor_select :: proc(a: ^App, id: u64) {
+	a.editor.selected = id
+	if index, ok := montage.find_part(a.montage, id); ok {a.editor.sel_index = index}
+}
+
+// Splits the part under the playhead in two; the right half is selected.
+editor_split :: proc(a: ^App) {
+	e := &a.editor
+	index, _ := montage.locate_out(a.montage, e.out_secs)
+	if index < 0 || !montage.split_at(&a.montage, e.out_secs) {
+		notify(a, .Info, "Move the playhead inside a clip (away from its edges) to split")
+		return
+	}
+	editor_select(a, a.montage.parts[index + 1].id)
+	e.label_for = 0
+	montage_changed(a)
+	notify(a, .Success, "Split clip at playhead — you can now change each half's speed!")
+}
+
+// Removes the selected part; the part that takes its place is selected next.
+editor_delete_selected :: proc(a: ^App) {
+	if !montage.remove_part(&a.montage, a.editor.selected) {return}
+	editor_selection_fix(a)
+	a.editor.label_for = 0
+	montage_changed(a)
+}
+
+editor_duplicate_selected :: proc(a: ^App) {
+	id := montage.duplicate_part(&a.montage, a.editor.selected)
+	if id == 0 {return}
+	editor_select(a, id)
+	montage_changed(a)
+}
+
+editor_move_selected :: proc(a: ^App, delta: int) {
+	if !montage.move_part(&a.montage, a.editor.selected, delta) {return}
+	editor_select(a, a.editor.selected)
+	montage_changed(a)
+}
+
+// Moves one edge of the selected part by delta_ms, never past the footage the buffer holds.
+editor_trim_selected :: proc(a: ^App, edge: montage.Edge, delta_ms: i64) {
+	part, ok := editor_selected_part(a)
+	if !ok {return}
+	segments := services_segments(a)
+	min_ms, max_ms := part.start_ms, part.end_ms
+	if len(segments) > 0 {
+		min_ms = min(min_ms, segments[0].start_ms)
+		max_ms = max(max_ms, segments[len(segments) - 1].end_ms)
+	}
+	before_start, before_end := part.start_ms, part.end_ms
+	montage.trim(&a.montage, part.id, edge, delta_ms, min_ms, max_ms)
+	if part.start_ms != before_start || part.end_ms != before_end {montage_changed(a)}
+}
+
+@(private = "file")
+editor_keys :: proc(a: ^App) {
+	if text_focused(a) || modal_open(a) {return}
+	if key_pressed(a, .Space) {editor_toggle_play(a)}
+	if key_pressed(a, .S) {editor_split(a)}
+	if key_pressed(a, .Delete) {editor_delete_selected(a)}
+	if key_pressed(a, .Arrow_Left) {editor_seek(a, a.editor.out_secs - EDITOR_KEY_SEEK_SECS, true)}
+	if key_pressed(a, .Arrow_Right) {editor_seek(a, a.editor.out_secs + EDITOR_KEY_SEEK_SECS, true)}
+}
+
+@(private = "file")
+editor_back :: proc(a: ^App) {
+	editor_leave(a)
+	a.mode = .Buffer
+}
+
+@(private = "file")
+editor_empty_draw :: proc(a: ^App, r: Rect) {
+	pal := palette(a)
+	w := min(dp(a, 420), r.width - dp(a, 2 * EDITOR_PAD_X))
+	h := dp(a, 168)
+	card := Rect{r.x + (r.width - w) / 2, r.y + (r.height - h) / 2, w, h}
+	fill(a, card, pal.surface, ui.RADIUS_OVERLAY * a.scale)
+	stroke(a, card, pal.border, ui.RADIUS_OVERLAY * a.scale)
+	inner := rect_inset(card, dp(a, 20), dp(a, 18))
+	text(a, cut_top(&inner, dp(a, 24)), "Montage Editor is empty", .Title, pal.text, .Center)
+	_ = cut_top(&inner, dp(a, 8))
+	help :: "Go to Buffer, mark Start clip and End clip (or right-click the timeline), then click Add to " +
+		"Montage. Even one long clip works: split it and change each part's speed here."
+	used := text_wrap(a, inner, help, .Body, pal.muted)
+	_ = cut_top(&inner, used + dp(a, 14))
+	label :: "Back to Buffer"
+	bw := button_width(a, label, .Left, .Primary)
+	row := cut_top(&inner, dp(a, EDITOR_ROW_H))
+	back_rect := Rect{row.x + (row.width - bw) / 2, row.y, bw, row.height}
+	if button(a, id_of("editor.empty.back"), back_rect, label, .Primary, .Left) {
+		editor_back(a)
+	}
+}
+
+// The transport row: back, play/pause, split and the time on the left; the title and Export on the right.
+@(private = "file")
+editor_transport_draw :: proc(a: ^App, r: Rect) {
+	e := &a.editor
+	pal := palette(a)
+	row := r
+	row.y += (r.height - dp(a, EDITOR_ROW_H)) / 2
+	row.height = dp(a, EDITOR_ROW_H)
+	gap := dp(a, EDITOR_GAP)
+
+	back :: "Back to Buffer"
+	back_rect := cut_left(&row, button_width(a, back, .Left, .Ghost))
+	if button(a, id_of("editor.back"), back_rect, back, .Ghost, .Left) {
+		editor_back(a)
+	}
+	_ = cut_left(&row, gap)
+	playing := editor_playing(a)
+	play_label := "Pause" if playing else "Play Montage"
+	play_glyph: Glyph = .Pause if playing else .Play
+	pw := max(button_width(a, "Play Montage", .Play, .Primary), button_width(a, "Pause", .Pause, .Primary))
+	if button(a, id_of("editor.play"), cut_left(&row, pw), play_label, .Primary, play_glyph, tooltip = "Space") {
+		editor_toggle_play(a)
+	}
+	_ = cut_left(&row, gap)
+	split :: "Split at Playhead"
+	if button(a, id_of("editor.split"), cut_left(&row, button_width(a, split, .Split)), split, .Normal, .Split,
+		   tooltip = "S") {
+		editor_split(a)
+	}
+	_ = cut_left(&row, gap * 2)
+	total := montage.total_out_secs(a.montage)
+	clock := fmt.tprintf("%s / %s", editor_fmt_secs(e.out_secs), editor_fmt_secs(total))
+	text(a, cut_left(&row, text_width(a, clock, .Mono) + gap), clock, .Mono, pal.text)
+
+	exporting := jobs_busy(a) && !e.library.yt_running
+	if exporting {
+		cancel := cut_right(&row, dp(a, EDITOR_ROW_H))
+		if icon_button(a, id_of("editor.export.cancel"), cancel, .Close, "Cancel export") {jobs_cancel(a)}
+		_ = cut_right(&row, gap)
+	}
+	export_label := "Rendering Montage..."
+	if !exporting {
+		export_label = fmt.tprintf("Export Montage (%s)", editor_fmt_secs(editor_exported_secs(a)))
+	}
+	export_rect := cut_right(&row, button_width(a, export_label, .Download, .Primary))
+	busy := jobs_busy(a)
+	if button(a, id_of("editor.export"), export_rect, export_label, .Primary, .Download, enabled = !busy) {
+		jobs_export_current(a)
+	}
+	if exporting {
+		bar := Rect{export_rect.x, export_rect.y + export_rect.height - dp(a, 3), export_rect.width, dp(a, 3)}
+		layer_push(a, export_rect)
+		fill(a, bar, pal.surface)
+		bar.width *= f32(clamp(a.jobs.fraction, 0, 1))
+		fill(a, bar, pal.accent)
+		layer_pop(a)
+		if a.jobs.stage != "" {
+			stage_w := min(text_width(a, a.jobs.stage, .Small), dp(a, 220))
+			_ = cut_right(&row, gap)
+			text(a, cut_right(&row, stage_w), a.jobs.stage, .Small, pal.muted, .Right)
+		}
+	}
+	_ = cut_right(&row, gap)
+	title_w := min(dp(a, EDITOR_TITLE_FIELD_W), row.width)
+	if title_w > dp(a, 60) {
+		title_rect := cut_right(&row, title_w)
+		changed, _ := text_field(a, id_of("editor.title"), title_rect, &e.title_field, "Export filename...")
+		if changed {
+			montage.set_title(&a.montage, field_text(&e.title_field))
+			montage_changed(a)
+		}
+	}
+}
+
+// The output length of the parts that still have footage, which is what the export renders.
+@(private = "file")
+editor_exported_secs :: proc(a: ^App) -> f64 {
+	segments := services_segments(a)
+	total: f64
+	for part in a.montage.parts {
+		if montage.part_covered(part, segments) {total += montage.part_out_secs(part)}
+	}
+	return total
+}
+
+// The inspector: the selected part's label, speed, fine trim and actions, then the audio library.
+@(private = "file")
+editor_inspector_draw :: proc(a: ^App, r: Rect) {
+	e := &a.editor
+	pal := palette(a)
+	fill(a, r, pal.surface, ui.RADIUS_CONTROL * a.scale)
+	stroke(a, r, pal.border, ui.RADIUS_CONTROL * a.scale)
+	inner := rect_inset(r, dp(a, 12), dp(a, 10))
+	gap := dp(a, EDITOR_GAP)
+	small_gap := dp(a, 4)
+
+	head := cut_top(&inner, dp(a, EDITOR_ROW_H))
+	text(a, head, "Selected Clip", .Title, pal.text)
+	part, ok := editor_selected_part(a)
+	if ok {
+		text(a, head, editor_speed_label(part.speed), .Mono, pal.muted, .Right)
+		_ = cut_top(&inner, small_gap)
+
+		text(a, cut_top(&inner, dp(a, EDITOR_CAPTION_H)), "Clip Label", .Caption, pal.muted)
+		if e.label_for != part.id {
+			field_set(&e.label_field, part.label)
+			e.label_for = part.id
+		}
+		changed, _ := text_field(a, id_of("editor.label"), cut_top(&inner, dp(a, EDITOR_ROW_H)), &e.label_field,
+			"Clip label")
+		if changed {
+			montage.set_label(&a.montage, part.id, field_text(&e.label_field))
+			montage_changed(a)
+		}
+		_ = cut_top(&inner, gap)
+
+		text(a, cut_top(&inner, dp(a, EDITOR_CAPTION_H)), "Speed", .Caption, pal.muted)
+		chips := cut_top(&inner, dp(a, EDITOR_CHIP_H))
+		speeds := montage.SPEEDS
+		chip_w := (chips.width - small_gap * f32(len(speeds) - 1)) / f32(len(speeds))
+		for speed, i in speeds {
+			chip := cut_left(&chips, chip_w)
+			_ = cut_left(&chips, small_gap)
+			if button(a, id_of("editor.speed", i), chip, editor_speed_label(speed), .Chip,
+				   selected = part.speed == speed) {
+				montage.set_speed(&a.montage, part.id, speed)
+				montage_changed(a)
+			}
+		}
+		_ = cut_top(&inner, gap)
+
+		text(a, cut_top(&inner, dp(a, EDITOR_CAPTION_H)), "Fine Trim", .Caption, pal.muted)
+		trims := cut_top(&inner, dp(a, EDITOR_ROW_H))
+		trim_w := (trims.width - small_gap * 3) / 4
+		Trim :: struct {
+			label: string,
+			edge:  montage.Edge,
+			delta: i64,
+		}
+		trim_buttons := [4]Trim {
+			{"Start -1s", .Start, -EDITOR_TRIM_MS},
+			{"Start +1s", .Start, EDITOR_TRIM_MS},
+			{"End -1s", .End, -EDITOR_TRIM_MS},
+			{"End +1s", .End, EDITOR_TRIM_MS},
+		}
+		for t, i in trim_buttons {
+			cell := cut_left(&trims, trim_w)
+			_ = cut_left(&trims, small_gap)
+			if button(a, id_of("editor.trim", i), cell, t.label, .Normal) {
+				editor_trim_selected(a, t.edge, t.delta)
+			}
+		}
+		_ = cut_top(&inner, gap)
+
+		text(a, cut_top(&inner, dp(a, EDITOR_CAPTION_H)), "Clip Actions", .Caption, pal.muted)
+		actions := cut_top(&inner, dp(a, EDITOR_ROW_H))
+		mute_label := "Unmute" if part.muted else "Mute"
+		mute_glyph: Glyph = .Volume if part.muted else .Mute
+		mute_w := max(button_width(a, "Unmute", .Volume), button_width(a, "Mute", .Mute))
+		if button(a, id_of("editor.mute"), cut_left(&actions, mute_w), mute_label, .Normal, mute_glyph) {
+			montage.set_muted(&a.montage, part.id, !part.muted)
+			montage_changed(a)
+		}
+		icon := dp(a, EDITOR_ROW_H)
+		index := e.sel_index
+		count := len(a.montage.parts)
+		if icon_button(a, id_of("editor.delete"), cut_right(&actions, icon), .Trash, "Delete (Del)",
+			   kind = .Danger) {
+			editor_delete_selected(a)
+		}
+		_ = cut_right(&actions, small_gap)
+		if icon_button(a, id_of("editor.duplicate"), cut_right(&actions, icon), .Copy, "Duplicate") {
+			editor_duplicate_selected(a)
+		}
+		_ = cut_right(&actions, small_gap)
+		if icon_button(a, id_of("editor.right"), cut_right(&actions, icon), .Right, "Move Right",
+			   enabled = index < count - 1) {
+			editor_move_selected(a, 1)
+		}
+		_ = cut_right(&actions, small_gap)
+		if icon_button(a, id_of("editor.left"), cut_right(&actions, icon), .Left, "Move Left",
+			   enabled = index > 0) {
+			editor_move_selected(a, -1)
+		}
+	}
+	_ = cut_top(&inner, dp(a, 14))
+	line_h(a, inner.x, inner.x + inner.width, inner.y, pal.border)
+	_ = cut_top(&inner, dp(a, 10))
+	library_draw(a, inner)
+}

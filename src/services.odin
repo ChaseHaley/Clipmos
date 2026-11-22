@@ -1,0 +1,528 @@
+package main
+
+import "base:runtime"
+import "core:fmt"
+import "core:strings"
+import "core:thread"
+import "core:time"
+import "clipmos:buffer"
+import "clipmos:config"
+import "clipmos:events"
+import "clipmos:gsi"
+import "clipmos:montage"
+import "clipmos:process"
+import "clipmos:recorder"
+import "clipmos:timeline"
+import "cosmos:host"
+
+// Edits to events.json and montage.json are written once they have been quiet this long, so a burst of
+// GSI events or slider drags costs one write.
+SERVICES_SAVE_DEBOUNCE_MS :: 1000
+// How often the saved-clips folder is listed again (spec-buffer-ui 8: the prototype polled every 3 s).
+SERVICES_CLIPS_EVERY_MS :: 3000
+// Session scope widens by this much on both sides (spec-buffer-ui 5.2, E32).
+SERVICES_SESSION_SCOPE_MS :: 2000
+
+/*
+The UI thread's side of the background services: the inbox batches it drains each pass, the debounce
+deadlines of the two JSON files it persists, the clips refresh timer, and the CS2 GSI installer, which
+runs on a short thread of its own because finding Steam reads the registry and the disk.
+*/
+Services :: struct {
+	waker:            host.Waker,
+	recorder_batch:   [dynamic]recorder.Message,
+	gsi_batch:        [dynamic]gsi.Message,
+	events_pending:   bool,
+	events_save_at:   i64,
+	montage_pending:  bool,
+	montage_save_at:  i64,
+	clips_at:         i64,
+	// Set whenever the events or the buffer span change, so services_poll rebuilds a.sessions once.
+	sessions_dirty:   bool,
+	// The id of the session whose delete is in flight (owned), so its reply can reset the selection.
+	deleting_id:      string,
+	install:          Services_Install,
+}
+
+// The installer thread and the inbox its one result comes back through.
+Services_Install :: struct {
+	thread:  ^thread.Thread,
+	port:    int,
+	results: host.Inbox(Services_Install_Result),
+}
+
+// The installer's outcome: `message` is the toast text (owned), `ok` picks its kind.
+Services_Install_Result :: struct {
+	message: string,
+	ok:      bool,
+}
+
+/*
+Starts the recorder service and the GSI server when the app runs with services (headless tests run
+without them). A GSI port that cannot be bound leaves the app running: the server posts a status whose
+bind_error the top bar shows.
+*/
+services_init :: proc(a: ^App) {
+	s := &a.services
+	s.waker = host.waker_platform(&a.desktop)
+	s.recorder_batch = make([dynamic]recorder.Message)
+	s.gsi_batch = make([dynamic]gsi.Message)
+	s.sessions_dirty = true
+	host.inbox_init(&s.install.results, s.waker)
+	a.sessions = make([dynamic]events.Session_Block)
+	a.clips = make([dynamic]buffer.Clip)
+	if !a.options.services {return}
+	a.recorder_running = recorder.service_start(&a.recorder_service, a.config, a.paths, s.waker)
+	if !a.recorder_running {
+		notify(a, .Error, "Could not start the recorder service")
+	}
+	a.gsi_running = gsi.server_start(&a.gsi_server, a.config.gsi_port, a.config.multikill_window_secs, s.waker)
+}
+
+/*
+Stops the services, writes any pending events.json and montage.json, and frees what services own:
+the snapshot, the GSI status, the sessions and the clips list.
+*/
+services_destroy :: proc(a: ^App) {
+	s := &a.services
+	if a.recorder_running {
+		recorder.service_stop(&a.recorder_service)
+		a.recorder_running = false
+	}
+	if a.options.services {gsi.server_stop(&a.gsi_server)}
+	a.gsi_running = false
+	if s.install.thread != nil {
+		thread.join(s.install.thread)
+		thread.destroy(s.install.thread)
+		s.install.thread = nil
+	}
+	host.inbox_destroy(&s.install.results, services_install_result_destroy)
+	if a.event_store.changed {_ = events.store_save(&a.event_store)}
+	if a.montage.changed {_ = montage.montage_save(&a.montage, a.paths.montage_file)}
+
+	for &m in s.recorder_batch {recorder.message_destroy(&m)}
+	delete(s.recorder_batch)
+	for &m in s.gsi_batch {gsi.message_destroy(&m)}
+	delete(s.gsi_batch)
+	delete(s.deleting_id)
+	services_snapshot_drop(a)
+	status: gsi.Message = a.gsi_status
+	gsi.message_destroy(&status)
+	a.gsi_status = {}
+	events.sessions_destroy(&a.sessions)
+	buffer.clips_destroy(&a.clips)
+	s^ = {}
+}
+
+/*
+Drains the recorder, GSI and installer inboxes, rebuilds the sessions when their inputs changed,
+refreshes the clips list every 3 s, and writes events.json / montage.json once their edits have been
+quiet for a second.
+*/
+services_poll :: proc(a: ^App) {
+	s := &a.services
+	now := services_now_ms(a)
+	if a.recorder_running {
+		_ = host.inbox_take(recorder.service_inbox(&a.recorder_service), &s.recorder_batch)
+		for &m in s.recorder_batch {
+			services_recorder_message(a, &m)
+			recorder.message_destroy(&m)
+		}
+		if len(s.recorder_batch) > 0 {a.dirty = true}
+		clear(&s.recorder_batch)
+	}
+	if a.options.services {
+		_ = host.inbox_take(gsi.server_inbox(&a.gsi_server), &s.gsi_batch)
+		for &m in s.gsi_batch {
+			services_gsi_message(a, &m)
+			gsi.message_destroy(&m)
+		}
+		if len(s.gsi_batch) > 0 {a.dirty = true}
+		clear(&s.gsi_batch)
+	}
+	services_install_poll(a)
+	settings_poll(a)
+
+	if s.sessions_dirty {services_rebuild_sessions(a, now)}
+	if now >= s.clips_at {
+		services_refresh_clips(a)
+		// Without footage the open session ends at the wall clock, so it moves with the clips poll.
+		if len(services_segments(a)) == 0 {services_rebuild_sessions(a, now)}
+	}
+
+	if a.event_store.changed && !s.events_pending {
+		s.events_pending = true
+		s.events_save_at = now + SERVICES_SAVE_DEBOUNCE_MS
+	}
+	if s.events_pending && now >= s.events_save_at {
+		s.events_pending = false
+		if !events.store_save(&a.event_store) {
+			notify(a, .Error, "Could not save events.json")
+		}
+	}
+	if a.montage.changed && !s.montage_pending {
+		s.montage_pending = true
+		s.montage_save_at = now + SERVICES_SAVE_DEBOUNCE_MS
+	}
+	if s.montage_pending && now >= s.montage_save_at {
+		s.montage_pending = false
+		if !montage.montage_save(&a.montage, a.paths.montage_file) {
+			notify(a, .Error, "Could not save montage.json")
+		}
+	}
+}
+
+// Called after every montage edit: montage.json is written once edits stop for a second.
+montage_changed :: proc(a: ^App) {
+	a.services.montage_pending = true
+	a.services.montage_save_at = services_now_ms(a) + SERVICES_SAVE_DEBOUNCE_MS
+}
+
+// Connect OBS when it is offline, otherwise disconnect; the recorder answers with the toast.
+services_connect_toggle :: proc(a: ^App) {
+	if !a.recorder_running {return}
+	if a.has_snapshot && a.snapshot.obs.connected {
+		recorder.service_post(&a.recorder_service, recorder.Cmd_Disconnect{})
+	} else {
+		recorder.service_post(&a.recorder_service, recorder.Cmd_Connect{})
+	}
+}
+
+// Start or stop the rolling buffer; only while OBS is connected (E28).
+services_record_toggle :: proc(a: ^App) {
+	if !a.recorder_running || !a.has_snapshot || !a.snapshot.obs.connected {return}
+	if a.snapshot.obs.recording {
+		recorder.service_post(&a.recorder_service, recorder.Cmd_Stop{})
+	} else {
+		recorder.service_post(&a.recorder_service, recorder.Cmd_Start{})
+	}
+}
+
+/*
+Arms or pauses auto-record. The config is the source of truth for the toggle's next value (E14), so it
+is updated and saved here at once rather than waiting for the recorder's next snapshot.
+*/
+services_set_auto :: proc(a: ^App, enabled: bool) {
+	a.config.auto_record = enabled
+	if message, ok := config.config_save(a.config, a.paths); !ok {
+		notify(a, .Error, message)
+		return
+	}
+	if a.recorder_running {
+		recorder.service_post(&a.recorder_service, recorder.Cmd_Set_Auto{enabled = enabled})
+	}
+	notify(a, .Success, enabled ? "Auto-Record armed for watched games" : "Auto-Record paused")
+}
+
+// Writes the CS2 GSI cfg on a short thread (it searches the registry and Steam libraries) and toasts the
+// result when it comes back. A click while an install runs is ignored.
+services_install_gsi :: proc(a: ^App) {
+	install := &a.services.install
+	if install.thread != nil {return}
+	install.port = a.config.gsi_port
+	install.thread = thread.create(services_install_run)
+	if install.thread == nil {
+		notify(a, .Error, "Could not start the CS2 GSI installer")
+		return
+	}
+	install.thread.data = install
+	install.thread.init_context = context
+	thread.start(install.thread)
+}
+
+/*
+Validates and saves the settings: numbers are clamped, the clips and buffer folders must not overlap.
+On success the app's config is replaced, the recorder and GSI server get the new values, and the clips
+list follows a changed clips folder. On failure the toast says why and the caller keeps its draft.
+*/
+services_save_config :: proc(a: ^App, c: config.Config) -> bool {
+	draft := config.config_clone(c)
+	config.config_clamp(&draft)
+	if message, ok := config.config_check_dirs(draft); !ok {
+		notify(a, .Error, fmt.tprintf("Failed to save settings: %s", message))
+		config.config_destroy(&draft)
+		return false
+	}
+	if message, ok := config.config_save(draft, a.paths); !ok {
+		notify(a, .Error, fmt.tprintf("Failed to save settings: %s", message))
+		config.config_destroy(&draft)
+		return false
+	}
+	config.config_destroy(&a.config)
+	a.config = draft
+	if a.recorder_running {
+		recorder.service_post(&a.recorder_service, recorder.Cmd_Config{config = a.config})
+	}
+	if a.gsi_running {gsi.server_set_window(&a.gsi_server, a.config.multikill_window_secs)}
+	notify(a, .Success, "Settings saved")
+	services_refresh_clips(a)
+	return true
+}
+
+// Clears the rolling buffer; the recorder deletes the files and replies with Cleared (events reset there).
+services_clear_buffer :: proc(a: ^App) {
+	if !a.recorder_running {return}
+	recorder.service_post(&a.recorder_service, recorder.Cmd_Clear_Buffer{})
+}
+
+// Deletes a session's footage; its events and the selection are updated when the recorder replies.
+services_delete_session :: proc(a: ^App, start_ms, end_ms: i64, title, id: string) {
+	if !a.recorder_running {return}
+	delete(a.services.deleting_id)
+	a.services.deleting_id = strings.clone(id)
+	command := recorder.Cmd_Delete_Range {
+		start_ms = start_ms,
+		end_ms   = end_ms,
+		title    = title,
+	}
+	recorder.service_post(&a.recorder_service, command)
+}
+
+// Finalizes the segment being recorded now (used before exporting a range that reaches into it).
+services_split_now :: proc(a: ^App) {
+	if !a.recorder_running {return}
+	recorder.service_post(&a.recorder_service, recorder.Cmd_Split_Now{})
+}
+
+// Asks for a fresh buffer scan and lists the clips folder again.
+services_refresh :: proc(a: ^App) {
+	if a.recorder_running {recorder.service_post(&a.recorder_service, recorder.Cmd_Rescan{})}
+	services_refresh_clips(a)
+}
+
+// Lists the saved clips folder (one directory listing, cheap enough for the UI thread), newest first.
+services_refresh_clips :: proc(a: ^App) {
+	buffer.clips_destroy(&a.clips)
+	a.clips = buffer.list_clips(a.config.clips_dir)
+	a.dirty = true
+	a.services.clips_at = services_now_ms(a) + SERVICES_CLIPS_EVERY_MS
+}
+
+/*
+Adds a bookmark at `ms`; a non-positive `ms` falls back to the playhead, then the newest footage, then
+now (E20). The bookmark carries the map CS2 reports now.
+*/
+services_add_bookmark :: proc(a: ^App, ms: i64) {
+	t := ms
+	if t <= 0 {
+		if current, ok := viewer_current_ms(a); ok {
+			t = current
+		} else if len(services_segments(a)) > 0 {
+			t = a.snapshot.buffer.newest_ms
+		} else {
+			t = services_now_ms(a)
+		}
+	}
+	clock_buf: [16]u8
+	clock := timeline.format_clock(t, clock_buf[:])
+	_ = events.store_add_bookmark(
+		&a.event_store,
+		t,
+		fmt.tprintf("Bookmark @ %s", clock),
+		a.gsi_status.current_map,
+	)
+	a.services.sessions_dirty = true
+	notify(a, .Success, fmt.tprintf("Bookmarked %s", clock))
+}
+
+// Opens `path` in Explorer.
+services_open_folder :: proc(a: ^App, path: string) {
+	if err := process.start_detached([]string{"explorer.exe", path}, "", .Normal); err != .None {
+		notify(a, .Error, fmt.tprintf("Could not open %s", path))
+	}
+}
+
+// The buffer segments of the latest snapshot, oldest first; empty before the first snapshot.
+services_segments :: proc(a: ^App) -> []buffer.Segment {
+	if !a.has_snapshot {return nil}
+	return a.snapshot.buffer.segments[:]
+}
+
+/*
+The events the Events list and the timeline markers show (spec-buffer-ui 5.2): visible against the
+buffer span (E11), matching the filter chip, and within the selected session widened by 2 s (E32),
+oldest first. The slice is allocated with `allocator`; its strings borrow from the store.
+*/
+services_scoped_events :: proc(a: ^App, allocator := context.temp_allocator) -> []events.Event {
+	segments := services_segments(a)
+	has_buffer := len(segments) > 0
+	oldest, newest: i64
+	if has_buffer {oldest, newest = a.snapshot.buffer.oldest_ms, a.snapshot.buffer.newest_ms}
+	session := services_active_session(a)
+	scoped := make([dynamic]events.Event, 0, len(a.event_store.events), allocator)
+	for e in a.event_store.events {
+		if !events.filter_match(e.kind, a.buf.event_filter) {continue}
+		if !events.event_visible(e, oldest, newest, has_buffer) {continue}
+		if session != nil {
+			if e.timestamp_ms < session.start_ms - SERVICES_SESSION_SCOPE_MS {continue}
+			if e.timestamp_ms > session.end_ms + SERVICES_SESSION_SCOPE_MS {continue}
+		}
+		append(&scoped, e)
+	}
+	return scoped[:]
+}
+
+// The selected session block, or nil for the Full Rolling Buffer.
+services_active_session :: proc(a: ^App) -> ^events.Session_Block {
+	if a.buf.selected_session == "" {return nil}
+	for &block in a.sessions {
+		if block.id == a.buf.selected_session {return &block}
+	}
+	return nil
+}
+
+// The wall clock in Unix epoch milliseconds, from the app clock so headless tests can step it. Unlike
+// a.now_ms it is current outside the frame build too.
+services_now_ms :: proc(a: ^App) -> i64 {
+	return time.time_to_unix_nano(host.clock_wall(&a.clock)) / i64(time.Millisecond)
+}
+
+@(private = "file")
+services_recorder_message :: proc(a: ^App, m: ^recorder.Message) {
+	switch &v in m^ {
+	case recorder.Snapshot:
+		old := services_segments(a)
+		changed := len(old) != len(v.buffer.segments)
+		if !changed && len(old) > 0 {
+			old_oldest, old_newest := a.snapshot.buffer.oldest_ms, a.snapshot.buffer.newest_ms
+			changed = old_oldest != v.buffer.oldest_ms || old_newest != v.buffer.newest_ms
+		}
+		if changed {a.services.sessions_dirty = true}
+		services_snapshot_drop(a)
+		// The snapshot moves into the app; the message is left empty so its destroy frees nothing.
+		a.snapshot = v
+		a.has_snapshot = true
+		v = {}
+	case recorder.Notice:
+		notify(a, services_notice_kind(v.kind), v.text)
+	case recorder.Pruned:
+		events.store_prune_before(&a.event_store, v.oldest_ms)
+		a.services.sessions_dirty = true
+	case recorder.Cleared:
+		// The recorder already posted the "Cleared buffer" toast; reset what pointed into the old buffer (E18).
+		events.store_clear(&a.event_store)
+		services_select_all(a)
+		a.buf.has_in, a.buf.has_out = false, false
+		a.services.sessions_dirty = true
+	case recorder.Deleted_Range:
+		events.store_delete_range(&a.event_store, v.start_ms, v.end_ms)
+		if a.buf.selected_session != "" && a.buf.selected_session == a.services.deleting_id {
+			services_select_all(a)
+		}
+		in_span := proc(ms, lo, hi: i64) -> bool {return lo <= ms && ms <= hi}
+		if (a.buf.has_in && in_span(a.buf.in_ms, v.start_ms, v.end_ms)) ||
+		   (a.buf.has_out && in_span(a.buf.out_ms, v.start_ms, v.end_ms)) {
+			a.buf.has_in, a.buf.has_out = false, false
+			a.buf.active_round = -1
+		}
+		delete(a.services.deleting_id)
+		a.services.deleting_id = ""
+		a.services.sessions_dirty = true
+	}
+}
+
+@(private = "file")
+services_gsi_message :: proc(a: ^App, m: ^gsi.Message) {
+	switch &v in m^ {
+	case events.Event:
+		for e in a.event_store.events {
+			if e.id == v.id {return}
+		}
+		events.store_add(&a.event_store, v)
+		a.services.sessions_dirty = true
+	case gsi.Status:
+		old: gsi.Message = a.gsi_status
+		gsi.message_destroy(&old)
+		// The status moves into the app; the message keeps nothing to free.
+		a.gsi_status = v
+		v = {}
+	}
+}
+
+// Frees the current snapshot and marks it absent.
+@(private = "file")
+services_snapshot_drop :: proc(a: ^App) {
+	if !a.has_snapshot {return}
+	old: recorder.Message = a.snapshot
+	recorder.message_destroy(&old)
+	a.snapshot = {}
+	a.has_snapshot = false
+}
+
+/*
+Rebuilds a.sessions from the events and the buffer span. The selection is an owned id, so it stays
+valid; when its session is gone the view falls back to the Full Rolling Buffer.
+*/
+@(private = "file")
+services_rebuild_sessions :: proc(a: ^App, now: i64) {
+	a.services.sessions_dirty = false
+	segments := services_segments(a)
+	has_buffer := len(segments) > 0
+	oldest, newest := i64(0), now
+	if has_buffer {oldest, newest = a.snapshot.buffer.oldest_ms, a.snapshot.buffer.newest_ms}
+	events.sessions_destroy(&a.sessions)
+	a.sessions = events.build_sessions(a.event_store.events[:], oldest, newest, has_buffer)
+	if a.buf.selected_session != "" && services_active_session(a) == nil {services_select_all(a)}
+}
+
+// Selects the Full Rolling Buffer and drops the highlighted round (E18).
+@(private = "file")
+services_select_all :: proc(a: ^App) {
+	delete(a.buf.selected_session)
+	a.buf.selected_session = ""
+	a.buf.active_round = -1
+}
+
+@(private = "file")
+services_notice_kind :: proc(k: recorder.Notice_Kind) -> Notice_Kind {
+	switch k {
+	case .Info:
+		return .Info
+	case .Success:
+		return .Success
+	case .Error:
+		return .Error
+	}
+	return .Info
+}
+
+// Toasts the installer's result and joins its thread, which has finished once it posted.
+@(private = "file")
+services_install_poll :: proc(a: ^App) {
+	install := &a.services.install
+	if !host.inbox_pending(&install.results) {return}
+	results := make([dynamic]Services_Install_Result, context.temp_allocator)
+	_ = host.inbox_take(&install.results, &results)
+	for &result in results {
+		notify(a, result.ok ? Notice_Kind.Success : Notice_Kind.Error, result.message)
+		services_install_result_destroy(&result)
+	}
+	if install.thread != nil {
+		thread.join(install.thread)
+		thread.destroy(install.thread)
+		install.thread = nil
+	}
+}
+
+@(private = "file")
+services_install_result_destroy :: proc(result: ^Services_Install_Result) {
+	delete(result.message)
+}
+
+// The installer thread: writes the cfg and posts the message gsi returns (the installed path or the error).
+@(private = "file")
+services_install_run :: proc(t: ^thread.Thread) {
+	install := (^Services_Install)(t.data)
+	// The thread gets its own scratch arena so it never shares the UI thread's temp allocator.
+	temp: runtime.Default_Temp_Allocator
+	runtime.default_temp_allocator_init(&temp, 64 * runtime.Kilobyte, runtime.heap_allocator())
+	defer runtime.default_temp_allocator_destroy(&temp)
+	context.temp_allocator = runtime.default_temp_allocator(&temp)
+
+	message, ok := gsi.install_cs2_cfg(install.port)
+	result := Services_Install_Result {
+		message = message,
+		ok      = ok,
+	}
+	if host.inbox_push(&install.results, result) != nil {services_install_result_destroy(&result)}
+}
