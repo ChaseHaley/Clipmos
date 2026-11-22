@@ -191,8 +191,7 @@ viewer_shows :: proc(a: ^app.App) -> bool {
 
 @(private = "file")
 editor_shows :: proc(a: ^app.App) -> bool {
-	ep := &a.editor.player
-	return ep.has_frame && ep.video.state.loaded && !ep.awaiting_load && !ep.seek_pending
+	return app.editor_preview_ready(a)
 }
 
 // Renders one more frame, checks that it is not one flat colour and writes it as a PNG capture.
