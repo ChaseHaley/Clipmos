@@ -1,9 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
   <defs>
     <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#8b6cff"/>
-      <stop offset=".55" stop-color="#6a4ff0"/>
-      <stop offset="1" stop-color="#c25fd6"/>
+      <stop offset="0" stop-color="#ff5e6c"/>
+      <stop offset=".55" stop-color="#e0324b"/>
+      <stop offset="1" stop-color="#b8256a"/>
     </linearGradient>
     <radialGradient id="hl" cx=".3" cy=".1" r=".8">
       <stop offset="0" stop-color="#fff" stop-opacity=".35"/>
@@ -15,21 +15,21 @@
       <stop offset="1" stop-color="#fff" stop-opacity=".02"/>
     </linearGradient>
     <filter id="shadow" filterUnits="userSpaceOnUse" x="-32" y="-32" width="320" height="320">
-      <feDropShadow dx="0" dy="8" stdDeviation="9" flood-color="#140e33" flood-opacity=".5"/>
+      <feDropShadow dx="0" dy="8" stdDeviation="9" flood-color="#260916" flood-opacity=".5"/>
     </filter>
   </defs>
   <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#tile)"/>
   <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#hl)"/>
   <g filter="url(#shadow)">
     <g transform="rotate(-24 128 128)">
-      <path d="M 22 128 A 106 40 0 0 1 234 128" fill="none" stroke="#1a1240" stroke-width="12" stroke-linecap="round" opacity="0.45"/>
+      <path d="M 22 128 A 106 40 0 0 1 234 128" fill="none" stroke="#330d1e" stroke-width="12" stroke-linecap="round" opacity="0.45"/>
     </g>
     <polygon points="101,91 156,128 101,165" fill="#ffffff" stroke="#ffffff" stroke-width="24" stroke-linejoin="round"/>
     <g transform="rotate(-24 128 128)">
-      <path d="M 234 128 A 106 40 0 0 1 22 128" fill="none" stroke="#1a1240" stroke-width="12" stroke-linecap="round"/>
+      <path d="M 234 128 A 106 40 0 0 1 22 128" fill="none" stroke="#330d1e" stroke-width="12" stroke-linecap="round"/>
       <g transform="translate(181.0 162.6) rotate(24)">
-        <circle cx="0" cy="0" r="16.5" fill="#ff5e78"/>
-        <ellipse cx="0" cy="-6" rx="9" ry="4.5" fill="#fff" opacity=".28"/>
+        <path d="M 0,-23 C 3.5,-7 7,-3.5 23,0 C 7,3.5 3.5,7 0,23 C -3.5,7 -7,3.5 -23,0 C -7,-3.5 -3.5,-7 0,-23 Z" fill="#ffd66b"/>
+        <circle cx="0" cy="0" r="5" fill="#fff" opacity=".4"/>
       </g>
     </g>
   </g>
