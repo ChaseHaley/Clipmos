@@ -86,6 +86,7 @@ run :: proc(t: ^testing.T, root, media: string) {
 	check_group_popover(t, a)
 	check_group_zoom(t, a)
 	check_wheel(t, a)
+	check_pan_while_playing(t, a)
 	check_reload_cadence(t, a)
 }
 
@@ -377,6 +378,40 @@ check_wheel :: proc(t: ^testing.T, a: ^app.App) {
 	testing.expectf(t, tl.view.zoom > zoom, "Ctrl+wheel left the zoom at %v", tl.view.zoom)
 	after := tl.track.x + timeline.view_x(tl.view, total, tl.track.width, sec)
 	testing.expectf(t, abs(after - at.x) <= 1, "the time under the cursor moved from x %v to %v", at.x, after)
+	app.timeline_fit(a)
+	pump(a, 3, nil)
+}
+
+// While playing, a pan that leaves the playhead outside the window keeps the window where the user put it
+// instead of paging back to the playhead; a seek lets the window follow the playhead again.
+@(private = "file")
+check_pan_while_playing :: proc(t: ^testing.T, a: ^app.App) {
+	segs := &a.snapshot.buffer.segments
+	tl := &a.timeline
+	app.timeline_fit(a)
+	app.viewer_seek_ms(a, segs[1].start_ms + 7000)
+	pump(a, 300, shows)
+	app.timeline_zoom(a, 8, app.viewer_position_secs(a))
+	app.viewer_set_playing(a, true)
+	pump(a, 5, nil)
+	if !testing.expect(t, app.viewer_playing(a), "the viewer did not play") {return}
+	at := [2]f32{math.round(tl.track.x + tl.track.width / 2), math.round(tl.track.y + tl.track.height * 0.2)}
+	move(a, at)
+	// Up is earlier: fifteen notches move the window one and a half widths back, behind the playhead.
+	for _ in 0 ..< 15 {wheel(a, at, 1, {})}
+	start := tl.view.start_secs
+	playhead_in_view :: proc(a: ^app.App) -> bool {
+		return timeline.view_contains(a.timeline.view, a.track.total_secs, app.viewer_position_secs(a))
+	}
+	testing.expect(t, !playhead_in_view(a), "the pan left the playhead in the window")
+	pump(a, 20, nil)
+	moved := tl.view.start_secs
+	testing.expectf(t, moved == start, "while playing the window moved from %.3f s to %.3f s", start, moved)
+
+	app.viewer_seek_ms(a, segs[2].start_ms + 3000)
+	pump(a, 3, nil)
+	testing.expect(t, playhead_in_view(a), "after a seek the window did not follow the playhead")
+	app.viewer_set_playing(a, false)
 	app.timeline_fit(a)
 	pump(a, 3, nil)
 }

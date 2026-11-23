@@ -38,6 +38,9 @@ Timeline_View :: struct {
 	track:         Rect,
 	width:         f32,
 	drag:          Timeline_Drag,
+	// The user moved the window by hand (wheel, Ctrl+wheel, scrollbar, a group zoom), so the playback follow
+	// leaves it alone until the playhead is back in the window, a seek or playback starts (timeline_follow).
+	detached:      bool,
 	// The last time a drag seeked to, for the exact seek on release.
 	drag_ms:       i64,
 	// Where in the scrollbar thumb the pointer grabbed it.
@@ -107,6 +110,11 @@ timeline_zoom :: proc(a: ^App, factor: f64, anchor_secs: f64) {
 // timeline_fit shows the whole buffer again.
 timeline_fit :: proc(a: ^App) {
 	a.timeline.view = {zoom = timeline.MIN_ZOOM}
+}
+
+// timeline_follow lets the playback follow page the window to the playhead again after the user moved it.
+timeline_follow :: proc(a: ^App) {
+	a.timeline.detached = false
 }
 
 // timeline_centre_secs is the timeline position at the middle of the visible window.
@@ -214,14 +222,19 @@ timeline_draw :: proc(a: ^App, r: Rect) {
 	total := a.track.total_secs
 	timeline.view_clamp(&tl.view, total)
 	has_track := len(a.track.items) > 0 && total > 0
-	if has_track && viewer_playing(a) && !viewer_previewing(a) && tl.drag == .None {
-		timeline.view_follow(&tl.view, total, viewer_position_secs(a))
+	playhead := viewer_position_secs(a)
+	if tl.detached && timeline.view_contains(tl.view, total, playhead) {
+		tl.detached = false
+	}
+	if has_track && viewer_playing(a) && !viewer_previewing(a) && tl.drag == .None && !tl.detached {
+		timeline.view_follow(&tl.view, total, playhead)
 	}
 	modal := modal_open(a)
 
 	// The track itself: click and drag to seek, right-click for the menu. The wheel anywhere on the
 	// viewport (track, ruler, markers, scrollbar) pans: down or right is later, a tenth of the visible span
-	// per notch; Ctrl+wheel zooms about the cursor (E4: the wheel never also scrolls anything else).
+	// per notch; Ctrl+wheel zooms about the cursor (E4: the wheel never also scrolls anything else). Either
+	// way the window stays where the user put it while playing.
 	track_hit := interact(a, id_of("timeline.track"), track)
 	if !modal {
 		notches_y, notches_x := wheel_take(a, r)
@@ -230,10 +243,12 @@ timeline_draw :: proc(a: ^App, r: Rect) {
 				x := clamp(a.ui.wheel_pos.x, track.x, track.x + track.width) - track.x
 				anchor := timeline.view_sec(tl.view, total, track.width, x)
 				timeline_zoom(a, math.pow(TIMELINE_WHEEL_ZOOM, f64(notches_y)), anchor)
+				tl.detached = true
 			}
 		} else if has_track && (notches_y != 0 || notches_x != 0) {
 			step := timeline.view_visible_secs(tl.view, total) / 10
 			timeline.view_pan(&tl.view, total, -f64(notches_y + notches_x) * step)
+			tl.detached = true
 		}
 		timeline_track_input(a, track, track_hit, has_track)
 	}
@@ -571,6 +586,7 @@ timeline_group_click :: proc(a: ^App, key: Id, group: []Timeline_Member, spacing
 	tl.view.zoom = zoom
 	tl.view.start_secs = centre - timeline.view_visible_secs(tl.view, total) / 2
 	timeline.view_clamp(&tl.view, total)
+	tl.detached = true
 	timeline_group_close(a)
 }
 
@@ -886,6 +902,7 @@ timeline_scrollbar :: proc(a: ^App, bar: Rect, modal: bool) {
 				frac := clamp((pos.x - tl.thumb_grab - bar.x) / room, 0, 1)
 				tl.view.start_secs = f64(frac) * (total - visible)
 				timeline.view_clamp(&tl.view, total)
+				tl.detached = true
 			}
 			if .Left not_in a.ui.mouse_down {
 				tl.drag = .None

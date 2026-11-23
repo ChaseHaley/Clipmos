@@ -343,15 +343,16 @@ viewer_position_secs :: proc(a: ^App) -> f64 {
 	return timeline.abs_to_pos_snapped(a.track, ms)
 }
 
-// viewer_seek_ms moves the playhead to absolute time `ms`, leaving clip preview first. A time in a gap goes
-// to the next segment's start, one outside the buffer to its nearer end (E22). Inexact seeks go to keyframes
-// for live scrubbing; only a target outside the loaded EDL reloads.
+// viewer_seek_ms moves the playhead to absolute time `ms`, leaving clip preview first, and lets the timeline
+// follow it again. A time in a gap goes to the next segment's start, one outside the buffer to its nearer end
+// (E22). Inexact seeks go to keyframes for live scrubbing; only a target outside the loaded EDL reloads.
 viewer_seek_ms :: proc(a: ^App, ms: i64, exact := true) {
 	v := &a.viewer
 	item, offset := timeline.locate_abs(a.track, ms)
 	if item < 0 {
 		return
 	}
+	timeline_follow(a)
 	target := a.track.items[item].start_ms + i64(math.round(offset * 1000))
 	v.position_ms, v.has_position = target, true
 	v.load_failed = false
@@ -396,12 +397,14 @@ viewer_toggle_play :: proc(a: ^App) {
 }
 
 // viewer_set_playing plays or pauses. Playing at the end of a clip preview starts it over; playing at the
-// loaded end of the buffer continues into newer footage when there is some (the next poll reloads).
+// loaded end of the buffer continues into newer footage when there is some (the next poll reloads). Starting
+// playback lets the timeline follow the playhead again.
 viewer_set_playing :: proc(a: ^App, playing: bool) {
 	v := &a.viewer
 	if !viewer_has_media(a) || v.suspended {
 		return
 	}
+	if playing && !v.playing {timeline_follow(a)}
 	v.playing = playing
 	v.load_failed = false
 	if !v.player_ready || v.source == .None {

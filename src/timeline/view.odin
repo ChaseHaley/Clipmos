@@ -77,6 +77,11 @@ view_clamp :: proc(v: ^View, total_secs: f64) {
 	v.start_secs = clamp(v.start_secs, 0, max_start)
 }
 
+// view_contains reports whether timeline position `sec` is inside the visible window, edges included.
+view_contains :: proc(v: View, total_secs: f64, sec: f64) -> bool {
+	return sec >= v.start_secs && sec <= v.start_secs + view_visible_secs(v, total_secs)
+}
+
 // view_follow keeps the playhead at timeline position `sec` visible while playing: when it leaves the
 // window on either side, the window pages so the playhead sits FOLLOW_LEAD of the window from the left edge.
 view_follow :: proc(v: ^View, total_secs: f64, sec: f64) {
@@ -85,7 +90,7 @@ view_follow :: proc(v: ^View, total_secs: f64, sec: f64) {
 		view_clamp(v, total_secs)
 		return
 	}
-	if sec < v.start_secs || sec > v.start_secs + visible {
+	if !view_contains(v^, total_secs, sec) {
 		v.start_secs = sec - visible * FOLLOW_LEAD
 	}
 	view_clamp(v, total_secs)
