@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#8b6cff"/>
+      <stop offset=".55" stop-color="#6a4ff0"/>
+      <stop offset="1" stop-color="#c25fd6"/>
+    </linearGradient>
+    <radialGradient id="hl" cx=".3" cy=".1" r=".8">
+      <stop offset="0" stop-color="#fff" stop-opacity=".35"/>
+      <stop offset=".7" stop-color="#fff" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#tile)"/>
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#hl)"/>
+  <g transform="rotate(-24 128 128)">
+    <path d="M 16 128 A 112 42 0 0 1 240 128" fill="none" stroke="#1a1240" stroke-width="12" stroke-linecap="round" opacity="0.5"/>
+  </g>
+  <polygon points="94,76 158,128 94,180" fill="#ffffff" stroke="#ffffff" stroke-width="26" stroke-linejoin="round"/>
+  <g transform="rotate(-24 128 128)">
+    <path d="M 240 128 A 112 42 0 0 1 16 128" fill="none" stroke="#1a1240" stroke-width="18" stroke-linecap="round"/>
+    <circle cx="184.0" cy="164.4" r="23" fill="#ff5e78"/>
+  </g>
+</svg>

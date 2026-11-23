@@ -47,6 +47,8 @@ $vetPackages = @('main') + $sourcePackages + ($testPackages | ForEach-Object { "
 # Cosmos vets its own packages; these flags vet Clipmos's.
 $flags = @('-collection:clipmos=src', "-collection:cosmos=$cosmosRoot/src") + $CosmosStrictFlags +
     "-vet-packages:$($vetPackages -join ',')"
+$resource = @()
+if (Test-Path 'assets/clipmos.rc') { $resource = @('-resource:assets/clipmos.rc') }
 
 New-Item -ItemType Directory -Force build | Out-Null
 
@@ -55,7 +57,7 @@ function Build-App {
     # cosmos:platform links the notification and WebView2 bridges from the Cosmos checkout.
     Build-CosmosNative $cosmosRoot
     [string[]] $mode = if ($Release) { @('-o:speed', '-subsystem:windows') } else { @('-debug', '-subsystem:console') }
-    Invoke-Odin build src '-out:build/clipmos.exe' @mode @flags
+    Invoke-Odin build src '-out:build/clipmos.exe' @mode @flags @resource
     $dll = Install-Libmpv $PSScriptRoot
     $copy = Join-Path 'build' (Split-Path $dll -Leaf)
     if (-not (Test-Path -LiteralPath $copy) -or
