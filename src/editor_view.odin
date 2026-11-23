@@ -294,12 +294,12 @@ editor_transport_draw :: proc(a: ^App, r: Rect) {
 	clock := fmt.tprintf("%s / %s", editor_fmt_secs(e.out_secs), editor_fmt_secs(total))
 	clock_w := text_width(a, clock, .Mono) + gap
 	exporting := jobs_busy(a) && !e.library.yt_running
-	export_label := "Rendering Montage..."
+	export_label := "Copying Montage..." if a.jobs.target == .Copy else "Rendering Montage..."
 	if !exporting {
 		export_label = fmt.tprintf("Export Montage (%s)", editor_fmt_secs(editor_exported_secs(a)))
 	}
 	export_w := button_width(a, export_label, .Download, .Primary)
-	rest := gap * 5 + split_w + clock_w + export_w + dp(a, 60)
+	rest := gap * 6 + split_w + clock_w + export_w + icon + dp(a, 60)
 	if exporting {rest += icon + gap}
 	folded := row.width - rest < icon + dp(a, 5) + dp(a, EDITOR_MASTER_SLIDER_W) + dp(a, 4)
 	_ = cut_left(&row, dp(a, 4))
@@ -319,7 +319,12 @@ editor_transport_draw :: proc(a: ^App, r: Rect) {
 	export_rect := cut_right(&row, export_w)
 	busy := jobs_busy(a)
 	if button(a, id_of("editor.export"), export_rect, export_label, .Primary, .Download, enabled = !busy) {
-		jobs_export_current(a)
+		jobs_export_current(a, .Save)
+	}
+	_ = cut_right(&row, gap)
+	copy_rect := cut_right(&row, icon)
+	if icon_button(a, id_of("editor.copy"), copy_rect, .Copy, "Copy montage to clipboard", !busy) {
+		jobs_export_current(a, .Copy)
 	}
 	if exporting {
 		bar := Rect{export_rect.x, export_rect.y + export_rect.height - dp(a, 3), export_rect.width, dp(a, 3)}

@@ -5,6 +5,7 @@ import "base:runtime"
 import "core:fmt"
 import "core:mem/virtual"
 import "core:os"
+import "core:strconv"
 import "core:strings"
 import "core:time"
 import "clipmos:process"
@@ -13,6 +14,13 @@ import "clipmos:process"
 Montage_Options :: struct {
 	// Encodes re-encoded montages with libx264 straight away instead of trying h264_nvenc first.
 	skip_nvenc: bool,
+	// Re-encodes every part, even of a lossless montage, at this average video bitrate in kbit/s, scaled
+	// down when that bitrate is thin for the source picture (fit_height); 0 encodes at a constant quality.
+	video_kbps: int,
+	// The audio bitrate of re-encoded parts and the music mix in kbit/s; 0 means DEFAULT_AUDIO_KBPS.
+	audio_kbps: int,
+	// The file name's fallback when the title gives none; "" means "montage".
+	fallback:   string,
 }
 
 // Stage weights relative to a re-encode, per second of output: stream copies and the audio-only
@@ -57,7 +65,8 @@ export_montage :: proc(
 	return export_montage_with(req, {}, progress, user, cancel, allocator)
 }
 
-// export_montage with options (tests force libx264 so they pass on machines without NVENC).
+// export_montage with options (tests force libx264 so they pass on machines without NVENC; a copy for
+// sharing sets a bitrate).
 export_montage_with :: proc(
 	req: Montage_Request,
 	options: Montage_Options,
@@ -67,8 +76,9 @@ export_montage_with :: proc(
 	allocator := context.allocator,
 ) -> Result {
 	if len(req.parts) == 0 {return failure(allocator, "Add at least one clip part to the montage")}
+	fallback := options.fallback != "" ? options.fallback : "montage"
 	has_music := music_present(req.music_path)
-	lossless := montage_is_lossless(req)
+	lossless := montage_is_lossless(req) && options.video_kbps <= 0
 	if len(req.parts) == 1 && lossless && !has_music {
 		part := req.parts[0]
 		clip := Clip_Request {
@@ -78,7 +88,7 @@ export_montage_with :: proc(
 			title     = req.title,
 			clips_dir = req.clips_dir,
 		}
-		return clip_export(clip, "montage", progress, user, cancel, allocator)
+		return clip_export(clip, fallback, progress, user, cancel, allocator)
 	}
 
 	arena: virtual.Arena
@@ -107,7 +117,7 @@ export_montage_with :: proc(
 	defer os.remove_all(work_dir)
 
 	now := time.now()
-	out_path := unique_output_path(req.clips_dir, safe_title(req.title, "montage", scratch), now, scratch)
+	out_path := unique_output_path(req.clips_dir, safe_title(req.title, fallback, scratch), now, scratch)
 	stitched := has_music ? join(work_dir, "stitched.mp4", scratch) : out_path
 	tracker := Tracker {
 		callback     = progress,
@@ -144,6 +154,7 @@ export_montage_with :: proc(
 			clamp(req.music_volume, 0, 2),
 			max(req.music_offset_secs, 0),
 			info.has_audio,
+			options.audio_kbps,
 			out_path,
 			scratch,
 		)
@@ -172,7 +183,8 @@ music_present :: proc(path: string) -> bool {
 /*
 Re-encodes every part into `prepared` with one encoder: h264_nvenc first (unless skipped) and, if any
 part fails with it, the whole set again with libx264, so the parts' streams always match for the
-copy concat. `message` is the user-facing failure, allocated with `scratch`.
+copy concat. A bitrate in `options` applies to every part, at the height fit_height picks for the
+first source. `message` is the user-facing failure, allocated with `scratch`.
 */
 @(private, require_results)
 encode_parts :: proc(
@@ -188,7 +200,7 @@ encode_parts :: proc(
 	message: string,
 ) {
 	// Each source is probed once: its audio decides real or generated audio, and the first part's
-	// frame rate becomes every part's.
+	// frame rate (and, at a set bitrate, the height that suits it) becomes every part's.
 	infos := make(map[string]Source_Info, scratch)
 	pieces := make([][]Piece, len(part_covers), scratch)
 	for covers, i in part_covers {
@@ -207,7 +219,9 @@ encode_parts :: proc(
 			}
 		}
 	}
-	fps := infos[part_covers[0][0].path].fps
+	first_info := infos[part_covers[0][0].path]
+	fps := first_info.fps
+	height := fit_height(first_info.width, first_info.height, rate_value(fps), options.video_kbps)
 	volume := clamp(req.clip_volume, 0, 2)
 	encoders := [2]Encoder{.Nvenc, .X264}
 	first := options.skip_nvenc ? 1 : 0
@@ -217,12 +231,15 @@ encode_parts :: proc(
 		for part, i in req.parts {
 			speed := part_speed(part)
 			encode := Part_Encode {
-				pieces  = pieces[i],
-				speed   = speed,
-				volume  = volume,
-				muted   = part.muted,
-				fps     = fps,
-				encoder = encoder,
+				pieces     = pieces[i],
+				speed      = speed,
+				volume     = volume,
+				muted      = part.muted,
+				fps        = fps,
+				encoder    = encoder,
+				video_kbps = options.video_kbps,
+				audio_kbps = options.audio_kbps,
+				height     = height,
 			}
 			stage := fmt.aprintf("Encoding part %d of %d", i + 1, len(req.parts), allocator = scratch)
 			expected := covers_secs(part_covers[i]) / speed
@@ -230,13 +247,7 @@ encode_parts :: proc(
 			detail: string
 			outcome, detail = run_ffmpeg(part_encode_argv(encode, prepared[i], scratch), tracker, cancel, scratch)
 			tracker_end(tracker)
-			message = describe(
-				outcome,
-				detail,
-				"Failed to run ffmpeg: ",
-				"ffmpeg speed-ramp encode failed: ",
-				scratch,
-			)
+			message = describe(outcome, detail, "Failed to run ffmpeg: ", "ffmpeg encode failed: ", scratch)
 			if outcome != .Ok {break}
 		}
 		if outcome == .Ok || outcome == .Cancelled {break}
@@ -280,9 +291,11 @@ join_parts :: proc(
 // What a source file's streams decide for a re-encode.
 @(private)
 Source_Info :: struct {
-	has_audio: bool,
+	has_audio:     bool,
 	// The first video stream's frame rate ("60/1"); "" when unknown.
-	fps:       string,
+	fps:           string,
+	// The first video stream's picture size; 0 when unknown.
+	width, height: int,
 }
 
 /*
@@ -296,7 +309,7 @@ source_info :: proc(path: string, cancel: ^bool, scratch: runtime.Allocator) -> 
 		"-v",
 		"error",
 		"-show_entries",
-		"stream=codec_type,r_frame_rate",
+		"stream=codec_type,r_frame_rate,width,height",
 		"-of",
 		"default=noprint_wrappers=1",
 		path,
@@ -314,6 +327,10 @@ source_info :: proc(path: string, cancel: ^bool, scratch: runtime.Allocator) -> 
 			if value == "audio" {info.has_audio = true}
 		case "r_frame_rate":
 			if video && info.fps == "" && value != "0/0" {info.fps = value}
+		case "width":
+			if video && info.width == 0 {info.width, _ = strconv.parse_int(value)}
+		case "height":
+			if video && info.height == 0 {info.height, _ = strconv.parse_int(value)}
 		}
 	}
 	return info

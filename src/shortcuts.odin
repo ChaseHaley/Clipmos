@@ -44,9 +44,9 @@ shortcuts_frame :: proc(a: ^App) {
 	if key_pressed(a, .M) && range_valid(a) {add_range_to_montage(a)}
 	if key_pressed(a, .B) {services_add_bookmark(a, shortcuts_bookmark_ms(a))}
 	if key_pressed(a, .X) {clear_range(a)}
-	if key_pressed(a, .S, {.Control}) && !jobs_busy(a) && (len(a.montage.parts) > 0 || range_valid(a)) {
-		jobs_export_current(a)
-	}
+	can_export := !jobs_busy(a) && (len(a.montage.parts) > 0 || range_valid(a))
+	if key_pressed(a, .S, {.Control}) && can_export {jobs_export_current(a, .Save)}
+	if key_pressed(a, .C, {.Control}) && can_export {jobs_export_current(a, .Copy)}
 	zoom_in := key_pressed(a, .Equal) || key_pressed(a, .Equal, {.Shift}) || key_pressed(a, .Numpad_Add)
 	if zoom_in {timeline_zoom(a, TIMELINE_BUTTON_ZOOM, viewer_position_secs(a))}
 	if key_pressed(a, .Minus) || key_pressed(a, .Numpad_Subtract) {

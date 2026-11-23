@@ -527,3 +527,112 @@ cancel_stops_the_export_and_deletes_its_output :: proc(t: ^testing.T) {
 	testing.expect_value(t, r.message, "Export cancelled")
 	testing.expect_value(t, file_count(t, clips), 0)
 }
+
+// The picture height a fitted copy is scaled to steps down only as the bitrate thins, and never above the
+// source.
+@(test)
+fit_height_steps_down_with_the_bitrate :: proc(t: ^testing.T) {
+	Vector :: struct {
+		width, height: int,
+		fps:           f64,
+		kbps:          int,
+		want:          int,
+	}
+	vectors := []Vector {
+		{2560, 1440, 60, 30_000, 0},
+		{2560, 1440, 60, 8_000, 1080},
+		{2560, 1440, 60, 3_000, 720},
+		{2560, 1440, 60, 500, 480},
+		{1280, 720, 60, 1_000, 480},
+		{854, 480, 30, 100, 0},
+		{2560, 1440, 60, 0, 0},
+		{0, 0, 60, 8_000, 0},
+	}
+	for v in vectors {
+		got := export.fit_height(v.width, v.height, v.fps, v.kbps)
+		testing.expectf(t, got == v.want, "%dx%d at %d kbit/s: height %d, want %d", v.width, v.height, v.kbps, got, v.want)
+	}
+}
+
+// A 4 s 640x360 recording, every frame a keyframe, as one segment the scan would report with its size.
+@(private = "file")
+make_large_segment :: proc(t: ^testing.T, dir: string) -> (segments: []buffer.Segment, ok: bool) {
+	path := join(dir, "large.mp4")
+	argv := []string {
+		"ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+		"-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30",
+		"-f", "lavfi", "-i", "sine=frequency=440",
+		"-t", "4", "-c:v", "libx264", "-preset", "ultrafast", "-g", "1", "-pix_fmt", "yuv420p",
+		"-c:a", "aac", "-shortest", path,
+	}
+	run_tool(t, argv) or_return
+	info, err := os.stat(path, context.temp_allocator)
+	if !testing.expectf(t, err == nil, "stat %s: %v", path, err) {return nil, false}
+	segments = make([]buffer.Segment, 1, context.temp_allocator)
+	segments[0] = buffer.Segment {
+		filename      = "large.mp4",
+		path          = path,
+		size          = info.size,
+		start_ms      = BASE_MS,
+		end_ms        = BASE_MS + 4000,
+		created_ms    = BASE_MS,
+		modified_ms   = BASE_MS + 4000,
+		duration_secs = 4,
+	}
+	return segments, true
+}
+
+// A copy for the clipboard stays lossless when it fits the limit, is re-encoded under the limit when it does
+// not, and is refused, leaving nothing behind, when the limit cannot hold it at a watchable bitrate.
+@(test)
+share_copy_fits_the_size_limit :: proc(t: ^testing.T) {
+	dir, made := make_temp(t)
+	if !made {return}
+	defer os.remove_all(dir)
+	segments, generated := make_large_segment(t, dir)
+	if !generated {return}
+	req := export.Montage_Request {
+		segments    = segments,
+		parts       = []export.Part{{BASE_MS, BASE_MS + 4000, 1, false}},
+		clips_dir   = join(dir, "saved"),
+		clip_volume = 1,
+	}
+	saved := export.export_montage(req, nil, nil, nil)
+	defer export.result_destroy(&saved)
+	if !testing.expectf(t, saved.ok, "the lossless export failed: %s", saved.message) {return}
+	lossless := saved.saved.size
+	options := export.Montage_Options {
+		skip_nvenc = true,
+		fallback   = "clip",
+	}
+
+	req.clips_dir = join(dir, "roomy")
+	roomy := export.export_share(req, lossless * 10, options, nil, nil, nil)
+	defer export.result_destroy(&roomy)
+	if testing.expectf(t, roomy.ok, "the roomy copy failed: %s", roomy.message) {
+		size := roomy.saved.size
+		testing.expectf(t, size == lossless, "a copy that fits is %d bytes, not the lossless %d", size, lossless)
+	}
+
+	req.clips_dir = join(dir, "tight")
+	limit := lossless / 3
+	tight := export.export_share(req, limit, options, nil, nil, nil)
+	defer export.result_destroy(&tight)
+	if testing.expectf(t, tight.ok, "the tight copy failed: %s", tight.message) {
+		size := tight.saved.size
+		testing.expectf(t, size <= limit, "the copy is %d bytes, over the %d limit", size, limit)
+		testing.expectf(t, strings.has_suffix(tight.saved.filename, "_clip.mp4"), "filename %q", tight.saved.filename)
+		got := media_duration(t, tight.saved.path)
+		testing.expectf(t, abs(got - 4) <= DURATION_SLACK, "duration %v, want 4", got)
+		types := stream_types(t, tight.saved.path)
+		testing.expectf(t, strings.contains(types, "video") && strings.contains(types, "audio"), "streams %q", types)
+		testing.expect_value(t, file_count(t, req.clips_dir), 1)
+	}
+
+	req.clips_dir = join(dir, "tiny")
+	tiny := export.export_share(req, 20_000, options, nil, nil, nil)
+	defer export.result_destroy(&tiny)
+	testing.expect(t, !tiny.ok && !tiny.cancelled, "a 20 kB copy of 4 s was made")
+	testing.expectf(t, strings.contains(tiny.message, "cannot fit"), "message %q", tiny.message)
+	testing.expect_value(t, file_count(t, req.clips_dir), 0)
+}

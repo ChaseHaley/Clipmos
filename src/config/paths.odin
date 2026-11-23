@@ -18,6 +18,7 @@ Paths :: struct {
 	probe_cache_file: string, // <data>\probe_cache.json
 	montage_file:     string, // <data>\montage.json
 	audio_cache_dir:  string, // <data>\audio_cache
+	clipboard_dir:    string, // <data>\clipboard: copies put on the clipboard, deleted on the next start
 	videos_root:      string, // Known Folder Videos (fallback %USERPROFILE%, then ".") + \Clipmos
 	// The allocator every string above was allocated with, kept so paths_destroy can free them.
 	allocator:        runtime.Allocator,
@@ -48,6 +49,7 @@ paths_at :: proc(data_dir, videos_root: string, allocator := context.allocator) 
 		probe_cache_file = join_path(data_dir, "probe_cache.json", allocator),
 		montage_file = join_path(data_dir, "montage.json", allocator),
 		audio_cache_dir = join_path(data_dir, "audio_cache", allocator),
+		clipboard_dir = join_path(data_dir, "clipboard", allocator),
 		videos_root = strings.clone(videos_root, allocator),
 		allocator = allocator,
 	}
@@ -62,6 +64,7 @@ paths_destroy :: proc(p: ^Paths) {
 		delete(p.probe_cache_file, p.allocator)
 		delete(p.montage_file, p.allocator)
 		delete(p.audio_cache_dir, p.allocator)
+		delete(p.clipboard_dir, p.allocator)
 		delete(p.videos_root, p.allocator)
 	}
 	p^ = {}

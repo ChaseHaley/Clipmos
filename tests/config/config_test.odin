@@ -71,6 +71,7 @@ expect_same_config :: proc(t: ^testing.T, got, want: config.Config) {
 	testing.expect_value(t, got.buffer_muted, want.buffer_muted)
 	testing.expect_value(t, got.editor_volume, want.editor_volume)
 	testing.expect_value(t, got.editor_muted, want.editor_muted)
+	testing.expect_value(t, got.copy_limit_mb, want.copy_limit_mb)
 }
 
 @(private = "file")
@@ -136,6 +137,7 @@ test_defaults_when_file_missing :: proc(t: ^testing.T) {
 	testing.expect_value(t, c.buffer_muted, false)
 	testing.expect_value(t, c.editor_volume, 100)
 	testing.expect_value(t, c.editor_muted, false)
+	testing.expect_value(t, c.copy_limit_mb, 500)
 
 	// Loading creates the folders but never writes the file.
 	testing.expect(t, os.is_directory(buffer_dir), "buffer folder not created")
@@ -154,6 +156,7 @@ test_paths_at_layout :: proc(t: ^testing.T) {
 	testing.expect_value(t, p.probe_cache_file, `C:\data\Clipmos\probe_cache.json`)
 	testing.expect_value(t, p.montage_file, `C:\data\Clipmos\montage.json`)
 	testing.expect_value(t, p.audio_cache_dir, `C:\data\Clipmos\audio_cache`)
+	testing.expect_value(t, p.clipboard_dir, `C:\data\Clipmos\clipboard`)
 	testing.expect_value(t, p.videos_root, `C:\videos\Clipmos`)
 }
 
@@ -193,6 +196,7 @@ test_save_load_round_trip :: proc(t: ^testing.T) {
 	c.buffer_muted = true
 	c.editor_volume = 60
 	c.editor_muted = true
+	c.copy_limit_mb = 20
 
 	message, saved := config.config_save(c, f.paths)
 	if !testing.expectf(t, saved, "save failed: %s", message) {
@@ -362,6 +366,7 @@ test_clamp_limits :: proc(t: ^testing.T) {
 	c.multikill_window_secs = 61
 	c.buffer_volume = 101
 	c.editor_volume = 500
+	c.copy_limit_mb = -1
 	config.config_clamp(&c)
 	testing.expect_value(t, c.obs_port, 65535)
 	testing.expect_value(t, c.gsi_port, 65535)
@@ -371,6 +376,10 @@ test_clamp_limits :: proc(t: ^testing.T) {
 	testing.expect_value(t, c.multikill_window_secs, 60)
 	testing.expect_value(t, c.buffer_volume, 100)
 	testing.expect_value(t, c.editor_volume, 100)
+	testing.expect_value(t, c.copy_limit_mb, 0)
+	c.copy_limit_mb = 20_000
+	config.config_clamp(&c)
+	testing.expect_value(t, c.copy_limit_mb, 10_000)
 
 	// Values inside the ranges are kept.
 	c.rolling_minutes = 120
@@ -538,7 +547,8 @@ test_saved_json_layout :: proc(t: ^testing.T) {
 			`  "buffer_volume": 100,`, "\n",
 			`  "buffer_muted": false,`, "\n",
 			`  "editor_volume": 100,`, "\n",
-			`  "editor_muted": false`, "\n",
+			`  "editor_muted": false,`, "\n",
+			`  "copy_limit_mb": 500`, "\n",
 			"}",
 		},
 	)

@@ -45,17 +45,27 @@ Encoder :: enum {
 
 // Everything one re-encoded montage part needs.
 Part_Encode :: struct {
-	pieces:  []Piece,
+	pieces:     []Piece,
 	// Already clamped to [MIN_SPEED, MAX_SPEED].
-	speed:   f64,
+	speed:      f64,
 	// Clip audio gain in [0, 2]; ignored when muted.
-	volume:  f64,
-	muted:   bool,
+	volume:     f64,
+	muted:      bool,
 	// The output frame rate as ffprobe reports it ("30/1"); "" keeps the source timing. Every part gets
 	// the same rate, so the parts' H.264 headers match for the stream-copy concat.
-	fps:     string,
-	encoder: Encoder,
+	fps:        string,
+	encoder:    Encoder,
+	// The average video bitrate in kbit/s; 0 encodes at a constant quality instead.
+	video_kbps: int,
+	// The audio bitrate in kbit/s; 0 means DEFAULT_AUDIO_KBPS.
+	audio_kbps: int,
+	// The output picture height; 0 keeps the source's.
+	height:     int,
 }
+
+// The audio bitrate of re-encoded parts and the music mix, in kbit/s, unless an export asks for another.
+@(private)
+DEFAULT_AUDIO_KBPS :: 192
 
 /*
 The audio tempo filters for `speed` (clamped to [MIN_SPEED, MAX_SPEED]): atempo only accepts factors
@@ -163,8 +173,9 @@ concat_argv :: proc(list_path, out_path: string, allocator := context.allocator)
 /*
 The filter graph of one re-encoded part, with outputs [v] and [a]. The pieces are joined, re-timed
 from zero, sped up or slowed down with setpts and the atempo chain, and the video is brought to the
-common frame rate. A muted part's audio, and the audio of a piece without any, is generated silence,
-so every part has the same audio stream for the concat. Allocated with `allocator`.
+common frame rate and, when `height` is set, scaled to it. A muted part's audio, and the audio of a
+piece without any, is generated silence, so every part has the same audio stream for the concat.
+Allocated with `allocator`.
 */
 part_filter :: proc(p: Part_Encode, allocator := context.allocator) -> string {
 	b := strings.builder_make(allocator)
@@ -173,6 +184,7 @@ part_filter :: proc(p: Part_Encode, allocator := context.allocator) -> string {
 	if n > 1 {fmt.sbprintf(&b, "concat=n=%d:v=1:a=0,", n)}
 	fmt.sbprintf(&b, "setpts=(PTS-STARTPTS)/%.4f", p.speed)
 	if p.fps != "" {fmt.sbprintf(&b, ",fps=%s", p.fps)}
+	if p.height > 0 {fmt.sbprintf(&b, ",scale=-2:%d", p.height)}
 	strings.write_string(&b, "[v];")
 
 	if p.muted {
@@ -212,11 +224,19 @@ part_encode_argv :: proc(p: Part_Encode, out_path: string, allocator := context.
 	append(&argv, "-filter_complex", part_filter(p, allocator), "-map", "[v]", "-map", "[a]")
 	switch p.encoder {
 	case .Nvenc:
-		append(&argv, "-c:v", "h264_nvenc", "-preset", "p4", "-cq", "20")
+		append(&argv, "-c:v", "h264_nvenc", "-preset", "p4")
 	case .X264:
-		append(&argv, "-c:v", "libx264", "-preset", "veryfast", "-crf", "20")
+		append(&argv, "-c:v", "libx264", "-preset", "veryfast")
 	}
-	append(&argv, "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-ar", "48000")
+	if p.video_kbps > 0 {
+		// Peaks may reach half again the average, so busy moments keep their detail.
+		append(&argv, "-b:v", kbps(p.video_kbps, allocator), "-maxrate", kbps(p.video_kbps * 3 / 2, allocator))
+		append(&argv, "-bufsize", kbps(p.video_kbps * 2, allocator))
+	} else {
+		append(&argv, p.encoder == .Nvenc ? "-cq" : "-crf", "20")
+	}
+	audio := kbps(p.audio_kbps > 0 ? p.audio_kbps : DEFAULT_AUDIO_KBPS, allocator)
+	append(&argv, "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", audio, "-ar", "48000")
 	append(&argv, "-movflags", "+faststart", out_path)
 	return argv[:]
 }
@@ -225,12 +245,14 @@ part_encode_argv :: proc(p: Part_Encode, out_path: string, allocator := context.
 Lays the music under the stitched montage: the music is seeked to `offset_secs`, looped forever,
 scaled by `volume` and mixed with the clip audio without amix's halving (normalize=0), and the
 output stops with the video. A stitched file without audio gets the music alone. The video is
-copied. Allocated with `allocator`; use an arena.
+copied; the audio is encoded at `audio_kbps` (0 = DEFAULT_AUDIO_KBPS). Allocated with `allocator`;
+use an arena.
 */
 music_mix_argv :: proc(
 	stitched_path, music_path: string,
 	volume, offset_secs: f64,
 	stitched_has_audio: bool,
+	audio_kbps: int,
 	out_path: string,
 	allocator := context.allocator,
 ) -> []string {
@@ -248,7 +270,8 @@ music_mix_argv :: proc(
 	append(&argv, "-i", stitched_path)
 	append(&argv, "-ss", secs3(offset_secs, allocator), "-stream_loop", "-1", "-i", music_path)
 	append(&argv, "-filter_complex", filter, "-map", "0:v:0", "-map", "[aout]")
-	append(&argv, "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart")
+	audio := kbps(audio_kbps > 0 ? audio_kbps : DEFAULT_AUDIO_KBPS, allocator)
+	append(&argv, "-c:v", "copy", "-c:a", "aac", "-b:a", audio, "-shortest", "-movflags", "+faststart")
 	append(&argv, out_path)
 	return argv[:]
 }
@@ -257,6 +280,12 @@ music_mix_argv :: proc(
 @(private)
 secs3 :: proc(v: f64, allocator: runtime.Allocator) -> string {
 	return fmt.aprintf("%.3f", v, allocator = allocator)
+}
+
+// `v` kbit/s as ffmpeg takes a bitrate ("192k"); allocated with `allocator`.
+@(private)
+kbps :: proc(v: int, allocator: runtime.Allocator) -> string {
+	return fmt.aprintf("%dk", v, allocator = allocator)
 }
 
 // Turns ffmpeg's progress into overall export progress. The export is split into stages with

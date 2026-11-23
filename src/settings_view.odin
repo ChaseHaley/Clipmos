@@ -46,6 +46,7 @@ Settings_View :: struct {
 	obs_host:         Field,
 	obs_port:         Field,
 	obs_password:     Field,
+	copy_limit:       Field,
 	buffer_dir:       Field,
 	clips_dir:        Field,
 	pick:             ^platform.File_Pick,
@@ -78,6 +79,7 @@ settings_open :: proc(a: ^App) {
 	field_set(&s.obs_host, c.obs_host)
 	field_set(&s.obs_port, fmt.tprintf("%d", c.obs_port))
 	field_set(&s.obs_password, c.obs_password)
+	field_set(&s.copy_limit, fmt.tprintf("%d", c.copy_limit_mb))
 	field_set(&s.buffer_dir, c.buffer_dir)
 	field_set(&s.clips_dir, c.clips_dir)
 	s.open = true
@@ -196,9 +198,13 @@ settings_draw :: proc(a: ^App) {
 	_ = cut_top(&content, grid_gap)
 
 	row = cut_top(&content, field_h)
+	left = cut_left(&row, half)
 	label_password := "OBS WebSocket Password"
 	secret := &s.obs_password
-	settings_field(a, "settings.obs_password", row, label_password, secret, "", &submit, password = true)
+	settings_field(a, "settings.obs_password", left, label_password, secret, "", &submit, password = true)
+	right = cut_right(&row, half)
+	label_limit := "Clipboard Copy Limit (MB, 0 = none)"
+	settings_field(a, "settings.copy_limit", right, label_limit, &s.copy_limit, "0–10000", &submit, true)
 	_ = cut_top(&content, grid_gap)
 
 	row = cut_top(&content, field_h)
@@ -338,6 +344,12 @@ settings_save :: proc(a: ^App) {
 		config.SEGMENT_SECONDS_MAX,
 	)
 	c.obs_port = settings_parse_int(field_text(&s.obs_port), c.obs_port, config.PORT_MIN, config.PORT_MAX)
+	c.copy_limit_mb = settings_parse_int(
+		field_text(&s.copy_limit),
+		c.copy_limit_mb,
+		config.COPY_LIMIT_MB_MIN,
+		config.COPY_LIMIT_MB_MAX,
+	)
 	c.obs_host = field_text(&s.obs_host)
 	c.obs_password = field_text(&s.obs_password)
 	c.buffer_dir = strings.trim_space(field_text(&s.buffer_dir))
@@ -357,7 +369,7 @@ settings_parse_int :: proc(text: string, current, lo, hi: int) -> int {
 
 // Every text field of the draft, for teardown.
 @(private = "file")
-settings_fields :: proc(s: ^Settings_View) -> [10]^Field {
+settings_fields :: proc(s: ^Settings_View) -> [11]^Field {
 	return {
 		&s.watched_games,
 		&s.auto_stop_delay,
@@ -367,6 +379,7 @@ settings_fields :: proc(s: ^Settings_View) -> [10]^Field {
 		&s.obs_host,
 		&s.obs_port,
 		&s.obs_password,
+		&s.copy_limit,
 		&s.buffer_dir,
 		&s.clips_dir,
 	}

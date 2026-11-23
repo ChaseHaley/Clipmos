@@ -169,9 +169,10 @@ dock_status_text :: proc(a: ^App) -> string {
 }
 
 // dock_controls_row: play/pause, frame steps, Start clip, End clip, Add to Montage, Bookmark and the speed
-// chips on the left; Open Editor, the hero Save Clip / Export Montage button and fullscreen on the right
-// (6.1). When the row is too narrow (the 1120 DIP minimum window), it compacts step by step: the speed chips
-// fold into one chip that cycles, Bookmark and Add to Montage become icons, then the right labels shorten.
+// chips on the left; Open Editor, Copy to clipboard, the hero Save Clip / Export Montage button and
+// fullscreen on the right (6.1). When the row is too narrow (the 1120 DIP minimum window), it compacts step
+// by step: the speed chips fold into one chip that cycles, Bookmark and Add to Montage become icons, then the
+// right labels shorten.
 @(private = "file")
 dock_controls_row :: proc(a: ^App, r: Rect) {
 	row := r
@@ -184,7 +185,8 @@ dock_controls_row :: proc(a: ^App, r: Rect) {
 	parts := len(a.montage.parts)
 	hero_label, hero_short := "Save Clip", "Save Clip"
 	if a.jobs.busy && (a.jobs.kind == .Export_Clip || a.jobs.kind == .Export_Montage) {
-		hero_label = fmt.tprintf("Exporting... %d%%", int(math.round(a.jobs.fraction * 100)))
+		verb := "Copying" if a.jobs.target == .Copy else "Exporting"
+		hero_label = fmt.tprintf("%s... %d%%", verb, int(math.round(a.jobs.fraction * 100)))
 		if a.jobs.fraction <= 0 && a.jobs.stage != "" {
 			hero_label = a.jobs.stage
 		}
@@ -206,8 +208,9 @@ dock_controls_row :: proc(a: ^App, r: Rect) {
 		speeds_w += button_width(a, label, .None, .Segment) + dp(a, 2)
 		fold_w = max(fold_w, button_width(a, label, .Down))
 	}
-	// Play, two frame steps and the speaker button, with the gaps after them and the fullscreen button.
-	fixed := 4 * h + button_width(a, "Start clip") + button_width(a, "End clip") + 9 * gap + h + gap
+	// Play, two frame steps and the speaker button, with the gaps after them, and the fullscreen and Copy
+	// buttons with theirs.
+	fixed := 4 * h + button_width(a, "Start clip") + button_width(a, "End clip") + 9 * gap + 2 * (h + gap)
 	slider_w := dp(a, DOCK_VOLUME_SLIDER) + gap
 	add_w := button_width(a, add_label, .Plus, .Primary)
 	mark_w := button_width(a, "Bookmark", .Bookmark)
@@ -242,7 +245,12 @@ dock_controls_row :: proc(a: ^App, r: Rect) {
 	hero_enabled := !jobs_busy(a) && (parts > 0 || range_valid(a)) && !modal
 	hero := cut_right(&row, hero_w)
 	if button(a, id_of("dock.export"), hero, hero_label, .Hero, .Scissors, hero_enabled, tooltip = "Ctrl+S") {
-		jobs_export_current(a)
+		jobs_export_current(a, .Save)
+	}
+	_ = cut_right(&row, gap)
+	copy_tip := "Copy montage to clipboard (Ctrl+C)" if parts > 0 else "Copy clip to clipboard (Ctrl+C)"
+	if icon_button(a, id_of("dock.copy"), cut_right(&row, h), .Copy, copy_tip, hero_enabled) {
+		jobs_export_current(a, .Copy)
 	}
 	if parts > 0 {
 		_ = cut_right(&row, gap)

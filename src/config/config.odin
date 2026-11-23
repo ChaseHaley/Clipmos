@@ -19,6 +19,8 @@ DEFAULT_AUTO_STOP_DELAY_SECS :: 15
 DEFAULT_MULTIKILL_WINDOW_SECS :: 12
 DEFAULT_BUFFER_VOLUME :: 100
 DEFAULT_EDITOR_VOLUME :: 100
+// The owner's Discord upload limit (Nitro); 0 would mean no limit.
+DEFAULT_COPY_LIMIT_MB :: 500
 // The game watched when the list is left empty.
 DEFAULT_WATCHED_GAME :: "cs2.exe"
 
@@ -37,6 +39,8 @@ BUFFER_VOLUME_MIN :: 0
 BUFFER_VOLUME_MAX :: 100
 EDITOR_VOLUME_MIN :: 0
 EDITOR_VOLUME_MAX :: 100
+COPY_LIMIT_MB_MIN :: 0
+COPY_LIMIT_MB_MAX :: 10_000
 
 // The settings. Field order is the key order of config.json. Every string and watched_games are allocated
 // with the allocator watched_games carries, which config_destroy frees them with.
@@ -61,6 +65,9 @@ Config :: struct {
 	// The montage editor player's volume in percent and whether it is muted, kept between runs.
 	editor_volume:         int,
 	editor_muted:          bool,
+	// The size in megabytes (10^6 bytes) a copy to the clipboard must fit, as a chat app's upload limit
+	// asks; 0 means any size.
+	copy_limit_mb:         int,
 }
 
 // The default settings; the buffer and clips folders sit under paths.videos_root.
@@ -84,6 +91,7 @@ config_default :: proc(paths: Paths, allocator := context.allocator) -> Config {
 		buffer_muted = false,
 		editor_volume = DEFAULT_EDITOR_VOLUME,
 		editor_muted = false,
+		copy_limit_mb = DEFAULT_COPY_LIMIT_MB,
 	}
 	append(&c.watched_games, strings.clone(DEFAULT_WATCHED_GAME, allocator))
 	return c
@@ -141,6 +149,7 @@ config_clamp :: proc(c: ^Config) {
 	)
 	c.buffer_volume = clamp(c.buffer_volume, BUFFER_VOLUME_MIN, BUFFER_VOLUME_MAX)
 	c.editor_volume = clamp(c.editor_volume, EDITOR_VOLUME_MIN, EDITOR_VOLUME_MAX)
+	c.copy_limit_mb = clamp(c.copy_limit_mb, COPY_LIMIT_MB_MIN, COPY_LIMIT_MB_MAX)
 
 	allocator := c.watched_games.allocator
 	kept := 0
@@ -272,6 +281,7 @@ decode :: proc(text: string, c: ^Config, allocator: runtime.Allocator) -> bool {
 	read_bool(object, "buffer_muted", &c.buffer_muted) or_return
 	read_int(object, "editor_volume", &c.editor_volume, COUNT_FIELD_MAX) or_return
 	read_bool(object, "editor_muted", &c.editor_muted) or_return
+	read_int(object, "copy_limit_mb", &c.copy_limit_mb, COUNT_FIELD_MAX) or_return
 	return true
 }
 
@@ -410,6 +420,8 @@ encode :: proc(c: Config, allocator: runtime.Allocator) -> string {
 	strings.write_int(&b, c.editor_volume)
 	write_key(&b, "editor_muted", first = false)
 	strings.write_string(&b, "true" if c.editor_muted else "false")
+	write_key(&b, "copy_limit_mb", first = false)
+	strings.write_int(&b, c.copy_limit_mb)
 	strings.write_string(&b, "\n}")
 	return strings.to_string(b)
 }

@@ -2,14 +2,18 @@ package main
 
 import "base:runtime"
 import "core:fmt"
+import "core:os"
 import "core:strings"
 import "core:sync"
 import "core:thread"
+import "core:time"
 import "clipmos:audiolib"
 import "clipmos:buffer"
 import "clipmos:export"
 import "clipmos:montage"
+import "clipmos:share"
 import "cosmos:host"
+import "cosmos:platform"
 
 // How long an export waits for OBS to finalize the segment it needs before it gives up.
 JOBS_FINALIZE_TIMEOUT_MS :: 20_000
@@ -17,6 +21,15 @@ JOBS_FINALIZE_TIMEOUT_MS :: 20_000
 // flood the UI inbox.
 JOBS_PROGRESS_STEP :: 0.005
 JOBS_FINALIZING_STAGE :: "Finalizing recording..."
+// How long a copy for the clipboard is kept once a newer copy is made; a paste still uploading it keeps its
+// own handle, and every copy goes when Clipmos next starts.
+JOBS_COPY_KEEP :: time.Hour
+
+// Where an export goes: a new file in the clips folder, or a temporary copy put on the clipboard.
+Export_Target :: enum {
+	Save,
+	Copy,
+}
 
 Job_Kind :: enum {
 	None,
@@ -28,11 +41,13 @@ Job_Kind :: enum {
 /*
 The one long job that may run at a time (an export or a YouTube import). `busy` covers the wait for
 OBS to finalize a segment too; `fraction` (0..1) and `stage` (owned) report progress; `cancel` is set
-by jobs_cancel. The worker thread and its queue live behind `worker`.
+by jobs_cancel; `target` is where a running export goes. The worker thread and its queue live behind
+`worker`.
 */
 Jobs :: struct {
 	busy:               bool,
 	kind:               Job_Kind,
+	target:             Export_Target,
 	fraction:           f64,
 	stage:              string,
 	cancel:             bool,
@@ -48,10 +63,12 @@ Jobs :: struct {
 
 /*
 What an export needs from the UI, captured when the user asks for it, so edits made while it waits for
-OBS do not change what is exported. Strings and parts are owned.
+OBS do not change what is exported. Strings and parts are owned. A copy goes to the clipboard folder and
+must fit `limit_bytes` (0 = any size).
 */
 Jobs_Plan :: struct {
 	kind:              Job_Kind,
+	target:            Export_Target,
 	parts:             [dynamic]export.Part,
 	title:             string,
 	clips_dir:         string,
@@ -59,6 +76,7 @@ Jobs_Plan :: struct {
 	music_path:        string,
 	music_volume:      f64,
 	music_offset_secs: f64,
+	limit_bytes:       i64,
 }
 
 // A job handed to the worker; it owns everything in it.
@@ -76,13 +94,17 @@ Jobs_Progress :: struct {
 	stage:    string,
 }
 
-// A finished job: `message` is the error text, `filename` the saved clip or library item name.
+// A finished job: `message` is the error text, `filename` the saved clip or library item name, and `path`
+// and `size` the exported file.
 Jobs_Done :: struct {
 	kind:      Job_Kind,
+	target:    Export_Target,
 	ok:        bool,
 	cancelled: bool,
 	message:   string,
 	filename:  string,
+	path:      string,
+	size:      i64,
 }
 
 Jobs_Message :: union {
@@ -104,10 +126,12 @@ Jobs_Worker :: struct {
 	last_stage:    string,
 }
 
-// Starts the worker thread. Without it every job reports that it could not start.
+// Starts the worker thread, and deletes the copies an earlier run left for the clipboard. Without the
+// worker every job reports that it could not start.
 jobs_init :: proc(a: ^App) {
 	j := &a.jobs
 	j.batch = make([dynamic]Jobs_Message)
+	share.prune(a.paths.clipboard_dir, time.now())
 	w := new(Jobs_Worker)
 	w.queue = make([dynamic]Jobs_Request)
 	host.inbox_init(&w.inbox, host.waker_platform(&a.desktop))
@@ -156,9 +180,10 @@ jobs_poll :: proc(a: ^App) {
 			jobs_launch(a)
 		} else if now - j.wait_since_ms > JOBS_FINALIZE_TIMEOUT_MS {
 			j.waiting = false
+			verb := jobs_verb(j.plan.target)
 			jobs_plan_destroy(&j.plan)
 			jobs_finish(a)
-			notify(a, .Error, "Export failed: OBS did not finish the recording segment in time")
+			notify(a, .Error, fmt.tprintf("%s failed: OBS did not finish the recording segment in time", verb))
 		}
 	}
 	w := j.worker
@@ -179,14 +204,16 @@ jobs_poll :: proc(a: ^App) {
 }
 
 /*
-Saves the montage when it has parts, else the in/out range (E19). A range reaching into the segment
-OBS is still writing first asks the recorder to split, then waits in jobs_poll for the finalized file.
+Saves, or copies to the clipboard, the montage when it has parts, else the in/out range (E19). A range
+reaching into the segment OBS is still writing first asks the recorder to split, then waits in jobs_poll
+for the finalized file.
 */
-jobs_export_current :: proc(a: ^App) {
+jobs_export_current :: proc(a: ^App, target: Export_Target) {
 	j := &a.jobs
 	if j.busy {return}
 	plan := Jobs_Plan {
-		clips_dir         = strings.clone(a.config.clips_dir),
+		target            = target,
+		clips_dir         = strings.clone(target == .Copy ? a.paths.clipboard_dir : a.config.clips_dir),
 		title             = strings.clone(a.montage.title),
 		clip_volume       = a.montage.clip_volume,
 		music_path        = strings.clone(a.montage.music.path),
@@ -194,6 +221,7 @@ jobs_export_current :: proc(a: ^App) {
 		music_offset_secs = a.montage.music_offset_secs,
 		parts             = make([dynamic]export.Part),
 	}
+	if target == .Copy {plan.limit_bytes = i64(a.config.copy_limit_mb) * 1_000_000}
 	segments := services_segments(a)
 	if len(a.montage.parts) > 0 {
 		plan.kind = .Export_Montage
@@ -210,7 +238,8 @@ jobs_export_current :: proc(a: ^App) {
 		}
 		if len(plan.parts) == 0 {
 			jobs_plan_destroy(&plan)
-			notify(a, .Error, "Export failed: the montage's footage is no longer in the buffer")
+			verb := jobs_verb(target)
+			notify(a, .Error, fmt.tprintf("%s failed: the montage's footage is no longer in the buffer", verb))
 			return
 		}
 		if skipped > 0 {
@@ -228,6 +257,7 @@ jobs_export_current :: proc(a: ^App) {
 	j.plan = plan
 	j.busy = true
 	j.kind = plan.kind
+	j.target = target
 	j.fraction = 0
 	j.cancel = false
 	now := services_now_ms(a)
@@ -273,9 +303,10 @@ jobs_cancel :: proc(a: ^App) {
 	j.cancel = true
 	if j.waiting {
 		j.waiting = false
+		verb := jobs_verb(j.plan.target)
 		jobs_plan_destroy(&j.plan)
 		jobs_finish(a)
-		notify(a, .Info, "Export cancelled")
+		notify(a, .Info, fmt.tprintf("%s cancelled", verb))
 		return
 	}
 	if j.worker != nil {sync.atomic_store(&j.worker.cancel, true)}
@@ -294,7 +325,8 @@ jobs_launch :: proc(a: ^App) {
 	}
 	j.plan = {}
 	if a.has_snapshot {request.summary = buffer.summary_clone(a.snapshot.buffer)}
-	jobs_set_stage(a, request.plan.kind == .Export_Clip ? "Exporting clip" : "Exporting montage")
+	stage := request.plan.kind == .Export_Clip ? "clip" : "montage"
+	jobs_set_stage(a, fmt.tprintf("%s %s", request.plan.target == .Copy ? "Copying" : "Exporting", stage))
 	jobs_submit(a, request)
 }
 
@@ -315,13 +347,16 @@ jobs_submit :: proc(a: ^App, request: Jobs_Request) {
 	sync.mutex_unlock(&w.mutex)
 }
 
-// Applies a finished job: toasts per spec, and after a saved export shows the Clips tab with the new file.
+// Applies a finished job: toasts per spec, and after a saved export shows the Clips tab with the new file;
+// a finished copy goes on the clipboard.
 @(private = "file")
 jobs_done :: proc(a: ^App, done: Jobs_Done) {
 	jobs_finish(a)
 	switch done.kind {
 	case .Export_Clip, .Export_Montage:
 		switch {
+		case done.target == .Copy:
+			jobs_copied(a, done)
 		case done.ok:
 			notify(a, .Success, fmt.tprintf("Saved: %s", done.filename))
 			a.buf.sidebar_tab = .Clips
@@ -341,6 +376,36 @@ jobs_done :: proc(a: ^App, done: Jobs_Done) {
 		}
 	case .None:
 	}
+}
+
+/*
+Puts a finished copy on the clipboard as a file, so a paste in a chat app attaches it, and deletes the
+copies made more than JOBS_COPY_KEEP ago. A copy the clipboard does not take is deleted at once.
+*/
+@(private = "file")
+jobs_copied :: proc(a: ^App, done: Jobs_Done) {
+	switch {
+	case done.ok:
+		share.prune(a.paths.clipboard_dir, time.time_add(time.now(), -JOBS_COPY_KEEP))
+		owner := platform.window_native_handle(&a.desktop, a.window)
+		if !share.set_clipboard_files(owner, {done.path}) {
+			_ = os.remove(done.path)
+			notify(a, .Error, "Copy failed: Windows did not take the file onto the clipboard")
+			return
+		}
+		megabytes := f64(done.size) / 1_000_000
+		notify(a, .Success, fmt.tprintf("Copied to clipboard: %s (%.1f MB)", done.filename, megabytes))
+	case done.cancelled:
+		notify(a, .Info, "Copy cancelled")
+	case:
+		notify(a, .Error, fmt.tprintf("Copy failed: %s", done.message))
+	}
+}
+
+// "Copy" or "Export", for the messages about an export to `target`.
+@(private = "file")
+jobs_verb :: proc(target: Export_Target) -> string {
+	return target == .Copy ? "Copy" : "Export"
 }
 
 // Marks the jobs idle.
@@ -413,23 +478,43 @@ jobs_run :: proc(t: ^thread.Thread) {
 jobs_execute :: proc(w: ^Jobs_Worker, request: ^Jobs_Request) -> Jobs_Done {
 	plan := &request.plan
 	done := Jobs_Done {
-		kind = plan.kind,
+		kind   = plan.kind,
+		target = plan.target,
 	}
 	switch plan.kind {
 	case .Export_Clip, .Export_Montage:
+		segments := request.summary.segments[:]
 		result: export.Result
-		if plan.kind == .Export_Clip {
+		switch {
+		case plan.target == .Copy:
+			// A clip is copied as a one-part montage that keeps its own sound and takes no music.
+			clip := plan.kind == .Export_Clip
+			req := export.Montage_Request {
+				segments          = segments,
+				parts             = plan.parts[:],
+				title             = plan.title,
+				clips_dir         = plan.clips_dir,
+				clip_volume       = clip ? 1 : plan.clip_volume,
+				music_path        = clip ? "" : plan.music_path,
+				music_volume      = plan.music_volume,
+				music_offset_secs = plan.music_offset_secs,
+			}
+			options := export.Montage_Options {
+				fallback = clip ? "clip" : "montage",
+			}
+			result = export.export_share(req, plan.limit_bytes, options, jobs_progress, w, &w.cancel)
+		case plan.kind == .Export_Clip:
 			req := export.Clip_Request {
-				segments  = request.summary.segments[:],
+				segments  = segments,
 				start_ms  = plan.parts[0].start_ms,
 				end_ms    = plan.parts[0].end_ms,
 				title     = plan.title,
 				clips_dir = plan.clips_dir,
 			}
 			result = export.export_clip(req, jobs_progress, w, &w.cancel)
-		} else {
+		case:
 			req := export.Montage_Request {
-				segments          = request.summary.segments[:],
+				segments          = segments,
 				parts             = plan.parts[:],
 				title             = plan.title,
 				clips_dir         = plan.clips_dir,
@@ -443,6 +528,8 @@ jobs_execute :: proc(w: ^Jobs_Worker, request: ^Jobs_Request) -> Jobs_Done {
 		done.ok, done.cancelled = result.ok, result.cancelled
 		done.message = strings.clone(result.message)
 		done.filename = strings.clone(result.saved.filename)
+		done.path = strings.clone(result.saved.path)
+		done.size = result.saved.size
 		export.result_destroy(&result)
 	case .Youtube_Import:
 		item, message, ok := audiolib.import_youtube(request.dir, request.url, jobs_progress, w, &w.cancel)
@@ -482,6 +569,7 @@ jobs_message_destroy :: proc(m: ^Jobs_Message) {
 	case Jobs_Done:
 		delete(v.message)
 		delete(v.filename)
+		delete(v.path)
 	}
 	m^ = nil
 }
