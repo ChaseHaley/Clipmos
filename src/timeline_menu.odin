@@ -21,6 +21,13 @@ Timeline_Menu :: struct {
 	speed_open:        bool,
 	speed_anchor:      Rect,
 	speed_anchor_seen: bool,
+	// The volume popup works the same way above the dock's speaker button, when the row is too narrow for
+	// the inline slider. `volume_slider` is wherever a volume slider was drawn last frame (inline or in the
+	// popup; zero when none was), for tests.
+	volume_open:        bool,
+	volume_anchor:      Rect,
+	volume_anchor_seen: bool,
+	volume_slider:      Rect,
 }
 
 @(private = "file")
@@ -34,20 +41,21 @@ Timeline_Menu_Item :: enum {
 
 // timeline_menu_open opens the menu at window position `pos` for absolute time `target_ms`.
 timeline_menu_open :: proc(a: ^App, pos: [2]f32, target_ms: i64) {
-	a.menu.speed_open = false
+	a.menu.speed_open, a.menu.volume_open = false, false
 	a.menu.open, a.menu.pos, a.menu.target_ms, a.menu.just_opened = true, pos, target_ms, true
 }
 
 // timeline_menu_is_open reports the timeline menu, the speed popup or a marker group popover, so Escape
 // closes those first.
 timeline_menu_is_open :: proc(a: ^App) -> bool {
-	return a.menu.open || a.menu.speed_open || timeline_group_open(a)
+	return a.menu.open || a.menu.speed_open || a.menu.volume_open || timeline_group_open(a)
 }
 
 timeline_menu_close :: proc(a: ^App) {
 	a.menu.open = false
 	a.menu.just_opened = false
 	a.menu.speed_open = false
+	a.menu.volume_open = false
 	timeline_group_close(a)
 }
 
@@ -63,12 +71,25 @@ speed_menu_toggle :: proc(a: ^App, anchor: Rect) {
 	a.menu.speed_open, a.menu.speed_anchor = open, anchor
 }
 
+// volume_menu_anchor records where the dock drew its speaker button this frame.
+volume_menu_anchor :: proc(a: ^App, anchor: Rect) {
+	a.menu.volume_anchor, a.menu.volume_anchor_seen = anchor, true
+}
+
+// volume_menu_toggle opens the volume popup above the speaker button at `anchor`, or closes it.
+volume_menu_toggle :: proc(a: ^App, anchor: Rect) {
+	open := !a.menu.volume_open
+	timeline_menu_close(a)
+	a.menu.volume_open, a.menu.volume_anchor = open, anchor
+}
+
 // timeline_menu_draw draws the open menu (or the speed popup) over everything else and runs the chosen
 // item. Any press outside the panel or Escape closes it (E16, E17); presses inside close it only by
 // choosing an item.
 timeline_menu_draw :: proc(a: ^App) {
 	timeline_popover_draw(a)
 	speed_menu_draw(a)
+	volume_menu_draw(a)
 	m := &a.menu
 	if !m.open {
 		return
@@ -246,5 +267,56 @@ speed_menu_draw :: proc(a: ^App) {
 	pressed := a.ui.mouse_pressed != {}
 	if pressed && !rect_contains(panel, a.ui.pointer) && !rect_contains(m.speed_anchor, a.ui.pointer) {
 		m.speed_open = false
+	}
+}
+
+// volume_menu_draw draws the volume popup above the dock's speaker button: a mute toggle, the volume slider
+// and the level. A press outside it (other than on the button, which toggles) or Escape closes it.
+@(private = "file")
+volume_menu_draw :: proc(a: ^App) {
+	m := &a.menu
+	seen := m.volume_anchor_seen
+	m.volume_anchor_seen = false
+	if !m.volume_open {
+		return
+	}
+	if !seen || a.mode != .Buffer || modal_open(a) || key_pressed(a, .Escape) {
+		m.volume_open = false
+		return
+	}
+	pal := palette(a)
+	pad, h := dp(a, 6), dp(a, 24)
+	level := fmt.tprintf("%d%%", viewer_volume(a))
+	level_w := text_width(a, "100%", .Small)
+	width := pad * 2 + h + dp(a, 6) + dp(a, 120) + dp(a, 8) + level_w
+	height := pad * 2 + h
+	x := clamp(m.volume_anchor.x, 0, max(0, f32(a.width) - width))
+	y := max(0, m.volume_anchor.y - dp(a, 4) - height)
+	panel := Rect{math.round(x), math.round(y), width, height}
+
+	layer_push(a, Rect{0, 0, f32(a.width), f32(a.height)})
+	defer layer_pop(a)
+	radius := ui.RADIUS_OVERLAY * a.scale
+	glow(a, panel, pal.scrim, radius, dp(a, 12))
+	fill(a, panel, pal.surface_raised, radius)
+	stroke(a, panel, pal.border, radius, 1)
+	_ = interact(a, id_of("volume_menu.panel"), panel)
+	row := rect_inset(panel, pad, pad)
+	mute_r := cut_left(&row, h)
+	glyph := volume_glyph(a)
+	tip := "Unmute" if viewer_muted(a) else "Mute"
+	if icon_button(a, id_of("volume_menu.mute"), mute_r, glyph, tip) {
+		viewer_toggle_mute(a)
+	}
+	_ = cut_left(&row, dp(a, 6))
+	text(a, cut_right(&row, level_w), level, .Small, pal.muted, .Right)
+	_ = cut_right(&row, dp(a, 8))
+	volume_slider_draw(a, id_of("volume_menu.slider"), row)
+	if notches, _ := wheel_take(a, panel); notches != 0 {
+		viewer_set_volume(a, viewer_volume(a) + int(math.round(notches)) * VOLUME_WHEEL_STEP)
+	}
+	pressed := a.ui.mouse_pressed != {}
+	if pressed && !rect_contains(panel, a.ui.pointer) && !rect_contains(m.volume_anchor, a.ui.pointer) {
+		m.volume_open = false
 	}
 }

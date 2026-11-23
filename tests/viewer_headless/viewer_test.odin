@@ -14,6 +14,7 @@ import "clipmos:events"
 import "clipmos:config"
 import "clipmos:timeline"
 import "cosmos:input"
+import "cosmos:ui"
 import app "../../src"
 
 // The Buffer view's viewer and timeline edges the owner sees, on the headless platform and WARP with three
@@ -80,6 +81,7 @@ run :: proc(t: ^testing.T, root, media: string) {
 	check_alt_drag(t, a)
 	check_video_clicks(t, a)
 	check_start_button(t, a)
+	check_volume(t, a)
 	check_track_click(t, a)
 	check_group_popover(t, a)
 	check_group_zoom(t, a)
@@ -181,7 +183,7 @@ check_video_clicks :: proc(t: ^testing.T, a: ^app.App) {
 }
 
 // The dock's Start clip button with no range starts it at the playhead and ends it 30 s later. The button is
-// found as the dock lays it out: after play and the two frame steps, at the controls row's left edge.
+// found as the dock lays it out: after the speaker button (and the inline volume slider when it shows).
 @(private = "file")
 check_start_button :: proc(t: ^testing.T, a: ^app.App) {
 	segs := a.snapshot.buffer.segments
@@ -190,11 +192,12 @@ check_start_button :: proc(t: ^testing.T, a: ^app.App) {
 	pump(a, 300, shows)
 	pump(a, 40, nil)
 	playhead, _ := app.viewer_current_ms(a)
-	viewport_x := a.timeline.track.x - 1
-	row_y := a.timeline.track.y - 1 + app.dp(a, 56) + app.dp(a, 6)
-	h := app.dp(a, 26)
-	x := viewport_x + 3 * h + 3 * app.dp(a, 5) + app.button_width(a, "Start clip") / 2
-	at := [2]f32{x, row_y + h / 2}
+	speaker := a.menu.volume_anchor
+	slider := a.menu.volume_slider
+	left := speaker.x + speaker.width if slider.width == 0 else slider.x + slider.width
+	h := speaker.height
+	x := left + app.dp(a, 5) + app.button_width(a, "Start clip") / 2
+	at := [2]f32{x, speaker.y + h / 2}
 	move(a, at)
 	click(a, at, 8_000_000_000)
 	testing.expect(t, a.buf.has_in && a.buf.has_out, "Start clip opened no range")
@@ -202,6 +205,46 @@ check_start_button :: proc(t: ^testing.T, a: ^app.App) {
 	testing.expect_value(t, a.buf.out_ms - a.buf.in_ms, i64(30_000))
 	app.clear_range(a)
 	pump(a, 3, nil)
+}
+
+// The dock's volume slider sets mpv's volume and the level survives a clip preview and the buffer reload
+// after it; the speaker button mutes and unmutes mpv.
+@(private = "file")
+check_volume :: proc(t: ^testing.T, a: ^app.App) {
+	pump(a, 3, nil)
+	r := a.menu.volume_slider
+	if !testing.expect(t, r.width > 0, "the inline volume slider is not shown") {return}
+	thumb := ui.SLIDER_THUMB * a.scale
+	at := [2]f32{r.x + thumb / 2 + (r.width - thumb) * 0.3, r.y + r.height / 2}
+	move(a, at)
+	click(a, at, 20_000_000_000)
+	testing.expectf(t, abs(app.viewer_volume(a) - 30) <= 1, "the slider set %d%%", app.viewer_volume(a))
+	reaches :: proc(a: ^app.App) -> bool {
+		return abs(a.viewer.player.state.volume - f64(app.viewer_volume(a))) < 0.5
+	}
+	testing.expectf(t, pump(a, 100, reaches), "mpv's volume is %v", a.viewer.player.state.volume)
+
+	// A clip preview and the buffer reload after it keep the level.
+	segs := a.snapshot.buffer.segments
+	app.viewer_preview_clip(a, buffer.Clip{filename = "segment_1.mp4", path = segs[0].path})
+	pump(a, 300, shows)
+	pump(a, 10, nil)
+	testing.expectf(t, reaches(a), "after the preview load mpv's volume is %v", a.viewer.player.state.volume)
+	app.viewer_exit_preview(a)
+	pump(a, 300, shows)
+	pump(a, 10, nil)
+	testing.expectf(t, reaches(a), "after the buffer reload mpv's volume is %v", a.viewer.player.state.volume)
+
+	speaker := a.menu.volume_anchor
+	centre := [2]f32{speaker.x + speaker.width / 2, speaker.y + speaker.height / 2}
+	move(a, centre)
+	click(a, centre, 23_000_000_000)
+	testing.expect(t, app.viewer_muted(a), "the speaker button did not mute")
+	muted :: proc(a: ^app.App) -> bool {return a.viewer.player.state.muted}
+	testing.expect(t, pump(a, 100, muted), "mpv was not muted")
+	click(a, centre, 26_000_000_000)
+	testing.expect(t, !app.viewer_muted(a), "the speaker button did not unmute")
+	testing.expect(t, pump(a, 100, proc(a: ^app.App) -> bool {return !muted(a)}), "mpv stayed muted")
 }
 
 // A left click on the track seeks the playhead to the clicked time, within one frame.

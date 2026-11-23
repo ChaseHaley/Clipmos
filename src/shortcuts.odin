@@ -30,6 +30,8 @@ shortcuts_frame :: proc(a: ^App) {
 	if key_pressed(a, .Arrow_Right) {shortcuts_seek_by(a, SEEK_STEP_MS)}
 	if key_pressed(a, .Arrow_Left, {.Shift}) {shortcuts_seek_by(a, -SEEK_FINE_MS)}
 	if key_pressed(a, .Arrow_Right, {.Shift}) {shortcuts_seek_by(a, SEEK_FINE_MS)}
+	if key_pressed(a, .Arrow_Up) {viewer_set_volume(a, viewer_volume(a) + VOLUME_WHEEL_STEP)}
+	if key_pressed(a, .Arrow_Down) {viewer_set_volume(a, viewer_volume(a) - VOLUME_WHEEL_STEP)}
 	// `,` `.` and `<` `>` (Shift on the same keys) step one frame.
 	if key_pressed(a, .Comma) || key_pressed(a, .Comma, {.Shift}) {viewer_step_frame(a, false)}
 	if key_pressed(a, .Period) || key_pressed(a, .Period, {.Shift}) {viewer_step_frame(a, true)}

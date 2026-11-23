@@ -438,6 +438,55 @@ viewer_set_speed :: proc(a: ^App, speed: f64) {
 	}
 }
 
+// viewer_volume is the buffer playback volume, 0-100, kept in the config so it lasts across runs.
+viewer_volume :: proc(a: ^App) -> int {
+	return clamp(a.config.buffer_volume, 0, 100)
+}
+
+viewer_muted :: proc(a: ^App) -> bool {
+	return a.config.buffer_muted
+}
+
+// viewer_set_volume sets the buffer playback volume (clamped to 0-100); a level above 0 also unmutes. The
+// config is saved shortly after the last change.
+viewer_set_volume :: proc(a: ^App, volume: int) {
+	level := clamp(volume, 0, 100)
+	if level == a.config.buffer_volume && !(level > 0 && a.config.buffer_muted) {
+		return
+	}
+	a.config.buffer_volume = level
+	if level > 0 {
+		a.config.buffer_muted = false
+	}
+	viewer_apply_volume(a)
+	services_config_changed(a)
+}
+
+viewer_set_muted :: proc(a: ^App, muted: bool) {
+	if a.config.buffer_muted == muted {
+		return
+	}
+	a.config.buffer_muted = muted
+	viewer_apply_volume(a)
+	services_config_changed(a)
+}
+
+viewer_toggle_mute :: proc(a: ^App) {
+	viewer_set_muted(a, !a.config.buffer_muted)
+}
+
+// viewer_apply_volume hands the configured level and mute to mpv: at creation, after every load and on
+// every change, so the level never falls back to mpv's default.
+@(private = "file")
+viewer_apply_volume :: proc(a: ^App) {
+	v := &a.viewer
+	if !v.player_ready {
+		return
+	}
+	mpv.player_set_volume(&v.player, f64(viewer_volume(a)))
+	mpv.player_set_mute(&v.player, a.config.buffer_muted)
+}
+
 // viewer_step_frame pauses, then shows exactly the next or previous frame, as a held key repeats it. The
 // playhead follows the stepped frame through mpv's position reports on the next polls. mpv drops a step
 // asked for while a seek or load is still settling, so such a step waits in `step` for viewer_poll.
@@ -563,6 +612,7 @@ viewer_ensure_player :: proc(a: ^App) -> bool {
 	}
 	v.player_ready = true
 	mpv.player_set_speed(&v.player, v.speed)
+	viewer_apply_volume(a)
 	return true
 }
 
@@ -576,6 +626,7 @@ viewer_load :: proc(a: ^App, source: Viewer_Source, url: string, secs: f64, play
 	p.state.loaded, p.state.eof, p.state.error, p.state.restarted = false, false, .Success, false
 	mpv.player_set_pause(p, true)
 	mpv.player_command(p, "loadfile", url, "replace", "-1", fmt.tprintf("start=%.3f", max(secs, 0)))
+	viewer_apply_volume(a)
 	v.source = source
 	v.pending, v.pending_play, v.pending_seek = true, play, false
 	v.playing = play

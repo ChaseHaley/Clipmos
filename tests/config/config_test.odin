@@ -67,6 +67,8 @@ expect_same_config :: proc(t: ^testing.T, got, want: config.Config) {
 	testing.expect_value(t, got.auto_stop_delay_secs, want.auto_stop_delay_secs)
 	expect_games(t, got, want.watched_games[:])
 	testing.expect_value(t, got.multikill_window_secs, want.multikill_window_secs)
+	testing.expect_value(t, got.buffer_volume, want.buffer_volume)
+	testing.expect_value(t, got.buffer_muted, want.buffer_muted)
 }
 
 @(private = "file")
@@ -128,6 +130,8 @@ test_defaults_when_file_missing :: proc(t: ^testing.T) {
 	testing.expect_value(t, c.auto_stop_delay_secs, 15)
 	expect_games(t, c, {"cs2.exe"})
 	testing.expect_value(t, c.multikill_window_secs, 12)
+	testing.expect_value(t, c.buffer_volume, 100)
+	testing.expect_value(t, c.buffer_muted, false)
 
 	// Loading creates the folders but never writes the file.
 	testing.expect(t, os.is_directory(buffer_dir), "buffer folder not created")
@@ -181,6 +185,8 @@ test_save_load_round_trip :: proc(t: ^testing.T) {
 	c.auto_stop_delay_secs = 0
 	append(&c.watched_games, strings.clone("valorant.exe"))
 	c.multikill_window_secs = 20
+	c.buffer_volume = 35
+	c.buffer_muted = true
 
 	message, saved := config.config_save(c, f.paths)
 	if !testing.expectf(t, saved, "save failed: %s", message) {
@@ -257,6 +263,8 @@ test_invalid_files_give_whole_defaults :: proc(t: ^testing.T) {
 		`{obs_host: "10.0.0.2"}`,
 		// Wrong types.
 		`{"obs_host": "10.0.0.2", "obs_port": "4455"}`,
+		`{"obs_host": "10.0.0.2", "buffer_muted": "true"}`,
+		`{"obs_host": "10.0.0.2", "buffer_volume": -1}`,
 		`{"obs_host": "10.0.0.2", "obs_password": null}`,
 		`{"obs_host": "10.0.0.2", "auto_record": 1}`,
 		`{"obs_host": "10.0.0.2", "rolling_minutes": 30.5}`,
@@ -311,7 +319,8 @@ test_load_clamps_values :: proc(t: ^testing.T) {
   "rolling_minutes": 1000,
   "segment_seconds": 0,
   "auto_stop_delay_secs": 9999,
-  "multikill_window_secs": 1
+  "multikill_window_secs": 1,
+  "buffer_volume": 250
 }`
 	if !write_config_file(t, f, text) {
 		return
@@ -325,6 +334,7 @@ test_load_clamps_values :: proc(t: ^testing.T) {
 	testing.expect_value(t, c.segment_seconds, 15)
 	testing.expect_value(t, c.auto_stop_delay_secs, 300)
 	testing.expect_value(t, c.multikill_window_secs, 3)
+	testing.expect_value(t, c.buffer_volume, 100)
 }
 
 @(test)
@@ -340,6 +350,7 @@ test_clamp_limits :: proc(t: ^testing.T) {
 	c.segment_seconds = 601
 	c.auto_stop_delay_secs = -1
 	c.multikill_window_secs = 61
+	c.buffer_volume = 101
 	config.config_clamp(&c)
 	testing.expect_value(t, c.obs_port, 65535)
 	testing.expect_value(t, c.gsi_port, 65535)
@@ -347,17 +358,20 @@ test_clamp_limits :: proc(t: ^testing.T) {
 	testing.expect_value(t, c.segment_seconds, 600)
 	testing.expect_value(t, c.auto_stop_delay_secs, 0)
 	testing.expect_value(t, c.multikill_window_secs, 60)
+	testing.expect_value(t, c.buffer_volume, 100)
 
 	// Values inside the ranges are kept.
 	c.rolling_minutes = 120
 	c.segment_seconds = 15
 	c.auto_stop_delay_secs = 300
 	c.multikill_window_secs = 3
+	c.buffer_volume = 0
 	config.config_clamp(&c)
 	testing.expect_value(t, c.rolling_minutes, 120)
 	testing.expect_value(t, c.segment_seconds, 15)
 	testing.expect_value(t, c.auto_stop_delay_secs, 300)
 	testing.expect_value(t, c.multikill_window_secs, 3)
+	testing.expect_value(t, c.buffer_volume, 0)
 }
 
 @(test)
@@ -506,7 +520,9 @@ test_saved_json_layout :: proc(t: ^testing.T) {
 			`    "cs2.exe",`, "\n",
 			`    "valorant.exe"`, "\n",
 			`  ],`, "\n",
-			`  "multikill_window_secs": 12`, "\n",
+			`  "multikill_window_secs": 12,`, "\n",
+			`  "buffer_volume": 100,`, "\n",
+			`  "buffer_muted": false`, "\n",
 			"}",
 		},
 	)

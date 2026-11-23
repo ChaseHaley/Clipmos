@@ -206,7 +206,9 @@ dock_controls_row :: proc(a: ^App, r: Rect) {
 		speeds_w += button_width(a, label, .None, .Segment) + dp(a, 2)
 		fold_w = max(fold_w, button_width(a, label, .Down))
 	}
-	fixed := 3 * h + button_width(a, "Start clip") + button_width(a, "End clip") + 8 * gap + h + gap
+	// Play, two frame steps and the speaker button, with the gaps after them and the fullscreen button.
+	fixed := 4 * h + button_width(a, "Start clip") + button_width(a, "End clip") + 9 * gap + h + gap
+	slider_w := dp(a, DOCK_VOLUME_SLIDER) + gap
 	add_w := button_width(a, add_label, .Plus, .Primary)
 	mark_w := button_width(a, "Bookmark", .Bookmark)
 	editor_w: f32
@@ -216,13 +218,16 @@ dock_controls_row :: proc(a: ^App, r: Rect) {
 	hero_w := button_width(a, hero_label, .Scissors, .Hero)
 	hero_short_w := button_width(a, hero_short, .Scissors, .Hero)
 	room := row.width - dp(a, 8)
-	fold_speeds := fixed + speeds_w + add_w + mark_w + editor_w + hero_w > room
+	rest := add_w + mark_w + editor_w + hero_w
+	fold_speeds := fixed + speeds_w + slider_w + rest > room
 	speed_w := fold_w if fold_speeds else speeds_w
-	icon_mark := fixed + speed_w + add_w + mark_w + editor_w + hero_w > room
+	fold_volume := fixed + speed_w + slider_w + rest > room
+	volume_w := 0 if fold_volume else slider_w
+	icon_mark := fixed + speed_w + volume_w + rest > room
 	mark_used := h if icon_mark else mark_w
-	icon_add := fixed + speed_w + add_w + mark_used + editor_w + hero_w > room
+	icon_add := fixed + speed_w + volume_w + add_w + mark_used + editor_w + hero_w > room
 	add_used := h if icon_add else add_w
-	if fixed + speed_w + add_used + mark_used + editor_w + hero_w > room {
+	if fixed + speed_w + volume_w + add_used + mark_used + editor_w + hero_w > room {
 		hero_label, hero_w, editor_label = hero_short, hero_short_w, editor_short
 	}
 
@@ -265,6 +270,8 @@ dock_controls_row :: proc(a: ^App, r: Rect) {
 	if icon_button(a, id_of("dock.step_forward"), next_r, .Step_Forward, next_tip, has_media, .Normal) {
 		viewer_step_frame(a, true)
 	}
+	_ = cut_left(&row, gap)
+	dock_volume(a, &row, fold_volume)
 	_ = cut_left(&row, gap)
 	start_r := cut_left(&row, button_width(a, "Start clip"))
 	start_tip := "Start clip at the playhead (I)"
@@ -336,4 +343,59 @@ dock_controls_row :: proc(a: ^App, r: Rect) {
 		}
 		_ = cut_left(&row, dp(a, 2))
 	}
+}
+
+// DOCK_VOLUME_SLIDER is the inline volume slider's width in DIPs; VOLUME_WHEEL_STEP how many percent one
+// wheel notch (or Arrow Up/Down) moves the volume.
+DOCK_VOLUME_SLIDER :: 80
+VOLUME_WHEEL_STEP :: 5
+
+// volume_glyph is the speaker icon for the current level: muted or silent shows the muted speaker.
+volume_glyph :: proc(a: ^App) -> Glyph {
+	return .Mute if viewer_muted(a) || viewer_volume(a) == 0 else .Volume
+}
+
+// volume_slider_draw draws a 0-100 volume slider in `r` with the level in its tooltip; a click or drag sets
+// the volume and the wheel over it moves it by VOLUME_WHEEL_STEP a notch. It records `r` for tests.
+volume_slider_draw :: proc(a: ^App, id: Id, r: Rect) {
+	value := f64(viewer_volume(a))
+	if slider(a, id, r, &value, 0, 100, 1) {
+		viewer_set_volume(a, int(math.round(value)))
+	}
+	tooltip_set(a, id, r, fmt.tprintf("Volume %d%%", viewer_volume(a)))
+	if notches, _ := wheel_take(a, r); notches != 0 {
+		viewer_set_volume(a, viewer_volume(a) + int(math.round(notches)) * VOLUME_WHEEL_STEP)
+	}
+	a.menu.volume_slider = r
+}
+
+// dock_volume draws the speaker button and, unless `folded`, the inline slider after it. The button mutes
+// and unmutes; folded, it opens the volume popup instead. The wheel over the button moves the volume too.
+@(private = "file")
+dock_volume :: proc(a: ^App, row: ^Rect, folded: bool) {
+	h := row.height
+	a.menu.volume_slider = {}
+	if h > row.width {
+		return
+	}
+	icon_r := cut_left(row, h)
+	tip := "Volume (Up / Down)" if folded else ("Unmute" if viewer_muted(a) else "Mute")
+	selected := folded && a.menu.volume_open
+	if icon_button(a, id_of("dock.volume"), icon_r, volume_glyph(a), tip, true, .Normal, selected) {
+		if folded {
+			volume_menu_toggle(a, icon_r)
+		} else {
+			viewer_toggle_mute(a)
+		}
+	}
+	volume_menu_anchor(a, icon_r)
+	if notches, _ := wheel_take(a, icon_r); notches != 0 {
+		viewer_set_volume(a, viewer_volume(a) + int(math.round(notches)) * VOLUME_WHEEL_STEP)
+	}
+	slider_w := dp(a, DOCK_VOLUME_SLIDER)
+	if folded || slider_w + dp(a, 5) > row.width {
+		return
+	}
+	_ = cut_left(row, dp(a, 5))
+	volume_slider_draw(a, id_of("dock.volume_slider"), cut_left(row, slider_w))
 }

@@ -36,6 +36,9 @@ Services :: struct {
 	events_save_at:   i64,
 	montage_pending:  bool,
 	montage_save_at:  i64,
+	// config.json edits that need no recorder command (the Buffer view's volume), written when quiet.
+	config_pending:   bool,
+	config_save_at:   i64,
 	clips_at:         i64,
 	// Set whenever the events or the buffer span change, so services_poll rebuilds a.sessions once.
 	sessions_dirty:   bool,
@@ -99,6 +102,7 @@ services_destroy :: proc(a: ^App) {
 	host.inbox_destroy(&s.install.results, services_install_result_destroy)
 	if a.event_store.changed {_ = events.store_save(&a.event_store)}
 	if a.montage.changed {_ = montage.montage_save(&a.montage, a.paths.montage_file)}
+	if s.config_pending {_, _ = config.config_save(a.config, a.paths)}
 
 	for &m in s.recorder_batch {recorder.message_destroy(&m)}
 	delete(s.recorder_batch)
@@ -170,12 +174,25 @@ services_poll :: proc(a: ^App) {
 			notify(a, .Error, "Could not save montage.json")
 		}
 	}
+	if s.config_pending && now >= s.config_save_at {
+		s.config_pending = false
+		if message, ok := config.config_save(a.config, a.paths); !ok {
+			notify(a, .Error, fmt.tprintf("Failed to save settings: %s", message))
+		}
+	}
 }
 
 // Called after every montage edit: montage.json is written once edits stop for a second.
 montage_changed :: proc(a: ^App) {
 	a.services.montage_pending = true
 	a.services.montage_save_at = services_now_ms(a) + SERVICES_SAVE_DEBOUNCE_MS
+}
+
+// Called after a config field that only the UI uses changes (the Buffer view's volume and mute):
+// config.json is written silently once changes stop for a second.
+services_config_changed :: proc(a: ^App) {
+	a.services.config_pending = true
+	a.services.config_save_at = services_now_ms(a) + SERVICES_SAVE_DEBOUNCE_MS
 }
 
 // Connect OBS when it is offline, otherwise disconnect; the recorder answers with the toast.
@@ -250,6 +267,8 @@ services_save_config :: proc(a: ^App, c: config.Config) -> bool {
 	}
 	config.config_destroy(&a.config)
 	a.config = draft
+	// The whole config was just written, so a pending volume save has nothing left to do.
+	a.services.config_pending = false
 	if a.recorder_running {
 		recorder.service_post(&a.recorder_service, recorder.Cmd_Config{config = a.config})
 	}
