@@ -18,6 +18,7 @@ DEFAULT_GSI_PORT :: 3073
 DEFAULT_AUTO_STOP_DELAY_SECS :: 15
 DEFAULT_MULTIKILL_WINDOW_SECS :: 12
 DEFAULT_BUFFER_VOLUME :: 100
+DEFAULT_EDITOR_VOLUME :: 100
 // The game watched when the list is left empty.
 DEFAULT_WATCHED_GAME :: "cs2.exe"
 
@@ -34,6 +35,8 @@ MULTIKILL_WINDOW_SECS_MIN :: 3
 MULTIKILL_WINDOW_SECS_MAX :: 60
 BUFFER_VOLUME_MIN :: 0
 BUFFER_VOLUME_MAX :: 100
+EDITOR_VOLUME_MIN :: 0
+EDITOR_VOLUME_MAX :: 100
 
 // The settings. Field order is the key order of config.json. Every string and watched_games are allocated
 // with the allocator watched_games carries, which config_destroy frees them with.
@@ -55,6 +58,9 @@ Config :: struct {
 	// The Buffer view player's volume in percent and whether it is muted, kept between runs.
 	buffer_volume:         int,
 	buffer_muted:          bool,
+	// The montage editor player's volume in percent and whether it is muted, kept between runs.
+	editor_volume:         int,
+	editor_muted:          bool,
 }
 
 // The default settings; the buffer and clips folders sit under paths.videos_root.
@@ -76,6 +82,8 @@ config_default :: proc(paths: Paths, allocator := context.allocator) -> Config {
 		multikill_window_secs = DEFAULT_MULTIKILL_WINDOW_SECS,
 		buffer_volume = DEFAULT_BUFFER_VOLUME,
 		buffer_muted = false,
+		editor_volume = DEFAULT_EDITOR_VOLUME,
+		editor_muted = false,
 	}
 	append(&c.watched_games, strings.clone(DEFAULT_WATCHED_GAME, allocator))
 	return c
@@ -132,6 +140,7 @@ config_clamp :: proc(c: ^Config) {
 		MULTIKILL_WINDOW_SECS_MAX,
 	)
 	c.buffer_volume = clamp(c.buffer_volume, BUFFER_VOLUME_MIN, BUFFER_VOLUME_MAX)
+	c.editor_volume = clamp(c.editor_volume, EDITOR_VOLUME_MIN, EDITOR_VOLUME_MAX)
 
 	allocator := c.watched_games.allocator
 	kept := 0
@@ -261,6 +270,8 @@ decode :: proc(text: string, c: ^Config, allocator: runtime.Allocator) -> bool {
 	read_int(object, "multikill_window_secs", &c.multikill_window_secs, COUNT_FIELD_MAX) or_return
 	read_int(object, "buffer_volume", &c.buffer_volume, COUNT_FIELD_MAX) or_return
 	read_bool(object, "buffer_muted", &c.buffer_muted) or_return
+	read_int(object, "editor_volume", &c.editor_volume, COUNT_FIELD_MAX) or_return
+	read_bool(object, "editor_muted", &c.editor_muted) or_return
 	return true
 }
 
@@ -395,6 +406,10 @@ encode :: proc(c: Config, allocator: runtime.Allocator) -> string {
 	strings.write_int(&b, c.buffer_volume)
 	write_key(&b, "buffer_muted", first = false)
 	strings.write_string(&b, "true" if c.buffer_muted else "false")
+	write_key(&b, "editor_volume", first = false)
+	strings.write_int(&b, c.editor_volume)
+	write_key(&b, "editor_muted", first = false)
+	strings.write_string(&b, "true" if c.editor_muted else "false")
 	strings.write_string(&b, "\n}")
 	return strings.to_string(b)
 }

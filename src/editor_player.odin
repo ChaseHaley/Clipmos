@@ -759,9 +759,10 @@ editor_previous_covered :: proc(sources: []Editor_Source, part: int) -> int {
 	return -1
 }
 
-// Sends every held player the speed, mute flag and clip volume of its part when they differ from what it last
-// got, so a prerolled part already plays at its own settings when it takes over. Like pausing, the settings
-// go without waiting for mpv's core, which is busy while a player loads or plays.
+// Sends every held player the speed, mute flag and volume of its part (the clip volume times the master
+// volume) when they differ from what it last got, so a prerolled part already plays at its own settings when
+// it takes over. Like pausing, the settings go without waiting for mpv's core, which is busy while a player
+// loads or plays.
 @(private = "file")
 editor_player_apply :: proc(a: ^App) {
 	ep := &a.editor.player
@@ -771,7 +772,7 @@ editor_player_apply :: proc(a: ^App) {
 		want := Editor_Applied {
 			valid  = true,
 			speed  = montage.part_speed(part),
-			volume = clamp(a.montage.clip_volume * 100, 0, 150),
+			volume = clamp(a.montage.clip_volume * 100 * editor_master_gain(a), 0, 150),
 			muted  = part.muted,
 		}
 		if s.applied == want {continue}
@@ -835,7 +836,7 @@ editor_music_sync :: proc(a: ^App) {
 		mpv.player_load(&ep.music, ep.music_url)
 		ep.music_seek_ms, ep.music_volume = 0, -1
 	}
-	volume := a.montage.music_volume * 100
+	volume := a.montage.music_volume * 100 * editor_master_gain(a)
 	if ep.music_volume != volume {
 		mpv.player_set_volume(&ep.music, volume)
 		ep.music_volume = volume

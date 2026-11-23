@@ -69,6 +69,8 @@ expect_same_config :: proc(t: ^testing.T, got, want: config.Config) {
 	testing.expect_value(t, got.multikill_window_secs, want.multikill_window_secs)
 	testing.expect_value(t, got.buffer_volume, want.buffer_volume)
 	testing.expect_value(t, got.buffer_muted, want.buffer_muted)
+	testing.expect_value(t, got.editor_volume, want.editor_volume)
+	testing.expect_value(t, got.editor_muted, want.editor_muted)
 }
 
 @(private = "file")
@@ -132,6 +134,8 @@ test_defaults_when_file_missing :: proc(t: ^testing.T) {
 	testing.expect_value(t, c.multikill_window_secs, 12)
 	testing.expect_value(t, c.buffer_volume, 100)
 	testing.expect_value(t, c.buffer_muted, false)
+	testing.expect_value(t, c.editor_volume, 100)
+	testing.expect_value(t, c.editor_muted, false)
 
 	// Loading creates the folders but never writes the file.
 	testing.expect(t, os.is_directory(buffer_dir), "buffer folder not created")
@@ -187,6 +191,8 @@ test_save_load_round_trip :: proc(t: ^testing.T) {
 	c.multikill_window_secs = 20
 	c.buffer_volume = 35
 	c.buffer_muted = true
+	c.editor_volume = 60
+	c.editor_muted = true
 
 	message, saved := config.config_save(c, f.paths)
 	if !testing.expectf(t, saved, "save failed: %s", message) {
@@ -265,6 +271,8 @@ test_invalid_files_give_whole_defaults :: proc(t: ^testing.T) {
 		`{"obs_host": "10.0.0.2", "obs_port": "4455"}`,
 		`{"obs_host": "10.0.0.2", "buffer_muted": "true"}`,
 		`{"obs_host": "10.0.0.2", "buffer_volume": -1}`,
+		`{"obs_host": "10.0.0.2", "editor_muted": 0}`,
+		`{"obs_host": "10.0.0.2", "editor_volume": 50.5}`,
 		`{"obs_host": "10.0.0.2", "obs_password": null}`,
 		`{"obs_host": "10.0.0.2", "auto_record": 1}`,
 		`{"obs_host": "10.0.0.2", "rolling_minutes": 30.5}`,
@@ -320,7 +328,8 @@ test_load_clamps_values :: proc(t: ^testing.T) {
   "segment_seconds": 0,
   "auto_stop_delay_secs": 9999,
   "multikill_window_secs": 1,
-  "buffer_volume": 250
+  "buffer_volume": 250,
+  "editor_volume": 101
 }`
 	if !write_config_file(t, f, text) {
 		return
@@ -335,6 +344,7 @@ test_load_clamps_values :: proc(t: ^testing.T) {
 	testing.expect_value(t, c.auto_stop_delay_secs, 300)
 	testing.expect_value(t, c.multikill_window_secs, 3)
 	testing.expect_value(t, c.buffer_volume, 100)
+	testing.expect_value(t, c.editor_volume, 100)
 }
 
 @(test)
@@ -351,6 +361,7 @@ test_clamp_limits :: proc(t: ^testing.T) {
 	c.auto_stop_delay_secs = -1
 	c.multikill_window_secs = 61
 	c.buffer_volume = 101
+	c.editor_volume = 500
 	config.config_clamp(&c)
 	testing.expect_value(t, c.obs_port, 65535)
 	testing.expect_value(t, c.gsi_port, 65535)
@@ -359,6 +370,7 @@ test_clamp_limits :: proc(t: ^testing.T) {
 	testing.expect_value(t, c.auto_stop_delay_secs, 0)
 	testing.expect_value(t, c.multikill_window_secs, 60)
 	testing.expect_value(t, c.buffer_volume, 100)
+	testing.expect_value(t, c.editor_volume, 100)
 
 	// Values inside the ranges are kept.
 	c.rolling_minutes = 120
@@ -366,12 +378,14 @@ test_clamp_limits :: proc(t: ^testing.T) {
 	c.auto_stop_delay_secs = 300
 	c.multikill_window_secs = 3
 	c.buffer_volume = 0
+	c.editor_volume = 0
 	config.config_clamp(&c)
 	testing.expect_value(t, c.rolling_minutes, 120)
 	testing.expect_value(t, c.segment_seconds, 15)
 	testing.expect_value(t, c.auto_stop_delay_secs, 300)
 	testing.expect_value(t, c.multikill_window_secs, 3)
 	testing.expect_value(t, c.buffer_volume, 0)
+	testing.expect_value(t, c.editor_volume, 0)
 }
 
 @(test)
@@ -522,7 +536,9 @@ test_saved_json_layout :: proc(t: ^testing.T) {
 			`  ],`, "\n",
 			`  "multikill_window_secs": 12,`, "\n",
 			`  "buffer_volume": 100,`, "\n",
-			`  "buffer_muted": false`, "\n",
+			`  "buffer_muted": false,`, "\n",
+			`  "editor_volume": 100,`, "\n",
+			`  "editor_muted": false`, "\n",
 			"}",
 		},
 	)

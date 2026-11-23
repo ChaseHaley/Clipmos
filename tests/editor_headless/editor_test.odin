@@ -107,6 +107,8 @@ run :: proc(t: ^testing.T, root, media: string) {
 			next, a.editor.out_secs, boundary)
 	}
 
+	check_master_volume(t, a, root)
+
 	// The last part plays to the end of the montage and stops there.
 	total := montage.total_out_secs(a.montage)
 	app.editor_seek(a, total - LEAD_SECS, true)
@@ -114,6 +116,94 @@ run :: proc(t: ^testing.T, root, media: string) {
 	app.editor_toggle_play(a)
 	testing.expect(t, wait_for(a, stopped), "the montage never finished playing")
 	testing.expectf(t, a.editor.out_secs == total, "stopped at %.3f of %.3f", a.editor.out_secs, total)
+}
+
+// The master volume scales the preview only: the active video player and the music player get the product of
+// the montage's level and the master level, the prerolled next part has it before the cut and keeps it
+// after taking over, muting silences both, and the montage's own levels (what export uses) stay as they were.
+@(private = "file")
+check_master_volume :: proc(t: ^testing.T, a: ^app.App, root: string) {
+	music := fmt.tprintf("%s/music.m4a", root)
+	if !make_music(t, music) {return}
+	montage.set_music(&a.montage, {path = music, filename = "music.m4a", serve_name = "music.m4a"})
+	montage.set_clip_volume(&a.montage, 0.8)
+	montage.set_music_volume(&a.montage, 0.5)
+	next = 1
+	app.editor_seek(a, montage.out_of_part(a.montage, next) - LEAD_SECS, true)
+	if !testing.expect(t, wait_for(a, before_boundary), "master volume: the first part never showed") {return}
+	testing.expect(t, wait_for(a, prerolled), "master volume: the second part was never prerolled")
+
+	app.editor_set_master_volume(a, 50)
+	want_video, want_music = 40, 25
+	testing.expectf(t, wait_for(a, levels_applied), "master 50%%: video %.1f (prerolled %.1f), music %.1f",
+		active_volume(a), prerolled_volume(a), a.editor.player.music.state.volume)
+	testing.expectf(t, wait_for(a, prerolled_level), "the prerolled part got volume %.1f", prerolled_volume(a))
+	app.editor_toggle_play(a)
+	crossed := wait_for(a, taken_over)
+	app.editor_set_playing(a, false)
+	if !testing.expect(t, crossed, "master volume: the second part never took over") {return}
+	testing.expectf(t, wait_for(a, levels_applied), "after the cut: video %.1f, music %.1f", active_volume(a),
+		a.editor.player.music.state.volume)
+
+	app.editor_set_master_muted(a, true)
+	want_video, want_music = 0, 0
+	testing.expectf(t, wait_for(a, levels_applied), "muted: video %.1f, music %.1f", active_volume(a),
+		a.editor.player.music.state.volume)
+	app.editor_set_master_muted(a, false)
+	app.editor_set_master_volume(a, 100)
+	testing.expect(t, a.montage.clip_volume == 0.8 && a.montage.music_volume == 0.5,
+		"the master volume changed the montage's own levels")
+}
+
+// The volumes check_master_volume waits for.
+@(private = "file")
+want_video, want_music: f64
+
+@(private = "file")
+levels_applied :: proc(a: ^app.App) -> bool {
+	music := a.editor.player.music.state.volume
+	return abs(active_volume(a) - want_video) < 0.01 && abs(music - want_music) < 0.01
+}
+
+// The volume mpv reports for the active video player, or -1 without one.
+@(private = "file")
+active_volume :: proc(a: ^app.App) -> f64 {
+	ep := &a.editor.player
+	if !ep.has_active {return -1}
+	return ep.slots[ep.active].player.state.volume
+}
+
+// The volume mpv reports for the player holding the next part, or -1 without one.
+@(private = "file")
+prerolled_volume :: proc(a: ^app.App) -> f64 {
+	ep := &a.editor.player
+	for s, i in ep.slots {
+		if s.held && s.part == next && !(ep.has_active && ep.active == i) {return s.player.state.volume}
+	}
+	return -1
+}
+
+@(private = "file")
+prerolled_level :: proc(a: ^app.App) -> bool {
+	return abs(prerolled_volume(a) - want_video) < 0.01
+}
+
+// Writes a 10 s tone to `path` as music for the montage. False when ffmpeg fails.
+@(private = "file")
+make_music :: proc(t: ^testing.T, path: string) -> bool {
+	state, stdout, stderr, exec_error := os.process_exec(
+		{
+			command = {
+				"ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+				"-f", "lavfi", "-i", "sine=frequency=330:sample_rate=48000", "-t", "10", "-c:a", "aac", path,
+			},
+		},
+		context.allocator,
+	)
+	delete(stdout)
+	defer delete(stderr)
+	return testing.expectf(t, exec_error == nil && state.exit_code == 0, "ffmpeg failed: %v %s", exec_error,
+		string(stderr))
 }
 
 // The part the current check crosses into; the wait conditions below read it.
