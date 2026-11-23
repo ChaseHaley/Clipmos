@@ -85,6 +85,7 @@ run :: proc(t: ^testing.T, root, media: string) {
 	check_track_click(t, a)
 	check_group_popover(t, a)
 	check_group_zoom(t, a)
+	check_wheel(t, a)
 	check_reload_cadence(t, a)
 }
 
@@ -347,6 +348,51 @@ check_group_zoom :: proc(t: ^testing.T, a: ^app.App) {
 	testing.expectf(t, after > before && after > 0.3, "the group fills %.2f of the viewport", after)
 	app.timeline_fit(a)
 	pump(a, 3, nil)
+}
+
+// The plain wheel over the timeline pans without zooming (down = later, a tenth of the visible span a notch);
+// Ctrl+wheel zooms and keeps the time under the cursor in place.
+@(private = "file")
+check_wheel :: proc(t: ^testing.T, a: ^app.App) {
+	app.timeline_fit(a)
+	app.timeline_zoom(a, 4, app.timeline_centre_secs(a))
+	pump(a, 3, nil)
+	tl := &a.timeline
+	total := a.track.total_secs
+	zoom, start := tl.view.zoom, tl.view.start_secs
+	visible := timeline.view_visible_secs(tl.view, total)
+	at := [2]f32{math.round(tl.track.x + tl.track.width / 2), math.round(tl.track.y + tl.track.height * 0.2)}
+	move(a, at)
+	wheel(a, at, -1, {})
+	testing.expect_value(t, tl.view.zoom, zoom)
+	moved := tl.view.start_secs - start
+	want := visible / 10
+	testing.expectf(t, abs(moved - want) < 0.01, "a wheel notch panned %.3f s, not %.3f", moved, want)
+
+	at.x = math.round(tl.track.x + tl.track.width * 0.3)
+	move(a, at)
+	sec := timeline.view_sec(tl.view, total, tl.track.width, at.x - tl.track.x)
+	zoom = tl.view.zoom
+	wheel(a, at, 1, {.Control})
+	testing.expectf(t, tl.view.zoom > zoom, "Ctrl+wheel left the zoom at %v", tl.view.zoom)
+	after := tl.track.x + timeline.view_x(tl.view, total, tl.track.width, sec)
+	testing.expectf(t, abs(after - at.x) <= 1, "the time under the cursor moved from x %v to %v", at.x, after)
+	app.timeline_fit(a)
+	pump(a, 3, nil)
+}
+
+// Turns the wheel `notches` (positive = away from the user) at `at`, then gives the app a turn of its loop.
+@(private = "file")
+wheel :: proc(a: ^app.App, at: [2]f32, notches: f32, modifiers: input.Modifiers) {
+	e := input.Mouse_Wheel_Event {
+		window    = a.window,
+		x         = i32(at.x),
+		y         = i32(at.y),
+		delta_y   = notches,
+		modifiers = modifiers,
+	}
+	app.app_event(a, e)
+	pump(a, 1, nil)
 }
 
 // Paused, the viewer never reloads for a growing recording or for pruning elsewhere; losing the playhead's

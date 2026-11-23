@@ -142,7 +142,7 @@ dock_meta_row :: proc(a: ^App, r: Rect) {
 	// The hint gives way first when the status text needs the room (narrow windows, fullscreen overlay).
 	_ = cut_right(&row, dp(a, 8))
 	status := dock_status_text(a)
-	hint := "Right-click to Start/End clip · Scroll to zoom"
+	hint := "Right-click to Start/End clip · Ctrl+Scroll to zoom"
 	hint_w := text_width(a, hint, .Small)
 	if text_width(a, status, .Small) + dp(a, 8) + hint_w <= row.width {
 		text(a, cut_right(&row, hint_w), hint, .Small, pal.muted, .Right)

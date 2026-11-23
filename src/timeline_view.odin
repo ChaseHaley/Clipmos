@@ -219,17 +219,21 @@ timeline_draw :: proc(a: ^App, r: Rect) {
 	}
 	modal := modal_open(a)
 
-	// The track itself: wheel zoom/pan, click and drag to seek, right-click for the menu.
+	// The track itself: click and drag to seek, right-click for the menu. The wheel anywhere on the
+	// viewport (track, ruler, markers, scrollbar) pans: down or right is later, a tenth of the visible span
+	// per notch; Ctrl+wheel zooms about the cursor (E4: the wheel never also scrolls anything else).
 	track_hit := interact(a, id_of("timeline.track"), track)
 	if !modal {
-		notches_y, notches_x := wheel_take(a, track)
-		if notches_y != 0 && has_track {
-			anchor := timeline.view_sec(tl.view, total, track.width, a.ui.pointer.x - track.x)
-			timeline_zoom(a, math.pow(TIMELINE_WHEEL_ZOOM, f64(notches_y)), anchor)
-		}
-		if notches_x != 0 && has_track {
+		notches_y, notches_x := wheel_take(a, r)
+		if has_track && .Control in a.ui.modifiers {
+			if notches_y != 0 {
+				x := clamp(a.ui.wheel_pos.x, track.x, track.x + track.width) - track.x
+				anchor := timeline.view_sec(tl.view, total, track.width, x)
+				timeline_zoom(a, math.pow(TIMELINE_WHEEL_ZOOM, f64(notches_y)), anchor)
+			}
+		} else if has_track && (notches_y != 0 || notches_x != 0) {
 			step := timeline.view_visible_secs(tl.view, total) / 10
-			timeline.view_pan(&tl.view, total, -f64(notches_x) * step)
+			timeline.view_pan(&tl.view, total, -f64(notches_y + notches_x) * step)
 		}
 		timeline_track_input(a, track, track_hit, has_track)
 	}
