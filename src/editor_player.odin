@@ -163,6 +163,59 @@ editor_playing :: proc(a: ^App) -> bool {
 	return a.editor.player.want_play
 }
 
+// How many percent one wheel notch or Arrow Up/Down moves the master volume.
+EDITOR_MASTER_STEP :: 5
+
+// The Editor's master volume, 0-100: a monitoring level for the preview only. It scales what the video
+// players and the music player play, never the montage's clip and music volumes or the export.
+editor_master_volume :: proc(a: ^App) -> int {
+	return clamp(a.config.editor_volume, 0, 100)
+}
+
+editor_master_muted :: proc(a: ^App) -> bool {
+	return a.config.editor_muted
+}
+
+// The factor the preview's volumes are multiplied by: 0 when muted.
+editor_master_gain :: proc(a: ^App) -> f64 {
+	if a.config.editor_muted {return 0}
+	return f64(editor_master_volume(a)) / 100
+}
+
+// Sets the master volume (clamped to 0-100); a level above 0 also unmutes. The players get it at once and the
+// config is saved shortly after the last change.
+editor_set_master_volume :: proc(a: ^App, volume: int) {
+	level := clamp(volume, 0, 100)
+	if level == a.config.editor_volume && !(level > 0 && a.config.editor_muted) {return}
+	a.config.editor_volume = level
+	if level > 0 {a.config.editor_muted = false}
+	editor_master_apply(a)
+	services_config_changed(a)
+}
+
+editor_set_master_muted :: proc(a: ^App, muted: bool) {
+	if a.config.editor_muted == muted {return}
+	a.config.editor_muted = muted
+	editor_master_apply(a)
+	services_config_changed(a)
+}
+
+editor_toggle_master_mute :: proc(a: ^App) {
+	editor_set_master_muted(a, !a.config.editor_muted)
+}
+
+// Hands a master volume change to every player now rather than at the next poll.
+@(private = "file")
+editor_master_apply :: proc(a: ^App) {
+	ep := &a.editor.player
+	if ep.video_ok {editor_player_apply(a)}
+	if ep.music_ok && ep.music_url != "" {
+		volume := a.montage.music_volume * 100 * editor_master_gain(a)
+		mpv.player_set_volume(&ep.music, volume)
+		ep.music_volume = volume
+	}
+}
+
 // Whether the preview shows a frame of the part under the playhead.
 editor_preview_ready :: proc(a: ^App) -> bool {
 	ep := &a.editor.player
