@@ -164,10 +164,7 @@ left_rail_body :: proc(a: ^App, body: Rect) {
 		}
 		delete_tip := fmt.tprintf(`Delete session "%s"`, session.title)
 		if icon_button(a, id_of("left_rail.session_delete", i), trash, .Trash, delete_tip) {
-			message := fmt.tprintf(
-				`Delete session "%s" and its buffered video segments? (Saved clips are untouched.)`,
-				session.title,
-			)
+			message := services_delete_session_prompt(a, session)
 			action := Confirm_Delete_Session {
 				start_ms = session.start_ms,
 				end_ms   = session.end_ms,

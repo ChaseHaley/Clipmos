@@ -2,7 +2,6 @@ package main
 
 import "base:runtime"
 import "core:fmt"
-import "core:strings"
 import "core:thread"
 import "core:time"
 import "clipmos:buffer"
@@ -42,8 +41,8 @@ Services :: struct {
 	clips_at:         i64,
 	// Set whenever the events or the buffer span change, so services_poll rebuilds a.sessions once.
 	sessions_dirty:   bool,
-	// The id of the session whose delete is in flight (owned), so its reply can reset the selection.
-	deleting_id:      string,
+	// Delete-session replies the recorder still owes; each one rescans the buffer when it lands.
+	deletes_pending:  int,
 	install:          Services_Install,
 }
 
@@ -108,7 +107,6 @@ services_destroy :: proc(a: ^App) {
 	delete(s.recorder_batch)
 	for &m in s.gsi_batch {gsi.message_destroy(&m)}
 	delete(s.gsi_batch)
-	delete(s.deleting_id)
 	services_snapshot_drop(a)
 	status: gsi.Message = a.gsi_status
 	gsi.message_destroy(&status)
@@ -284,17 +282,57 @@ services_clear_buffer :: proc(a: ^App) {
 	recorder.service_post(&a.recorder_service, recorder.Cmd_Clear_Buffer{})
 }
 
-// Deletes a session's footage; its events and the selection are updated when the recorder replies.
+/*
+Deletes a session: its events go at once, its footage on the recorder thread. Events are removed over
+[start_ms, end_ms), since the next block opens at this block's end_ms with a packet whose events share
+that millisecond; the last block takes every later event with it. Only segments lying entirely within
+the block are deleted (buffer.delete_range), so footage shared with a neighbour stays. A deleted
+selection falls back to the Full Rolling Buffer, and a clip range with a bound inside the block is
+cleared (E18).
+*/
 services_delete_session :: proc(a: ^App, start_ms, end_ms: i64, title, id: string) {
 	if !a.recorder_running {return}
-	delete(a.services.deleting_id)
-	a.services.deleting_id = strings.clone(id)
+	events_end := end_ms
+	if n := len(a.sessions); n > 0 && a.sessions[n - 1].id == id {events_end = max(i64)}
+	events.store_delete_range(&a.event_store, start_ms, events_end)
+	if a.buf.selected_session == id {services_select_all(a)}
+	in_block :: proc(ms, lo, hi: i64) -> bool {return lo <= ms && ms < hi}
+	if (a.buf.has_in && in_block(a.buf.in_ms, start_ms, events_end)) ||
+	   (a.buf.has_out && in_block(a.buf.out_ms, start_ms, events_end)) {
+		a.buf.has_in, a.buf.has_out = false, false
+		a.buf.active_round = -1
+	}
+	a.services.sessions_dirty = true
+	a.services.deletes_pending += 1
 	command := recorder.Cmd_Delete_Range {
 		start_ms = start_ms,
 		end_ms   = end_ms,
 		title    = title,
 	}
 	recorder.service_post(&a.recorder_service, command)
+}
+
+/*
+The confirmation text for deleting `session`: what it removes, counted with the same rule the recorder
+deletes by. Allocated with the temp allocator.
+*/
+services_delete_session_prompt :: proc(a: ^App, session: events.Session_Block) -> string {
+	count, secs := buffer.segments_in_range(services_segments(a), session.start_ms, session.end_ms)
+	if count == 0 {
+		return fmt.tprintf(
+			`Delete session "%s"? Its footage is shared with other sessions, so only its events are ` +
+			`removed. (Saved clips are untouched.)`,
+			session.title,
+		)
+	}
+	duration_buf: [16]u8
+	return fmt.tprintf(
+		`Delete session "%s" and its %d buffered segment%s (%s)? (Saved clips are untouched.)`,
+		session.title,
+		count,
+		count == 1 ? "" : "s",
+		timeline.format_duration(secs, duration_buf[:]),
+	)
 }
 
 // Finalizes the segment being recorded now (used before exporting a range that reaches into it).
@@ -424,18 +462,9 @@ services_recorder_message :: proc(a: ^App, m: ^recorder.Message) {
 		a.buf.has_in, a.buf.has_out = false, false
 		a.services.sessions_dirty = true
 	case recorder.Deleted_Range:
-		events.store_delete_range(&a.event_store, v.start_ms, v.end_ms)
-		if a.buf.selected_session != "" && a.buf.selected_session == a.services.deleting_id {
-			services_select_all(a)
-		}
-		in_span := proc(ms, lo, hi: i64) -> bool {return lo <= ms && ms <= hi}
-		if (a.buf.has_in && in_span(a.buf.in_ms, v.start_ms, v.end_ms)) ||
-		   (a.buf.has_out && in_span(a.buf.out_ms, v.start_ms, v.end_ms)) {
-			a.buf.has_in, a.buf.has_out = false, false
-			a.buf.active_round = -1
-		}
-		delete(a.services.deleting_id)
-		a.services.deleting_id = ""
+		// The events and the selection changed when the delete was asked; the recorder has posted the
+		// toast, and the snapshot after its rescan shows the files gone.
+		a.services.deletes_pending = max(a.services.deletes_pending - 1, 0)
 		a.services.sessions_dirty = true
 	}
 }

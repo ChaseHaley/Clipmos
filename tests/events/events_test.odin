@@ -195,15 +195,20 @@ prune_clear_and_delete_range :: proc(t: ^testing.T) {
 		testing.expect(t, e.kind != .Bookmark)
 	}
 
-	// Delete range is inclusive at both ends.
+	// Delete range is half-open: the end belongs to the next block, whose opening packet shares that ms.
 	store.changed = false
 	events.store_delete_range(&store, 6000, 9000)
 	testing.expect(t, !store.changed)
 	events.store_delete_range(&store, 3000, 4000)
 	testing.expect(t, store.changed)
-	if testing.expect_value(t, len(store.events), 2) {
+	if testing.expect_value(t, len(store.events), 3) {
 		testing.expect_value(t, store.events[0].timestamp_ms, 2000)
-		testing.expect_value(t, store.events[1].timestamp_ms, 5000)
+		testing.expect_value(t, store.events[1].timestamp_ms, 4000)
+	}
+	// The last block passes max(i64) and takes everything after its start.
+	events.store_delete_range(&store, 4000, max(i64))
+	if testing.expect_value(t, len(store.events), 1) {
+		testing.expect_value(t, store.events[0].timestamp_ms, 2000)
 	}
 
 	store.changed = false
@@ -416,6 +421,38 @@ sessions_implicit_block_before_any_marker :: proc(t: ^testing.T) {
 		testing.expect_value(t, sessions[0].start_ms, 2000)
 	}
 	events.sessions_destroy(&sessions)
+}
+
+// A game whose session_change is missing (lost, or deleted with the block before it) still gets its own
+// block: its events never extend the menu's or another game's block, so deleting that block cannot take
+// the game with it. A bookmark carrying another map does not split a block.
+@(test)
+sessions_events_on_another_map_open_a_block :: proc(t: ^testing.T) {
+	input := []events.Event {
+		marker(1000, "de_dust2", "competitive"),
+		ev(2000, .Kill, "", "de_dust2", "competitive"),
+		ev(2500, .Bookmark, "Bookmark", "de_cache", "competitive"),
+		menu_marker(5000),
+		ev(9000, .Round_Start, "", "de_cache", "competitive", 0),
+		ev(9000, .Kill, "", "de_cache", "competitive", 0),
+		ev(12_000, .Kill, "", "de_cache", "casual", 0),
+	}
+	sessions := events.build_sessions(input, 0, 20_000, true)
+	defer events.sessions_destroy(&sessions)
+	if !testing.expect_value(t, len(sessions), 4) {return}
+	testing.expect_value(t, sessions[0].title, "de_dust2")
+	testing.expect_value(t, sessions[0].end_ms, 5000)
+	testing.expect(t, sessions[1].is_menu)
+	testing.expect_value(t, sessions[1].end_ms, 9000)
+	testing.expect_value(t, sessions[2].id, "auto-de_cache-9000")
+	testing.expect_value(t, sessions[2].subtitle, "COMPETITIVE")
+	testing.expect_value(t, sessions[2].start_ms, 9000)
+	testing.expect_value(t, sessions[2].end_ms, 12_000)
+	testing.expect_value(t, len(sessions[2].rounds), 1)
+	// A mode change on the same map is a new game too.
+	testing.expect_value(t, sessions[3].subtitle, "CASUAL")
+	testing.expect_value(t, sessions[3].start_ms, 12_000)
+	testing.expect_value(t, sessions[3].end_ms, 20_000)
 }
 
 @(test)

@@ -78,6 +78,10 @@ event_visible :: proc(e: Event, oldest_ms, newest_ms: i64, has_buffer: bool) -> 
 //   block at its timestamp. Re-entering a map after the menu therefore makes a new block.
 // - An event on a map before any block (its marker left the buffer) opens an implicit block starting at
 //   the buffer's oldest footage (the event's time without a buffer).
+// - An event whose map or mode differs from the current block's (its session_change was lost, or left
+//   the store) closes that block and opens an implicit one at its time, so one game's events never
+//   extend another game's or the menu's block. Bookmarks never do: they carry the map of when they
+//   were made, not of where they were placed.
 // - Other events feed the current block's rounds; events before any block without a map belong to none.
 // - Rounds never form in menu blocks or from deathmatch events: round_start opens round map.round + 1
 //   (the count + 1 when unknown) and ends the previous round; round_end ends the last round
@@ -138,17 +142,24 @@ build_sessions :: proc(
 			)
 			continue
 		}
+		if current != nil && e.kind != .Bookmark && e.map_name != "" && !block_is_on(current^, e) {
+			current.end_ms = e.timestamp_ms
+			current = nil
+		}
 		if current == nil {
 			if e.map_name == "" {
 				continue
 			}
+			// Only the first block reaches back to the oldest footage; a later one starts at its event.
+			start := e.timestamp_ms
+			if len(sessions) == 0 && oldest != 0 {start = oldest}
 			append(
 				&sessions,
 				Session_Block {
 					id = fmt.aprintf("auto-%s-%d", e.map_name, e.timestamp_ms, allocator = allocator),
 					title = strings.clone(e.map_name, allocator),
 					subtitle = mode_subtitle(e.mode, allocator),
-					start_ms = oldest != 0 ? oldest : e.timestamp_ms,
+					start_ms = start,
 					end_ms = newest,
 					rounds = make([dynamic]Round_Block, allocator),
 				},
@@ -161,6 +172,13 @@ build_sessions :: proc(
 		block.continuous = len(block.rounds) == 0
 	}
 	return sessions
+}
+
+// Whether e, an event on a map, belongs to `block`: a game block on the same map and mode.
+@(private)
+block_is_on :: proc(block: Session_Block, e: Event) -> bool {
+	if block.is_menu || block.title != e.map_name {return false}
+	return block.subtitle == mode_subtitle(e.mode, context.temp_allocator)
 }
 
 // Frees every block's strings and rounds (allocated with the array's allocator) and the array.

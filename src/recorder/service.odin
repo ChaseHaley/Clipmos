@@ -38,8 +38,8 @@ Cmd_Config :: struct {
 	config: config.Config,
 }
 Cmd_Clear_Buffer :: struct {}
-// Deletes the finished segments whose midpoint lies in [start_ms, end_ms]; `title` names the session in
-// the reply.
+// Deletes the finished segments lying entirely within [start_ms, end_ms] (buffer.delete_range); `title`
+// names the session in the reply.
 Cmd_Delete_Range :: struct {
 	start_ms, end_ms: i64,
 	title:            string,

@@ -123,8 +123,10 @@ store_clear :: proc(s: ^Store) {
 	s.changed = true
 }
 
-// Removes every event with start_ms <= timestamp_ms <= end_ms; called by Delete Session with the
-// block's span. Marks the store changed only when something was removed.
+// Removes every event with start_ms <= timestamp_ms < end_ms; called by Delete Session with the block's
+// span. The end is excluded because a block ends exactly where the next one opens: the next block's
+// session_change, and every other event of the GSI packet that carried it, share that millisecond. Pass
+// max(i64) as end_ms for the last block. Marks the store changed only when something was removed.
 store_delete_range :: proc(s: ^Store, start_ms, end_ms: i64) {
 	remove_where(s, start_ms, end_ms, false)
 }
@@ -226,7 +228,7 @@ remove_where :: proc(s: ^Store, start_ms, end_ms: i64, before: bool) {
 	allocator := store_allocator(s)
 	kept := 0
 	for &e in s.events {
-		doomed := e.timestamp_ms < start_ms if before else start_ms <= e.timestamp_ms && e.timestamp_ms <= end_ms
+		doomed := e.timestamp_ms < start_ms if before else start_ms <= e.timestamp_ms && e.timestamp_ms < end_ms
 		if doomed {
 			event_destroy(&e, allocator)
 			continue

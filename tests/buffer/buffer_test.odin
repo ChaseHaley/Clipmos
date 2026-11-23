@@ -456,27 +456,51 @@ clear_deletes_everything_but_the_active_segment :: proc(t: ^testing.T) {
 	testing.expect(t, !segment_exists(f.dir, 2), "the last segment was kept")
 }
 
+// A session's delete takes only the segments lying wholly inside its span (give or take RANGE_SLACK_MS):
+// a segment reaching into a neighbouring session holds that session's footage too.
 @(test)
-delete_range_deletes_segments_whose_midpoint_is_inside :: proc(t: ^testing.T) {
+delete_range_deletes_only_segments_inside :: proc(t: ^testing.T) {
 	f, ok := fixture_make(t)
 	if !ok {return}
 	defer fixture_destroy(&f)
 	if !write_minutes(t, f.dir, 4) {return}
-	// Midpoints are T+30 s, T+90 s, T+150 s and T+210 s; both bounds are inclusive.
-	deleted := buffer.delete_range(f.dir, &f.cache, false, T + 30_000, T + 90_000, T + 400_000)
-	testing.expect_value(t, deleted, 2)
-	testing.expect(t, !segment_exists(f.dir, 0) && !segment_exists(f.dir, 1), "a segment inside was kept")
-	testing.expect(t, segment_exists(f.dir, 2) && segment_exists(f.dir, 3), "a segment outside was deleted")
+	// seg0 and seg2 straddle the range's ends, so only seg1 (60-120 s) goes.
+	deleted := buffer.delete_range(f.dir, &f.cache, false, T + 30_000, T + 150_000, T + 400_000)
+	testing.expect_value(t, deleted, 1)
+	testing.expect(t, !segment_exists(f.dir, 1), "the segment inside was kept")
+	testing.expect(t, segment_exists(f.dir, 0) && segment_exists(f.dir, 2), "a straddling segment was deleted")
 
-	// A range one millisecond short of seg2's midpoint leaves it.
-	deleted = buffer.delete_range(f.dir, &f.cache, false, T + 150_001, T + 200_000, T + 400_000)
-	testing.expect_value(t, deleted, 0)
+	// Within the slack a segment still counts as inside.
+	deleted = buffer.delete_range(f.dir, &f.cache, false, T + 1500, T + 58_500, T + 400_000)
+	testing.expect_value(t, deleted, 1)
+	testing.expect(t, !segment_exists(f.dir, 0), "seg0.mp4 is inside the slack")
 
 	// The active segment is never deleted, whatever the range.
-	deleted = buffer.delete_range(f.dir, &f.cache, true, 0, max(i64), T + 4 * 60_000 - 1000)
+	everything_end := max(i64) - buffer.RANGE_SLACK_MS
+	deleted = buffer.delete_range(f.dir, &f.cache, true, 0, everything_end, T + 4 * 60_000 - 1000)
 	testing.expect_value(t, deleted, 1)
 	testing.expect(t, !segment_exists(f.dir, 2), "seg2.mp4 is inside the range")
 	testing.expect(t, segment_exists(f.dir, 3), "the active segment was deleted")
+}
+
+// segments_in_range counts what delete_range would delete, for the confirmation text.
+@(test)
+segments_in_range_matches_delete_range :: proc(t: ^testing.T) {
+	minute :: i64(60_000)
+	segments := []buffer.Segment {
+		{start_ms = 0, end_ms = minute, duration_secs = 60},
+		{start_ms = minute, end_ms = 2 * minute, duration_secs = 60},
+		{start_ms = 2 * minute, end_ms = 3 * minute, duration_secs = 60},
+		{start_ms = 3 * minute, end_ms = 4 * minute, duration_secs = 60, is_active = true},
+	}
+	count, secs := buffer.segments_in_range(segments, 30_000, 150_000)
+	testing.expect_value(t, count, 1)
+	testing.expect_value(t, secs, 60)
+	count, secs = buffer.segments_in_range(segments, 200_000, 230_000)
+	testing.expect_value(t, count, 0)
+	testing.expect_value(t, secs, 0)
+	count, _ = buffer.segments_in_range(segments, 0, 4 * minute)
+	testing.expect_value(t, count, 3)
 }
 
 @(test)
