@@ -52,12 +52,46 @@ auto_manual_stop_suppresses_until_the_game_exits :: proc(t: ^testing.T) {
 }
 
 @(test)
-auto_manual_start_hands_the_recording_to_the_user :: proc(t: ^testing.T) {
+auto_adopts_a_manual_start_while_the_game_runs :: proc(t: ^testing.T) {
 	a := recorder.Auto{state = .Recording}
 	recorder.auto_on_manual_start(&a)
 	testing.expect_value(t, a.state, recorder.Auto_State.Idle)
-	expect_tick(t, &a, true, true, true, .Idle, 0, .None)
+	// The game runs and OBS records: the recording is adopted, so closing the game stops it.
+	expect_tick(t, &a, true, true, true, .Recording, 0, .None)
+	expect_tick(t, &a, false, true, true, .Game_Exited, 3, .None)
+	expect_tick(t, &a, false, true, true, .Idle, 0, .Stop_Recording)
+}
+
+@(test)
+auto_adopts_a_recording_that_ran_before_the_game :: proc(t: ^testing.T) {
+	a: recorder.Auto
+	// OBS records with no game: the user's recording, left alone.
 	expect_tick(t, &a, false, true, true, .Idle, 0, .None)
+	// The game starts: adopted without a new StartRecord.
+	expect_tick(t, &a, true, true, true, .Recording, 0, .None)
+	expect_tick(t, &a, false, true, true, .Game_Exited, 3, .None)
+	// The game comes back within the grace delay: the stop is cancelled.
+	expect_tick(t, &a, true, true, true, .Recording, 0, .None)
+	expect_tick(t, &a, false, true, true, .Game_Exited, 3, .None)
+	expect_tick(t, &a, false, true, true, .Idle, 0, .Stop_Recording)
+}
+
+@(test)
+auto_never_stops_a_manual_start_without_a_game :: proc(t: ^testing.T) {
+	a := recorder.Auto{state = .Game_Exited, secs_without_game = 3}
+	recorder.auto_on_manual_start(&a)
+	for _ in 0 ..< 5 {expect_tick(t, &a, false, true, true, .Idle, 0, .None)}
+}
+
+@(test)
+auto_never_stops_while_disabled :: proc(t: ^testing.T) {
+	a: recorder.Auto
+	for game in ([]bool{true, false, false, false}) {
+		next, action := recorder.auto_tick(a, false, game, true, true, ELAPSED, DELAY)
+		testing.expect_value(t, next.state, recorder.Auto_State.Idle)
+		testing.expect_value(t, action, recorder.Action.None)
+		a = next
+	}
 }
 
 @(test)
@@ -105,6 +139,8 @@ Rig :: struct {
 	service:            recorder.Service,
 	root:               string,
 	buffer_dir:         string,
+	clips_dir:          string,
+	port:               int,
 	paths:              config.Paths,
 	exe:                string,
 	snapshots:          int,
@@ -132,6 +168,33 @@ join :: proc(dir, name: string) -> string {
 	return joined
 }
 
+// The test config: fake OBS, temp folders, no OBS launch. The strings are borrowed from the rig and
+// `watched`; service_start and service_post copy what they keep.
+@(private = "file")
+rig_config :: proc(
+	r: ^Rig,
+	watched: [dynamic]string,
+	auto_record: bool,
+	stop_delay_secs := 0,
+) -> config.Config {
+	return config.Config {
+		obs_host              = "127.0.0.1",
+		obs_port              = r.port,
+		obs_password          = "",
+		obs_exe_path          = "",
+		buffer_dir            = r.buffer_dir,
+		clips_dir             = r.clips_dir,
+		rolling_minutes       = 120,
+		segment_seconds       = 60,
+		gsi_port              = 3073,
+		auto_record           = auto_record,
+		auto_launch_obs       = false,
+		auto_stop_delay_secs  = stop_delay_secs,
+		watched_games         = watched,
+		multikill_window_secs = 12,
+	}
+}
+
 @(private = "file")
 rig_start :: proc(
 	t: ^testing.T,
@@ -144,6 +207,7 @@ rig_start :: proc(
 	if !testing.expectf(t, dir_err == nil, "temp dir: %v", dir_err) {return false}
 	r.root = root
 	r.buffer_dir = join(root, "buffer")
+	r.clips_dir = join(root, "clips")
 	data_dir := join(root, "data")
 	defer delete(data_dir)
 	videos_dir := join(root, "videos")
@@ -153,6 +217,7 @@ rig_start :: proc(
 	r.notices = make([dynamic]string)
 
 	port, ok := fake_obs.start(&r.fake, "")
+	r.port = port
 	if !testing.expect(t, ok, "fake OBS did not start") {return false}
 	r.fake_started = true
 	fake_obs.set_split_supported(&r.fake, split_supported)
@@ -160,23 +225,7 @@ rig_start :: proc(
 	watched := make([dynamic]string)
 	defer delete(watched)
 	append(&watched, r.exe)
-	cfg := config.Config {
-		obs_host              = "127.0.0.1",
-		obs_port              = port,
-		obs_password          = "",
-		obs_exe_path          = "",
-		buffer_dir            = r.buffer_dir,
-		clips_dir             = join(root, "clips"),
-		rolling_minutes       = 120,
-		segment_seconds       = 60,
-		gsi_port              = 3073,
-		auto_record           = auto_record,
-		auto_launch_obs       = false,
-		auto_stop_delay_secs  = 0,
-		watched_games         = watched,
-		multikill_window_secs = 12,
-	}
-	defer delete(cfg.clips_dir)
+	cfg := rig_config(r, watched, auto_record)
 	r.service_started = recorder.service_start(&r.service, cfg, r.paths, host.Waker{}, options)
 	return testing.expect(t, r.service_started, "the recorder service did not start")
 }
@@ -194,6 +243,7 @@ rig_stop :: proc(t: ^testing.T, r: ^Rig) {
 	if r.root != "" {_ = os.remove_all(r.root)}
 	delete(r.root)
 	delete(r.buffer_dir)
+	delete(r.clips_dir)
 	delete(r.exe)
 	config.paths_destroy(&r.paths)
 	for text in r.notices {delete(text)}
@@ -501,4 +551,48 @@ service_stop_leaves_a_user_recording_running :: proc(t: ^testing.T) {
 	testing.expect_value(t, recorder.service_auto(&r.service).state, recorder.Auto_State.Idle)
 	stop_service(&r)
 	testing.expect(t, fake_obs.recording(&r.fake), "service_stop stopped a recording the user started")
+}
+
+@(private = "file")
+is_auto_recording :: proc(t: ^testing.T, r: ^Rig) -> bool {
+	return recorder.service_auto(&r.service).state == .Recording
+}
+
+@(test)
+service_stops_an_adopted_user_recording_after_the_game_exits :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, 60 * time.Second)
+	r: Rig
+	// The first tick comes after the commands below, so the recording is the user's, not an auto start.
+	options := recorder.Options {
+		tick        = 300 * time.Millisecond,
+		split_every = time.Hour,
+	}
+	if !rig_start(t, &r, options) {
+		rig_stop(t, &r)
+		return
+	}
+	defer rig_stop(t, &r)
+
+	recorder.service_post(&r.service, recorder.Cmd_Connect{})
+	recorder.service_post(&r.service, recorder.Cmd_Start{})
+	if !testing.expect(t, wait_until(t, &r, is_recording), "Cmd_Start did not start OBS") {return}
+	testing.expect(t, wait_until(t, &r, is_auto_recording), "the user's recording was not adopted")
+	{
+		log := fake_obs.request_log(&r.fake, context.allocator)
+		defer fake_obs.log_destroy(log, context.allocator)
+		testing.expect_value(t, count_of(log, "StartRecord"), 1)
+	}
+
+	// The game "exits": the watched list no longer names a running process.
+	watched := make([dynamic]string)
+	defer delete(watched)
+	append(&watched, "clipmos_not_running.exe")
+	exited := time.tick_now()
+	recorder.service_post(&r.service, recorder.Cmd_Config{config = rig_config(&r, watched, true, 1)})
+	stopped := wait_until(t, &r, is_stopped)
+	testing.expect(t, stopped, "the adopted recording was not stopped after the game exited")
+	// One second of grace, of which at most one tick may have passed before the config changed.
+	waited := time.tick_since(exited)
+	testing.expectf(t, waited >= 600 * time.Millisecond, "stopped after only %v", waited)
+	testing.expect_value(t, recorder.service_auto(&r.service).state, recorder.Auto_State.Idle)
 }

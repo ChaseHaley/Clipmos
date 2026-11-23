@@ -1,10 +1,11 @@
 package recorder
 
 // Who owns the OBS recording, from the auto-recorder's point of view. `Idle` does not manage
-// anything (OBS may still be recording for the user); `Recording` means the auto-recorder started the
-// recording and the watched game runs; `Game_Exited` means it started the recording and the game is
-// gone, so the grace period counts down; `Suppressed` means the user pressed Stop while the game ran,
-// so nothing restarts until the game exits.
+// anything (OBS may still be recording for the user, started with no watched game running);
+// `Recording` means the auto-recorder owns the recording while the watched game runs, whether it
+// started it or adopted one that was already running; `Game_Exited` means it owns the recording and
+// the game is gone, so the grace period counts down; `Suppressed` means the user pressed Stop while
+// the game ran, so nothing restarts until the game exits.
 Auto_State :: enum {
 	Idle,
 	Recording,
@@ -31,6 +32,10 @@ Advances the auto-recorder by one observation (spec-recording 3.1). The caller a
 commits `next` only when the action succeeded (or is `None`); on failure it keeps `a` so the next
 tick retries.
 
+While auto-record is on, any recording running while a watched game runs is adopted (the owner wants
+closing the game to stop OBS), even one the user started or one that ran before the game; only a
+recording started with no watched game running, or with auto-record off, stays the user's.
+
 `obs_connected` adds the Clipmos rule that a disconnected OBS while the auto-recorder owns the
 recording and the game is gone keeps the owning state, so a later reconnect can still stop it.
 */
@@ -46,9 +51,8 @@ auto_tick :: proc(
 	if !enabled {return {}, .None}
 	if game_running {
 		if a.state == .Suppressed {return {state = .Suppressed}, .None}
-		// A recording the user started before the game stays the user's.
-		if obs_recording && a.state == .Idle {return {}, .None}
-		// Includes Game_Exited: the game came back within the grace period, so the stop is cancelled.
+		// Adopts a running recording, and includes Game_Exited: the game came back within the grace
+		// period, so the stop is cancelled.
 		if obs_recording {return {state = .Recording}, .None}
 		return {state = .Recording}, .Start_Recording
 	}
@@ -72,7 +76,8 @@ auto_tick :: proc(
 	return {state = .Game_Exited, secs_without_game = waited}, .None
 }
 
-// The user pressed Record: the recording is the user's and is never auto-stopped.
+// The user pressed Record: the recording is the user's for now. With no watched game running it is
+// never auto-stopped; while a watched game runs (and auto-record is on) the next tick adopts it.
 auto_on_manual_start :: proc(a: ^Auto) {
 	a^ = {}
 }
