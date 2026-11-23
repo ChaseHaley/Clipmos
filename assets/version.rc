@@ -1,0 +1,31 @@
+// The version resource clipmos.rc includes. build.ps1 writes build/version.h before each build.
+#include "../build/version.h"
+
+1 VERSIONINFO
+FILEVERSION CLIPMOS_VERSION_NUMBER
+PRODUCTVERSION CLIPMOS_VERSION_NUMBER
+FILEFLAGSMASK 0x3FL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "Clipmos"
+            VALUE "FileDescription", "Clipmos"
+            VALUE "FileVersion", CLIPMOS_VERSION_TEXT
+            VALUE "InternalName", "clipmos.exe"
+            VALUE "LegalCopyright", "Copyright (c) 2026 Chase Haley."
+            VALUE "OriginalFilename", "clipmos.exe"
+            VALUE "ProductName", "Clipmos"
+            VALUE "ProductVersion", CLIPMOS_VERSION_TEXT
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

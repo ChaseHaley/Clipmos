@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('check', 'build', 'run', 'test')]
+    [ValidateSet('check', 'build', 'run', 'test', 'package', 'install')]
     [string] $Task = 'check',
 
     # One test package under tests/; every one when omitted.
@@ -33,7 +33,9 @@ if ($Release -and $Task -notin @('build', 'run')) { throw 'Release requires buil
 . "$PSScriptRoot/tools/cosmos.ps1"
 $pin = Get-CosmosPin
 $cosmosRoot = Resolve-CosmosRoot $PSScriptRoot $Cosmos
+$cosmosSkew = $false
 if (-not (Test-CosmosPinned $cosmosRoot $pin.commit)) {
+    $cosmosSkew = $true
     Write-Warning "Cosmos at $cosmosRoot is not a clean checkout of the pinned $($pin.commit.Substring(0, 12))."
 }
 . "$cosmosRoot/tools/build-common.ps1"
@@ -52,18 +54,95 @@ if (Test-Path 'assets/clipmos.rc') { $resource = @('-resource:assets/clipmos.rc'
 
 New-Item -ItemType Directory -Force build | Out-Null
 
-# Builds build/clipmos.exe and puts the pinned libmpv beside it, where the app loads it from.
-function Build-App {
+function Get-BuildId {
+    try {
+        if (-not (Get-Command git -ErrorAction SilentlyContinue)) { return 'unknown' }
+        $head = & git rev-parse --short HEAD 2>$null
+        if ($LASTEXITCODE -ne 0) { return 'unknown' }
+        $status = & git status --porcelain 2>$null
+        if ($LASTEXITCODE -ne 0) { return 'unknown' }
+        if ($status -or $cosmosSkew) { return "$head+dirty" }
+        return "$head"
+    } catch {
+        return 'unknown'
+    }
+}
+
+# The release tag, such as v1.0.0, of a clean checkout of exactly that tag; '' for any other build.
+function Get-ReleaseTag([string] $BuildId) {
+    if ($BuildId -match '\+dirty$|^unknown$') { return '' }
+    $tags = @(& git tag --points-at HEAD)
+    if ($LASTEXITCODE -ne 0) { throw "git tag --points-at HEAD failed with exit code $LASTEXITCODE." }
+    if ($tags.Count -eq 0) { return '' }
+    return $tags[0].Trim()
+}
+
+# assets/version.rc gives clipmos.exe a version resource from this header. A release tag such as
+# v1.2.3-beta.1 gives 1,2,3,0 and its own text; any other build is 0,0,0,0, named by its build ID.
+function Write-VersionHeader([string] $BuildId, [string] $Version) {
+    $number = '0,0,0,0'
+    $text = "dev $BuildId"
+    if ($Version -match '^(\d+)\.(\d+)\.(\d+)') {
+        $number = "$($Matches[1]),$($Matches[2]),$($Matches[3]),0"
+        $text = $Version
+    }
+    $header = "#define CLIPMOS_VERSION_NUMBER $number`r`n#define CLIPMOS_VERSION_TEXT `"$text`"`r`n"
+    [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'build/version.h'), $header)
+}
+
+# Builds clipmos.exe and puts the pinned libmpv beside it, where the app loads it from.
+function Build-App([string] $Output = 'build/clipmos.exe', [switch] $AsRelease) {
+    $buildId = Get-BuildId
+    $version = (Get-ReleaseTag $buildId) -replace '^v', ''
+    Write-VersionHeader $buildId $version
     # cosmos:platform links the notification and WebView2 bridges from the Cosmos checkout.
     Build-CosmosNative $cosmosRoot
-    [string[]] $mode = if ($Release) { @('-o:speed', '-subsystem:windows') } else { @('-debug', '-subsystem:console') }
-    Invoke-Odin build src '-out:build/clipmos.exe' @mode @flags @resource
+    $outDir = Split-Path $Output
+    if ($outDir) { New-Item -ItemType Directory -Force $outDir | Out-Null }
+    $opt = $Release -or $AsRelease
+    [string[]] $mode = if ($opt) { @('-o:speed', '-subsystem:windows') } else { @('-debug', '-subsystem:console') }
+    Invoke-Odin build src "-out:$Output" @mode @flags @resource
     $dll = Install-Libmpv $PSScriptRoot
-    $copy = Join-Path 'build' (Split-Path $dll -Leaf)
+    $copy = Join-Path $outDir (Split-Path $dll -Leaf)
     if (-not (Test-Path -LiteralPath $copy) -or
         (Get-Item -LiteralPath $copy).LastWriteTimeUtc -lt (Get-Item -LiteralPath $dll).LastWriteTimeUtc) {
-        Copy-Item -LiteralPath $dll -Destination build/ -Force
+        Copy-Item -LiteralPath $dll -Destination $outDir -Force
     }
+}
+
+# Stages a distributable release package under build/package/Clipmos and zips it with a SHA-256 file.
+function Build-Package {
+    Build-App 'build/release/clipmos.exe' -AsRelease
+    $buildId = Get-BuildId
+    $stage = 'build/package/Clipmos'
+    if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+    New-Item -ItemType Directory -Force $stage | Out-Null
+    Copy-Item -LiteralPath 'build/release/clipmos.exe' -Destination "$stage/clipmos.exe"
+    Copy-Item -LiteralPath 'build/release/libmpv-2.dll' -Destination "$stage/libmpv-2.dll"
+    Copy-Item -LiteralPath 'tools/install.ps1' -Destination "$stage/install.ps1"
+    Copy-Item -LiteralPath 'tools/uninstall.ps1' -Destination "$stage/uninstall.ps1"
+    [IO.File]::WriteAllText((Join-Path $PWD "$stage/build.txt"), "$buildId`r`n")
+    # install.ps1 installs exactly what this list names, so the stage above is the one file list.
+    $stageRoot = (Resolve-Path -LiteralPath $stage).Path
+    $manifest = @(Get-ChildItem -LiteralPath $stageRoot -Recurse -File |
+        ForEach-Object { $_.FullName.Substring($stageRoot.Length + 1) } |
+        Where-Object { $_ -ne 'install.ps1' } | Sort-Object)
+    [IO.File]::WriteAllText((Join-Path $stageRoot 'files.txt'), (($manifest | ForEach-Object { "$_`r`n" }) -join ''))
+    $label = Get-ReleaseTag $buildId
+    if (-not $label) { $label = $buildId }
+    $archive = "build/Clipmos-$label-windows-x64.zip"
+    $archivePath = Join-Path $PWD $archive
+    Remove-Item -LiteralPath $archivePath -Force -ErrorAction SilentlyContinue
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    # IncludeBaseDirectory = $true puts the Clipmos/ folder inside the ZIP, matching Compress-Archive.
+    [IO.Compression.ZipFile]::CreateFromDirectory($stageRoot, $archivePath, [IO.Compression.CompressionLevel]::Optimal, $true)
+    $stream = [IO.File]::OpenRead($archivePath)
+    try {
+        $sha256 = [Security.Cryptography.SHA256]::Create()
+        $hash = -join ($sha256.ComputeHash($stream) | ForEach-Object { $_.ToString('x2') })
+    } finally { $stream.Dispose() }
+    [IO.File]::WriteAllText("$archivePath.sha256", "$hash  $(Split-Path $archive -Leaf)`r`n")
+    Write-Output "Package: $archive"
 }
 
 switch ($Task) {
@@ -79,6 +158,11 @@ switch ($Task) {
         }
     }
     'build' { Build-App }
+    'package' { Build-Package }
+    'install' {
+        Build-Package
+        & 'build/package/Clipmos/install.ps1'
+    }
     'run' {
         Build-App
         # PowerShell does not wait for a Windows-subsystem executable it starts directly; piping its
