@@ -6,6 +6,7 @@ import "core:strings"
 import "core:testing"
 import "core:time"
 import "clipmos:audiolib"
+import "clipmos:process"
 
 // A fixed uuid prefix for files the tests place as if a download had left them.
 @(private = "file")
@@ -59,7 +60,7 @@ youtube_argv_is_exact :: proc(t: ^testing.T) {
 	argv := audiolib.youtube_argv(`C:\cache\audio_cache`, "https://youtu.be/abc", ID)
 	defer audiolib.argv_destroy(argv)
 	expected := [?]string {
-		"yt-dlp",
+		process.tool_path(.Yt_Dlp),
 		"-x",
 		"--audio-format",
 		"mp3",

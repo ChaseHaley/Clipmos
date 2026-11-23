@@ -12,7 +12,8 @@ import "clipmos:process"
 @(private)
 ffmpeg_argv :: proc(allocator: runtime.Allocator) -> [dynamic]string {
 	argv := make([dynamic]string, allocator)
-	append(&argv, "ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1")
+	append(&argv, process.tool_path(.Ffmpeg), "-y", "-hide_banner", "-loglevel", "error", "-nostats")
+	append(&argv, "-progress", "pipe:1")
 	return argv
 }
 

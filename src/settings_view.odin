@@ -23,16 +23,17 @@ SETTINGS_HEADER_H :: 28
 SETTINGS_FOOTER_MARGIN :: 6
 SETTINGS_FOOTER_GAP :: 8
 
-// Which folder field a running folder dialog fills.
+// Which path field a running file dialog fills.
 Settings_Pick_Target :: enum {
+	Obs_Exe,
 	Buffer_Dir,
 	Clips_Dir,
 }
 
 /*
 The settings panel's draft. Numbers are edited as text so they can be cleared and retyped (E15); the
-draft is built from the config on open and discarded on Cancel. A folder dialog runs on its own thread
-and is polled each pass.
+draft is built from the config on open and discarded on Cancel. A file dialog runs on its own thread and
+is polled each pass.
 */
 Settings_View :: struct {
 	open:             bool,
@@ -47,6 +48,7 @@ Settings_View :: struct {
 	obs_port:         Field,
 	obs_password:     Field,
 	copy_limit:       Field,
+	obs_exe_path:     Field,
 	buffer_dir:       Field,
 	clips_dir:        Field,
 	pick:             ^platform.File_Pick,
@@ -80,6 +82,7 @@ settings_open :: proc(a: ^App) {
 	field_set(&s.obs_port, fmt.tprintf("%d", c.obs_port))
 	field_set(&s.obs_password, c.obs_password)
 	field_set(&s.copy_limit, fmt.tprintf("%d", c.copy_limit_mb))
+	field_set(&s.obs_exe_path, c.obs_exe_path)
 	field_set(&s.buffer_dir, c.buffer_dir)
 	field_set(&s.clips_dir, c.clips_dir)
 	s.open = true
@@ -91,14 +94,14 @@ settings_is_open :: proc(a: ^App) -> bool {
 	return a.settings.open
 }
 
-// Puts the folder a Browse dialog chose into its field once the dialog closes (none = cancelled).
+// Puts the path a Browse dialog chose into its field once the dialog closes (none = cancelled).
 settings_poll :: proc(a: ^App) {
 	s := &a.settings
 	if s.pick == nil {return}
 	paths, finished := platform.file_pick_finished(s.pick)
 	if !finished {return}
 	if len(paths) > 0 {
-		field_set(s.pick_target == .Buffer_Dir ? &s.buffer_dir : &s.clips_dir, paths[0])
+		field_set(settings_pick_field(s, s.pick_target), paths[0])
 	}
 	platform.file_pick_destroy(s.pick)
 	s.pick = nil
@@ -128,7 +131,7 @@ settings_draw :: proc(a: ^App) {
 	}
 
 	width := min(dp(a, SETTINGS_WIDTH), math.round(f32(a.width) * SETTINGS_MAX_FRACTION))
-	body_h := 2 * dp(a, SETTINGS_CHECK_H) + 7 * settings_field_h(a) + 8 * dp(a, SETTINGS_GRID_GAP)
+	body_h := 2 * dp(a, SETTINGS_CHECK_H) + 8 * settings_field_h(a) + 9 * dp(a, SETTINGS_GRID_GAP)
 	height := 2 * dp(a, SETTINGS_PAD_Y) + dp(a, SETTINGS_HEADER_H) + 2 * dp(a, SETTINGS_GAP) + body_h
 	height += dp(a, SETTINGS_FOOTER_MARGIN) + dp(a, SETTINGS_CONTROL_H)
 	panel := Rect {
@@ -208,11 +211,15 @@ settings_draw :: proc(a: ^App) {
 	_ = cut_top(&content, grid_gap)
 
 	row = cut_top(&content, field_h)
-	settings_folder_field(a, "settings.buffer_dir", row, "Rolling Buffer Folder", .Buffer_Dir, &submit)
+	settings_path_field(a, "settings.obs_exe_path", row, "OBS Executable", .Obs_Exe, &submit)
 	_ = cut_top(&content, grid_gap)
 
 	row = cut_top(&content, field_h)
-	settings_folder_field(a, "settings.clips_dir", row, "Saved Clips Folder", .Clips_Dir, &submit)
+	settings_path_field(a, "settings.buffer_dir", row, "Rolling Buffer Folder", .Buffer_Dir, &submit)
+	_ = cut_top(&content, grid_gap)
+
+	row = cut_top(&content, field_h)
+	settings_path_field(a, "settings.clips_dir", row, "Saved Clips Folder", .Clips_Dir, &submit)
 
 	footer := Rect {
 		panel.x + dp(a, SETTINGS_PAD_X),
@@ -259,9 +266,12 @@ settings_field :: proc(
 	if submitted {submit^ = true}
 }
 
-// A folder path field with a Browse button that opens a folder dialog for it; Enter sets `submit`.
+/*
+A path field with a Browse button: the OBS executable's opens a dialog for one program (starting in the
+folder of the typed path), the folders' a folder dialog. Enter sets `submit`.
+*/
 @(private = "file")
-settings_folder_field :: proc(
+settings_path_field :: proc(
 	a: ^App,
 	key: string,
 	r: Rect,
@@ -270,7 +280,7 @@ settings_folder_field :: proc(
 	submit: ^bool,
 ) {
 	s := &a.settings
-	f := target == .Buffer_Dir ? &s.buffer_dir : &s.clips_dir
+	f := settings_pick_field(s, target)
 	r := r
 	label_rect := cut_top(&r, dp(a, SETTINGS_LABEL_H))
 	text(a, label_rect, label, .Small, palette(a).muted)
@@ -280,17 +290,36 @@ settings_folder_field :: proc(
 	_, submitted := text_field(a, id_of(key), r, f, "")
 	if submitted {submit^ = true}
 	if button(a, id_of(key, 1), browse_rect, "Browse", .Normal, .Folder, enabled = s.pick == nil) {
-		options := platform.File_Pick_Options {
-			mode      = .Folder,
-			directory = field_text(f),
+		options := platform.File_Pick_Options{mode = .Folder, directory = field_text(f)}
+		filters := [?]platform.File_Filter{{"Programs", "*.exe"}}
+		failure := "Could not open the folder dialog"
+		if target == .Obs_Exe {
+			path := strings.trim_space(field_text(f))
+			slash := strings.last_index_any(path, `\/`)
+			options = {mode = .Open, filters = filters[:], directory = path[:max(slash, 0)]}
+			failure = "Could not open the file dialog"
 		}
 		s.pick = platform.file_pick_start(&a.desktop, a.window, options)
 		s.pick_target = target
-		if s.pick == nil {notify(a, .Error, "Could not open the folder dialog")}
+		if s.pick == nil {notify(a, .Error, failure)}
 	}
 }
 
-// Closes the panel and drops the draft; a folder dialog still open is closed with it.
+// The draft field a Browse dialog for `target` fills.
+@(private = "file")
+settings_pick_field :: proc(s: ^Settings_View, target: Settings_Pick_Target) -> ^Field {
+	switch target {
+	case .Obs_Exe:
+		return &s.obs_exe_path
+	case .Buffer_Dir:
+		return &s.buffer_dir
+	case .Clips_Dir:
+		return &s.clips_dir
+	}
+	return nil
+}
+
+// Closes the panel and drops the draft; a file dialog still open is closed with it.
 @(private = "file")
 settings_close :: proc(a: ^App) {
 	s := &a.settings
@@ -352,6 +381,7 @@ settings_save :: proc(a: ^App) {
 	)
 	c.obs_host = field_text(&s.obs_host)
 	c.obs_password = field_text(&s.obs_password)
+	c.obs_exe_path = strings.trim_space(field_text(&s.obs_exe_path))
 	c.buffer_dir = strings.trim_space(field_text(&s.buffer_dir))
 	c.clips_dir = strings.trim_space(field_text(&s.clips_dir))
 	if services_save_config(a, c) {settings_close(a)}
@@ -369,7 +399,7 @@ settings_parse_int :: proc(text: string, current, lo, hi: int) -> int {
 
 // Every text field of the draft, for teardown.
 @(private = "file")
-settings_fields :: proc(s: ^Settings_View) -> [11]^Field {
+settings_fields :: proc(s: ^Settings_View) -> [12]^Field {
 	return {
 		&s.watched_games,
 		&s.auto_stop_delay,
@@ -380,6 +410,7 @@ settings_fields :: proc(s: ^Settings_View) -> [11]^Field {
 		&s.obs_port,
 		&s.obs_password,
 		&s.copy_limit,
+		&s.obs_exe_path,
 		&s.buffer_dir,
 		&s.clips_dir,
 	}

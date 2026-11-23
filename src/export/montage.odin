@@ -305,7 +305,7 @@ so the encode reports the real problem. Strings are allocated with `scratch`.
 @(private)
 source_info :: proc(path: string, cancel: ^bool, scratch: runtime.Allocator) -> Source_Info {
 	argv := []string {
-		"ffprobe",
+		process.tool_path(.Ffprobe),
 		"-v",
 		"error",
 		"-show_entries",

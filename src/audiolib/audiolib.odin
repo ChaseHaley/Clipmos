@@ -230,7 +230,7 @@ slice and every string in it are allocated with `allocator`; argv_destroy frees 
 */
 youtube_argv :: proc(dir, url, id: string, allocator := context.allocator) -> []string {
 	fixed := [?]string {
-		"yt-dlp",
+		process.tool_path(.Yt_Dlp),
 		"-x",
 		"--audio-format",
 		"mp3",

@@ -2,6 +2,7 @@ package main
 
 import "base:runtime"
 import "core:fmt"
+import "core:strings"
 import "core:thread"
 import "core:time"
 import "clipmos:buffer"
@@ -25,7 +26,9 @@ SERVICES_SESSION_SCOPE_MS :: 2000
 /*
 The UI thread's side of the background services: the inbox batches it drains each pass, the debounce
 deadlines of the two JSON files it persists, the clips refresh timer, and the CS2 GSI installer, which
-runs on a short thread of its own because finding Steam reads the registry and the disk.
+runs on a short thread of its own because finding Steam reads the registry and the disk. The installer
+runs once at startup when cs2.exe is watched (writing the cfg only when missing or stale) and again on
+every click of the top bar's CS2 GSI button.
 */
 Services :: struct {
 	waker:            host.Waker,
@@ -46,23 +49,28 @@ Services :: struct {
 	install:          Services_Install,
 }
 
-// The installer thread and the inbox its one result comes back through.
+// The installer thread and the inbox its one result comes back through. `auto` marks the startup run,
+// which only writes a missing or stale cfg and stays quiet when there is nothing to do.
 Services_Install :: struct {
 	thread:  ^thread.Thread,
 	port:    int,
+	auto:    bool,
 	results: host.Inbox(Services_Install_Result),
 }
 
-// The installer's outcome: `message` is the toast text (owned), `ok` picks its kind.
+// The installer's outcome: `message` is the toast text (owned), `ok` picks its kind, and a `quiet` result
+// (the startup run found no CS2 or an up-to-date cfg) is dropped without a toast.
 Services_Install_Result :: struct {
 	message: string,
 	ok:      bool,
+	quiet:   bool,
 }
 
 /*
 Starts the recorder service and the GSI server when the app runs with services (headless tests run
 without them). A GSI port that cannot be bound leaves the app running: the server posts a status whose
-bind_error the top bar shows.
+bind_error the top bar shows. With cs2.exe among the watched games, the installer then makes sure CS2's
+GSI cfg is installed and current.
 */
 services_init :: proc(a: ^App) {
 	s := &a.services
@@ -79,6 +87,12 @@ services_init :: proc(a: ^App) {
 		notify(a, .Error, "Could not start the recorder service")
 	}
 	a.gsi_running = gsi.server_start(&a.gsi_server, a.config.gsi_port, a.config.multikill_window_secs, s.waker)
+	for game in a.config.watched_games {
+		if strings.equal_fold(game, "cs2.exe") {
+			services_install_start(a, true)
+			break
+		}
+	}
 }
 
 /*
@@ -230,19 +244,9 @@ services_set_auto :: proc(a: ^App, enabled: bool) {
 }
 
 // Writes the CS2 GSI cfg on a short thread (it searches the registry and Steam libraries) and toasts the
-// result when it comes back. A click while an install runs is ignored.
+// result when it comes back. A click while an install runs (the startup one included) is ignored.
 services_install_gsi :: proc(a: ^App) {
-	install := &a.services.install
-	if install.thread != nil {return}
-	install.port = a.config.gsi_port
-	install.thread = thread.create(services_install_run)
-	if install.thread == nil {
-		notify(a, .Error, "Could not start the CS2 GSI installer")
-		return
-	}
-	install.thread.data = install
-	install.thread.init_context = context
-	thread.start(install.thread)
+	services_install_start(a, false)
 }
 
 /*
@@ -542,7 +546,9 @@ services_install_poll :: proc(a: ^App) {
 	results := make([dynamic]Services_Install_Result, context.temp_allocator)
 	_ = host.inbox_take(&install.results, &results)
 	for &result in results {
-		notify(a, result.ok ? Notice_Kind.Success : Notice_Kind.Error, result.message)
+		if !result.quiet {
+			notify(a, result.ok ? Notice_Kind.Success : Notice_Kind.Error, result.message)
+		}
 		services_install_result_destroy(&result)
 	}
 	if install.thread != nil {
@@ -552,12 +558,31 @@ services_install_poll :: proc(a: ^App) {
 	}
 }
 
+// Starts the installer thread unless one is running: `auto` ensures the cfg (startup), otherwise it is
+// always written (button).
+@(private = "file")
+services_install_start :: proc(a: ^App, auto: bool) {
+	install := &a.services.install
+	if install.thread != nil {return}
+	install.port = a.config.gsi_port
+	install.auto = auto
+	install.thread = thread.create(services_install_run)
+	if install.thread == nil {
+		notify(a, .Error, "Could not start the CS2 GSI installer")
+		return
+	}
+	install.thread.data = install
+	install.thread.init_context = context
+	thread.start(install.thread)
+}
+
 @(private = "file")
 services_install_result_destroy :: proc(result: ^Services_Install_Result) {
 	delete(result.message)
 }
 
-// The installer thread: writes the cfg and posts the message gsi returns (the installed path or the error).
+// The installer thread: writes the cfg (or, for the startup run, ensures it) and posts the message gsi
+// returns (the installed path or the error); a startup run with nothing to do posts a quiet result.
 @(private = "file")
 services_install_run :: proc(t: ^thread.Thread) {
 	install := (^Services_Install)(t.data)
@@ -567,10 +592,20 @@ services_install_run :: proc(t: ^thread.Thread) {
 	defer runtime.default_temp_allocator_destroy(&temp)
 	context.temp_allocator = runtime.default_temp_allocator(&temp)
 
-	message, ok := gsi.install_cs2_cfg(install.port)
-	result := Services_Install_Result {
-		message = message,
-		ok      = ok,
+	result: Services_Install_Result
+	if install.auto {
+		outcome, message := gsi.ensure_cs2_cfg(install.port)
+		result = Services_Install_Result {
+			message = message,
+			ok      = outcome != .Failed,
+			quiet   = outcome == .No_Cs2 || outcome == .Up_To_Date,
+		}
+	} else {
+		message, ok := gsi.install_cs2_cfg(install.port)
+		result = Services_Install_Result {
+			message = message,
+			ok      = ok,
+		}
 	}
 	if host.inbox_push(&install.results, result) != nil {services_install_result_destroy(&result)}
 }

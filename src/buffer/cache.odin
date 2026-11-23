@@ -158,7 +158,7 @@ prints "N/A"). Scratch comes from context.allocator and is freed before it retur
 */
 probe_duration :: proc(path: string) -> (secs: f64, ok: bool) {
 	argv := []string {
-		"ffprobe",
+		process.tool_path(.Ffprobe),
 		"-v",
 		"error",
 		"-show_entries",

@@ -1,7 +1,8 @@
 # Installs or updates Clipmos for the current user at %LOCALAPPDATA%\Programs\Clipmos and creates a
 # Start menu shortcut that stays valid across versions (so you can pin it once).
 #
-# Run from an extracted release ZIP or from build/package/Clipmos (or via ./build.ps1 install).
+# Run from an extracted release ZIP or from build/package/Clipmos (or via ./build.ps1 install). In an
+# extracted ZIP, double-clicking "Install Clipmos.cmd" runs this script without changing the execution policy.
 # A running Clipmos keeps running the files it started with; restarting it starts the new ones.
 [CmdletBinding()]
 param(

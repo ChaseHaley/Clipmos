@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:os"
 import "core:strings"
 import win "core:sys/windows"
+import "clipmos:winreg"
 
 // The file name Clipmos installs, and the prototype's leftover that posts to the same port.
 CFG_FILE_NAME :: "gamestate_integration_clipmos.cfg"
@@ -108,16 +109,16 @@ steam_roots :: proc(allocator := context.allocator) -> [dynamic]string {
 	roots := make([dynamic]string, allocator)
 	Registry_Value :: struct {
 		key:     win.HKEY,
-		sub_key: win.wstring,
-		value:   win.wstring,
+		sub_key: string,
+		value:   string,
 	}
 	values := [?]Registry_Value {
-		{win.HKEY_CURRENT_USER, win.L(`Software\Valve\Steam`), win.L("SteamPath")},
-		{win.HKEY_LOCAL_MACHINE, win.L(`SOFTWARE\WOW6432Node\Valve\Steam`), win.L("InstallPath")},
-		{win.HKEY_LOCAL_MACHINE, win.L(`SOFTWARE\Valve\Steam`), win.L("InstallPath")},
+		{win.HKEY_CURRENT_USER, `Software\Valve\Steam`, "SteamPath"},
+		{win.HKEY_LOCAL_MACHINE, `SOFTWARE\WOW6432Node\Valve\Steam`, "InstallPath"},
+		{win.HKEY_LOCAL_MACHINE, `SOFTWARE\Valve\Steam`, "InstallPath"},
 	}
 	for v in values {
-		if text, ok := registry_string(v.key, v.sub_key, v.value); ok {
+		if text, ok := winreg.read_string(v.key, v.sub_key, v.value, context.temp_allocator); ok {
 			add_unique(&roots, normalize_dir(text))
 		}
 	}
@@ -206,20 +207,4 @@ add_unique :: proc(list: ^[dynamic]string, path: string) {
 		if strings.equal_fold(existing, path) {return}
 	}
 	append(list, strings.clone(path, list.allocator))
-}
-
-// Reads a REG_SZ value; the text is allocated with the temp allocator.
-@(private)
-registry_string :: proc(key: win.HKEY, sub_key, value: win.wstring) -> (text: string, ok: bool) {
-	size: win.DWORD
-	if win.RegGetValueW(key, sub_key, value, win.RRF_RT_REG_SZ, nil, nil, &size) != 0 || size == 0 {
-		return "", false
-	}
-	buffer := make([]u16, int(size / 2) + 1, context.temp_allocator)
-	size = win.DWORD(len(buffer) * 2)
-	if win.RegGetValueW(key, sub_key, value, win.RRF_RT_REG_SZ, nil, raw_data(buffer), &size) != 0 {
-		return "", false
-	}
-	converted, err := win.wstring_to_utf8(win.wstring(raw_data(buffer)), -1, context.temp_allocator)
-	return converted, err == nil && converted != ""
 }

@@ -269,7 +269,7 @@ montage_is_lossless_matrix :: proc(t: ^testing.T) {
 single_segment_clip_argv_is_exact :: proc(t: ^testing.T) {
 	argv := export.clip_single_argv(`C:\buf\seg one.mp4`, 1.5, 3.25, `C:\clips\out.mp4`, context.temp_allocator)
 	want := []string {
-		"ffmpeg",
+		process.tool_path(.Ffmpeg),
 		"-y",
 		"-hide_banner",
 		"-loglevel",

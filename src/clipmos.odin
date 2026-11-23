@@ -135,6 +135,7 @@ app_init :: proc(a: ^App, driver: render.Driver, options: App_Options) -> bool {
 
 	a.config = config.config_load(a.paths)
 	config.ensure_dirs(a.config, a.paths)
+	if a.options.services {onboarding_autodetect(a)}
 	events.store_load(&a.event_store, a.paths.events_file)
 	montage.montage_init(&a.montage)
 	montage.montage_load(&a.montage, a.paths.montage_file)

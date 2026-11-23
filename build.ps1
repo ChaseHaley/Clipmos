@@ -120,13 +120,15 @@ function Build-Package {
     Copy-Item -LiteralPath 'build/release/clipmos.exe' -Destination "$stage/clipmos.exe"
     Copy-Item -LiteralPath 'build/release/libmpv-2.dll' -Destination "$stage/libmpv-2.dll"
     Copy-Item -LiteralPath 'tools/install.ps1' -Destination "$stage/install.ps1"
+    Copy-Item -LiteralPath 'tools/Install Clipmos.cmd' -Destination "$stage/Install Clipmos.cmd"
     Copy-Item -LiteralPath 'tools/uninstall.ps1' -Destination "$stage/uninstall.ps1"
     [IO.File]::WriteAllText((Join-Path $PWD "$stage/build.txt"), "$buildId`r`n")
-    # install.ps1 installs exactly what this list names, so the stage above is the one file list.
+    # install.ps1 installs exactly what this list names, so the stage above is the one file list. The two
+    # installer entry points stay in the package and are not installed.
     $stageRoot = (Resolve-Path -LiteralPath $stage).Path
     $manifest = @(Get-ChildItem -LiteralPath $stageRoot -Recurse -File |
         ForEach-Object { $_.FullName.Substring($stageRoot.Length + 1) } |
-        Where-Object { $_ -ne 'install.ps1' } | Sort-Object)
+        Where-Object { $_ -notin 'install.ps1', 'Install Clipmos.cmd' } | Sort-Object)
     [IO.File]::WriteAllText((Join-Path $stageRoot 'files.txt'), (($manifest | ForEach-Object { "$_`r`n" }) -join ''))
     $label = Get-ReleaseTag $buildId
     if (-not $label) { $label = $buildId }
