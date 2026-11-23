@@ -389,19 +389,7 @@ editor_inspector_draw :: proc(a: ^App, r: Rect) {
 		_ = cut_top(&inner, gap)
 
 		text(a, cut_top(&inner, dp(a, EDITOR_CAPTION_H)), "Speed", .Caption, pal.muted)
-		chips := cut_top(&inner, dp(a, EDITOR_CHIP_H))
-		speeds := EDITOR_SPEED_PRESETS
-		chip_w := (chips.width - small_gap * f32(len(speeds) - 1)) / f32(len(speeds))
-		for speed, i in speeds {
-			chip := cut_left(&chips, chip_w)
-			_ = cut_left(&chips, small_gap)
-			// A custom speed highlights no preset.
-			if button(a, id_of("editor.speed", i), chip, editor_speed_label(speed), .Chip,
-				   selected = part.speed == speed) {
-				montage.set_speed(&a.montage, part.id, speed)
-				montage_changed(a)
-			}
-		}
+		editor_speed_chips_draw(a, &inner, part.id, part.speed)
 		_ = cut_top(&inner, small_gap)
 		editor_speed_fine_draw(a, cut_top(&inner, dp(a, EDITOR_ROW_H)), part.id)
 		_ = cut_top(&inner, gap)
@@ -604,5 +592,50 @@ editor_master_popup_draw :: proc(a: ^App) {
 	pressed := a.ui.mouse_pressed != {}
 	if pressed && !rect_contains(panel, a.ui.pointer) && !rect_contains(e.master_anchor, a.ui.pointer) {
 		e.master_open = false
+	}
+}
+
+// The speed preset chips, each as wide as its label so none is ever cut short. When the seven do not fit the
+// inspector, they drop the trailing "x" (the speed field beside the slider shows it); when they still do not
+// fit, they wrap onto a second row. A custom speed highlights no preset.
+@(private = "file")
+editor_speed_chips_draw :: proc(a: ^App, area: ^Rect, id: u64, current: f64) {
+	speeds := EDITOR_SPEED_PRESETS
+	labels: [len(speeds)]string
+	widths: [len(speeds)]f32
+	small_gap := dp(a, 4)
+	fits := false
+	for with_unit in ([2]bool{true, false}) {
+		total := small_gap * f32(len(speeds) - 1)
+		for speed, i in speeds {
+			labels[i] = editor_speed_label(speed) if with_unit else editor_speed_digits(speed)
+			widths[i] = button_width(a, labels[i], .None, .Chip)
+			total += widths[i]
+		}
+		if total <= area.width {
+			fits = true
+			break
+		}
+	}
+	row := cut_top(area, dp(a, EDITOR_CHIP_H))
+	if fits {
+		// The spare width goes to the chips evenly, so the row still spans the inspector.
+		spare := row.width - small_gap * f32(len(speeds) - 1)
+		for w in widths {spare -= w}
+		for &w in widths {w += spare / f32(len(speeds))}
+	}
+	x := row.x
+	for speed, i in speeds {
+		if x > row.x && x + widths[i] > row.x + row.width {
+			_ = cut_top(area, small_gap)
+			row = cut_top(area, dp(a, EDITOR_CHIP_H))
+			x = row.x
+		}
+		chip := Rect{x, row.y, min(widths[i], row.width), row.height}
+		x += widths[i] + small_gap
+		if button(a, id_of("editor.speed", i), chip, labels[i], .Chip, selected = current == speed) {
+			montage.set_speed(&a.montage, id, speed)
+			montage_changed(a)
+		}
 	}
 }
