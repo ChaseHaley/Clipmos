@@ -169,10 +169,11 @@ dock_status_text :: proc(a: ^App) -> string {
 }
 
 // dock_controls_row: play/pause, frame steps, Start clip, End clip, Add to Montage, Bookmark and the speed
-// chips on the left; Open Editor, Copy to clipboard, the hero Save Clip / Export Montage button and
-// fullscreen on the right (6.1). When the row is too narrow (the 1120 DIP minimum window), it compacts step
-// by step: the speed chips fold into one chip that cycles, Bookmark and Add to Montage become icons, then the
-// right labels shorten.
+// chips on the left; Open Editor, Copy to clipboard, the export quality picker, the hero Save Clip / Export
+// Montage button and fullscreen on the right (6.1). When the row is too narrow (the 1120 DIP minimum window),
+// it compacts step by step: the speed chips fold into one chip that cycles, Bookmark and Add to Montage
+// become icons, then the right labels shorten; the quality picker keeps its "Quality: " prefix only when
+// everything else fits at full size.
 @(private = "file")
 dock_controls_row :: proc(a: ^App, r: Rect) {
 	row := r
@@ -211,6 +212,10 @@ dock_controls_row :: proc(a: ^App, r: Rect) {
 	// Play, two frame steps and the speaker button, with the gaps after them, and the fullscreen and Copy
 	// buttons with theirs.
 	fixed := 4 * h + button_width(a, "Start clip") + button_width(a, "End clip") + 9 * gap + 2 * (h + gap)
+	// The quality picker beside the hero button, with its gap. It shows just the compression's name unless
+	// the row fits with its "Quality: " prefix too.
+	quality_w := export_quality_width(a, true)
+	fixed += quality_w + gap
 	slider_w := dp(a, DOCK_VOLUME_SLIDER) + gap
 	add_w := button_width(a, add_label, .Plus, .Primary)
 	mark_w := button_width(a, "Bookmark", .Bookmark)
@@ -230,9 +235,13 @@ dock_controls_row :: proc(a: ^App, r: Rect) {
 	mark_used := h if icon_mark else mark_w
 	icon_add := fixed + speed_w + volume_w + add_w + mark_used + editor_w + hero_w > room
 	add_used := h if icon_add else add_w
-	if fixed + speed_w + volume_w + add_used + mark_used + editor_w + hero_w > room {
+	used := fixed + speed_w + volume_w + add_used + mark_used + editor_w + hero_w
+	if used > room {
 		hero_label, hero_w, editor_label = hero_short, hero_short_w, editor_short
 	}
+	quality_long_w := export_quality_width(a, false)
+	quality_short := used + quality_long_w - quality_w > room
+	if !quality_short {quality_w = quality_long_w}
 
 	// Right group, from the right edge.
 	fullscreen := app_fullscreen(a)
@@ -247,6 +256,8 @@ dock_controls_row :: proc(a: ^App, r: Rect) {
 	if button(a, id_of("dock.export"), hero, hero_label, .Hero, .Scissors, hero_enabled, tooltip = "Ctrl+S") {
 		jobs_export_current(a, .Save)
 	}
+	_ = cut_right(&row, gap)
+	export_quality_button(a, id_of("dock.quality"), cut_right(&row, quality_w), quality_short, !modal)
 	_ = cut_right(&row, gap)
 	copy_tip := "Copy montage to clipboard (Ctrl+C)" if parts > 0 else "Copy clip to clipboard (Ctrl+C)"
 	if icon_button(a, id_of("dock.copy"), cut_right(&row, h), .Copy, copy_tip, hero_enabled) {

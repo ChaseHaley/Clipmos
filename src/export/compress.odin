@@ -1,0 +1,56 @@
+#+build windows
+package export
+
+/*
+How much a saved clip or montage is compressed. Original is the export as it always was: a lossless
+stream copy where possible, else a high-quality re-encode. Smaller and Compact always re-encode, at a
+lower constant quality with a capped bitrate and picture, for files that are quicker to share.
+*/
+Compression :: enum {
+	Original,
+	// Visually close to the source: up to 1080p, AAC 160k.
+	Smaller,
+	// For messaging apps: up to 720p and 60 fps, AAC 128k.
+	Compact,
+}
+
+// What a Compression re-encodes at; the zero value (Original) changes nothing.
+Compression_Preset :: struct {
+	// The constant quality: -cq for h264_nvenc, -crf for libx264.
+	quality:    int,
+	// The tallest output picture; a taller source is scaled down to it. 0 keeps the source's.
+	max_height: int,
+	// The highest output frame rate as ffmpeg takes it ("60"); "" keeps the source's.
+	max_fps:    string,
+	// The video bitrate cap in kbit/s, so busy moments do not balloon the file.
+	max_kbps:   int,
+	audio_kbps: int,
+}
+
+// The re-encode settings of `c`; Original gives the zero value.
+compression_preset :: proc(c: Compression) -> Compression_Preset {
+	switch c {
+	case .Original:
+		return {}
+	case .Smaller:
+		return {quality = 27, max_height = 1080, max_kbps = 12_000, audio_kbps = 160}
+	case .Compact:
+		return {quality = 31, max_height = 720, max_fps = "60", max_kbps = 5_000, audio_kbps = 128}
+	}
+	return {}
+}
+
+// The height a re-encode at `c` scales a `source_height` picture to: the preset's cap when the source is
+// taller, else 0 (the source's own, also for an unknown source).
+compression_height :: proc(c: Compression, source_height: int) -> int {
+	limit := compression_preset(c).max_height
+	return limit if limit > 0 && source_height > limit else 0
+}
+
+// The frame rate a re-encode at `c` brings a source at ffprobe rate `fps` to: the preset's cap when the
+// source is faster, else `fps` itself ("" keeps an unknown source's timing). Not allocated.
+compression_fps :: proc(c: Compression, fps: string) -> string {
+	limit := compression_preset(c).max_fps
+	if limit == "" || fps == "" || rate_value(fps) <= rate_value(limit) {return fps}
+	return limit
+}

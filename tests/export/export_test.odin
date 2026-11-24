@@ -636,3 +636,223 @@ share_copy_fits_the_size_limit :: proc(t: ^testing.T) {
 	testing.expectf(t, strings.contains(tiny.message, "cannot fit"), "message %q", tiny.message)
 	testing.expect_value(t, file_count(t, req.clips_dir), 0)
 }
+
+// Whether `flag` is directly followed by `value` somewhere in `argv`.
+@(private = "file")
+has_pair :: proc(argv: []string, flag, value: string) -> bool {
+	for arg, i in argv[:max(len(argv) - 1, 0)] {
+		if arg == flag && argv[i + 1] == value {return true}
+	}
+	return false
+}
+
+@(private = "file")
+has_arg :: proc(argv: []string, value: string) -> bool {
+	for arg in argv {
+		if arg == value {return true}
+	}
+	return false
+}
+
+// At Original a re-encoded part keeps the exact argv it always had, for both encoders.
+@(test)
+original_part_encode_argv_is_unchanged :: proc(t: ^testing.T) {
+	pieces := []export.Piece{{path = `C:\buf\seg.mp4`, in_secs = 1.5, length_secs = 2, has_audio = true}}
+	for encoder in export.Encoder {
+		p := export.Part_Encode {
+			pieces  = pieces,
+			speed   = 1,
+			volume  = 1,
+			fps     = "60/1",
+			encoder = encoder,
+		}
+		argv := export.part_encode_argv(p, `C:\work\part_0.mp4`, context.temp_allocator)
+		codec, preset, quality_flag := "libx264", "veryfast", "-crf"
+		if encoder == .Nvenc {codec, preset, quality_flag = "h264_nvenc", "p4", "-cq"}
+		want := []string {
+			process.tool_path(.Ffmpeg),
+			"-y",
+			"-hide_banner",
+			"-loglevel",
+			"error",
+			"-nostats",
+			"-progress",
+			"pipe:1",
+			"-ss",
+			"1.500",
+			"-t",
+			"2.000",
+			"-i",
+			`C:\buf\seg.mp4`,
+			"-filter_complex",
+			export.part_filter(p, context.temp_allocator),
+			"-map",
+			"[v]",
+			"-map",
+			"[a]",
+			"-c:v",
+			codec,
+			"-preset",
+			preset,
+			quality_flag,
+			"20",
+			"-pix_fmt",
+			"yuv420p",
+			"-c:a",
+			"aac",
+			"-b:a",
+			"192k",
+			"-ar",
+			"48000",
+			"-movflags",
+			"+faststart",
+			`C:\work\part_0.mp4`,
+		}
+		if !testing.expectf(t, len(argv) == len(want), "%v: %d arguments, want %d", encoder, len(argv), len(want)) {
+			continue
+		}
+		for arg, i in argv {
+			testing.expectf(t, arg == want[i], "%v argument %d: got %q, want %q", encoder, i, arg, want[i])
+		}
+	}
+}
+
+// Smaller and Compact re-encode at their constant quality under a bitrate cap, with their audio rate; NVENC
+// gets no average bitrate so it honours -cq.
+@(test)
+compressed_part_encode_argv_sets_quality_caps_and_audio :: proc(t: ^testing.T) {
+	Vector :: struct {
+		compression:             export.Compression,
+		encoder:                 export.Encoder,
+		quality_flag, quality:   string,
+		maxrate, bufsize, audio: string,
+	}
+	vectors := []Vector {
+		{.Smaller, .X264, "-crf", "27", "12000k", "24000k", "160k"},
+		{.Smaller, .Nvenc, "-cq", "27", "12000k", "24000k", "160k"},
+		{.Compact, .X264, "-crf", "31", "5000k", "10000k", "128k"},
+		{.Compact, .Nvenc, "-cq", "31", "5000k", "10000k", "128k"},
+	}
+	pieces := []export.Piece{{path = `C:\buf\seg.mp4`, in_secs = 0, length_secs = 3, has_audio = true}}
+	for v in vectors {
+		p := export.Part_Encode {
+			pieces      = pieces,
+			speed       = 1,
+			volume      = 1,
+			fps         = export.compression_fps(v.compression, "144/1"),
+			encoder     = v.encoder,
+			compression = v.compression,
+			height      = export.compression_height(v.compression, 1440),
+		}
+		argv := export.part_encode_argv(p, `C:\work\part_0.mp4`, context.temp_allocator)
+		name := v.compression
+		flag, quality := v.quality_flag, v.quality
+		testing.expectf(t, has_pair(argv, flag, quality), "%v %v: no %s %s", name, v.encoder, flag, quality)
+		testing.expectf(t, has_pair(argv, "-maxrate", v.maxrate), "%v %v: maxrate", name, v.encoder)
+		testing.expectf(t, has_pair(argv, "-bufsize", v.bufsize), "%v %v: bufsize", name, v.encoder)
+		testing.expectf(t, has_pair(argv, "-b:a", v.audio), "%v %v: audio", name, v.encoder)
+		testing.expectf(t, has_pair(argv, "-b:v", "0") == (v.encoder == .Nvenc), "%v %v: -b:v", name, v.encoder)
+		codec := "h264_nvenc" if v.encoder == .Nvenc else "libx264"
+		testing.expectf(t, has_pair(argv, "-c:v", codec), "%v %v: codec", name, v.encoder)
+		testing.expect(t, has_arg(argv, "+faststart"))
+		filter := export.part_filter(p, context.temp_allocator)
+		want_scale := "scale=-2:1080" if v.compression == .Smaller else "scale=-2:720"
+		testing.expectf(t, strings.contains(filter, want_scale), "%v filter %q", name, filter)
+		want_fps := ",fps=144/1," if v.compression == .Smaller else ",fps=60,"
+		testing.expectf(t, strings.contains(filter, want_fps), "%v filter %q", name, filter)
+	}
+}
+
+// A compression caps the picture height and frame rate only when the source exceeds them.
+@(test)
+compression_caps_height_and_fps :: proc(t: ^testing.T) {
+	testing.expect_value(t, export.compression_height(.Original, 2160), 0)
+	testing.expect_value(t, export.compression_height(.Smaller, 1440), 1080)
+	testing.expect_value(t, export.compression_height(.Smaller, 1080), 0)
+	testing.expect_value(t, export.compression_height(.Compact, 1080), 720)
+	testing.expect_value(t, export.compression_height(.Compact, 480), 0)
+	testing.expect_value(t, export.compression_height(.Compact, 0), 0)
+	testing.expect_value(t, export.compression_fps(.Original, "240/1"), "240/1")
+	testing.expect_value(t, export.compression_fps(.Smaller, "240/1"), "240/1")
+	testing.expect_value(t, export.compression_fps(.Compact, "240/1"), "60")
+	testing.expect_value(t, export.compression_fps(.Compact, "60000/1001"), "60000/1001")
+	testing.expect_value(t, export.compression_fps(.Compact, "30/1"), "30/1")
+	testing.expect_value(t, export.compression_fps(.Compact, ""), "")
+}
+
+// A clip saved at Original is export_clip's lossless cut; at Compact it is re-encoded into a valid, smaller
+// MP4 of the same length, reporting progress throughout. Cancelling a compressed export leaves nothing.
+@(test)
+compressed_clip_export_is_smaller_and_valid :: proc(t: ^testing.T) {
+	dir, made := make_temp(t)
+	if !made {return}
+	defer os.remove_all(dir)
+	segments, generated := make_large_segment(t, dir)
+	if !generated {return}
+
+	lossless_req := export.Clip_Request{segments, BASE_MS, BASE_MS + 4000, "lossless", join(dir, "lossless")}
+	lossless := export.export_clip(lossless_req, nil, nil, nil)
+	defer export.result_destroy(&lossless)
+	if !testing.expectf(t, lossless.ok, "the lossless export failed: %s", lossless.message) {return}
+
+	original_req := export.Clip_Request{segments, BASE_MS, BASE_MS + 4000, "original", join(dir, "original")}
+	original := export.export_clip_with(original_req, {compression = .Original}, nil, nil, nil)
+	defer export.result_destroy(&original)
+	if !testing.expectf(t, original.ok, "the Original export failed: %s", original.message) {return}
+	testing.expect_value(t, original.saved.size, lossless.saved.size)
+
+	log := Progress_Log {
+		in_range  = true,
+		monotonic = true,
+	}
+	compact_req := export.Clip_Request{segments, BASE_MS, BASE_MS + 4000, "compact", join(dir, "compact")}
+	options := export.Montage_Options {
+		skip_nvenc  = true,
+		compression = .Compact,
+	}
+	compact := export.export_clip_with(compact_req, options, log_progress, &log, nil)
+	defer export.result_destroy(&compact)
+	if !testing.expectf(t, compact.ok, "the Compact export failed: %s", compact.message) {return}
+	filename := compact.saved.filename
+	testing.expectf(t, strings.has_suffix(filename, "_compact.mp4"), "filename %q", filename)
+	testing.expectf(
+		t,
+		compact.saved.size > 0 && compact.saved.size < original.saved.size,
+		"Compact is %d bytes, Original %d",
+		compact.saved.size,
+		original.saved.size,
+	)
+	got := media_duration(t, compact.saved.path)
+	testing.expectf(t, abs(got - 4) <= DURATION_SLACK, "duration %v, want 4", got)
+	types := stream_types(t, compact.saved.path)
+	testing.expectf(t, strings.contains(types, "video") && strings.contains(types, "audio"), "streams %q", types)
+	probe := []string {
+		"ffprobe",
+		"-v",
+		"error",
+		"-show_entries",
+		"format=format_name",
+		"-of",
+		"default=nw=1:nk=1",
+		compact.saved.path,
+	}
+	format, _ := run_tool(t, probe)
+	testing.expectf(t, strings.contains(format, "mp4"), "format %q", format)
+	testing.expect(t, log.calls > 0 && log.in_range && log.monotonic)
+	testing.expectf(t, log.last > 0.99, "final progress %v", log.last)
+	testing.expect_value(t, file_count(t, compact_req.clips_dir), 1)
+
+	cancel := false
+	cancel_log := Progress_Log {
+		in_range         = true,
+		monotonic        = true,
+		cancel_on_encode = true,
+		cancel           = &cancel,
+	}
+	cancelled_req := export.Clip_Request{segments, BASE_MS, BASE_MS + 4000, "cancelled", join(dir, "cancelled")}
+	cancelled := export.export_clip_with(cancelled_req, options, log_progress, &cancel_log, &cancel)
+	defer export.result_destroy(&cancelled)
+	testing.expect(t, cancel, "the encode stage started")
+	testing.expect(t, cancelled.cancelled && !cancelled.ok)
+	testing.expect_value(t, file_count(t, cancelled_req.clips_dir), 0)
+}

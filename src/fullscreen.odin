@@ -114,7 +114,7 @@ fullscreen_wanted :: proc(a: ^App, panel: Fullscreen_Panel) -> bool {
 	r := fullscreen_panel_rect(a, panel)
 	if u.pointer_inside && rect_contains(r, u.pointer) {return true}
 	if .Left in u.mouse_down && rect_contains(r, u.press_at[.Left].pos) {return true}
-	if panel == .Bottom && timeline_menu_is_open(a) {return true}
+	if panel == .Bottom && (timeline_menu_is_open(a) || a.export_quality.open) {return true}
 	return text_focused(a) || modal_open(a)
 }
 

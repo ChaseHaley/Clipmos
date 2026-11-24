@@ -18,6 +18,8 @@ shortcuts_frame :: proc(a: ^App) {
 		switch {
 		case timeline_menu_is_open(a):
 			timeline_menu_close(a)
+		case a.export_quality.open:
+			a.export_quality.open = false
 		case app_fullscreen(a):
 			app_toggle_fullscreen(a)
 		case viewer_previewing(a):

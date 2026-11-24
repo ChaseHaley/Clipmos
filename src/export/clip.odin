@@ -24,6 +24,36 @@ export_clip :: proc(
 	return clip_export(req, "clip", progress, user, cancel, allocator)
 }
 
+/*
+export_clip with options: a clip at any compression but Original (or at a bitrate) is re-encoded as a
+one-part montage at 1x with its own sound, falling back to "clip" for the name like export_clip; at
+Original it is export_clip's lossless cut. Blocks until done; `progress` and `cancel` may be nil. The
+Result's strings are allocated with `allocator`.
+*/
+export_clip_with :: proc(
+	req: Clip_Request,
+	options: Montage_Options,
+	progress: Progress_Proc,
+	user: rawptr,
+	cancel: ^bool,
+	allocator := context.allocator,
+) -> Result {
+	if options.compression == .Original && options.video_kbps <= 0 {
+		return clip_export(req, "clip", progress, user, cancel, allocator)
+	}
+	parts := [1]Part{{start_ms = req.start_ms, end_ms = req.end_ms, speed = 1}}
+	montage := Montage_Request {
+		segments    = req.segments,
+		parts       = parts[:],
+		title       = req.title,
+		clips_dir   = req.clips_dir,
+		clip_volume = 1,
+	}
+	encode := options
+	encode.fallback = "clip"
+	return export_montage_with(montage, encode, progress, user, cancel, allocator)
+}
+
 // export_clip with the title fallback as a parameter, so a one-part montage falls back to "montage".
 @(private)
 clip_export :: proc(

@@ -13,14 +13,18 @@ import "clipmos:process"
 // How export_montage_with runs; the zero value is what export_montage uses.
 Montage_Options :: struct {
 	// Encodes re-encoded montages with libx264 straight away instead of trying h264_nvenc first.
-	skip_nvenc: bool,
+	skip_nvenc:  bool,
 	// Re-encodes every part, even of a lossless montage, at this average video bitrate in kbit/s, scaled
 	// down when that bitrate is thin for the source picture (fit_height); 0 encodes at a constant quality.
-	video_kbps: int,
-	// The audio bitrate of re-encoded parts and the music mix in kbit/s; 0 means DEFAULT_AUDIO_KBPS.
-	audio_kbps: int,
+	video_kbps:  int,
+	// Without a bitrate, anything but Original re-encodes every part, even of a lossless montage, at the
+	// compression's quality, picture and frame rate caps (compression_preset).
+	compression: Compression,
+	// The audio bitrate of re-encoded parts and the music mix in kbit/s; 0 means the compression's, or
+	// DEFAULT_AUDIO_KBPS for Original.
+	audio_kbps:  int,
 	// The file name's fallback when the title gives none; "" means "montage".
-	fallback:   string,
+	fallback:    string,
 }
 
 // Stage weights relative to a re-encode, per second of output: stream copies and the audio-only
@@ -66,7 +70,7 @@ export_montage :: proc(
 }
 
 // export_montage with options (tests force libx264 so they pass on machines without NVENC; a copy for
-// sharing sets a bitrate).
+// sharing sets a bitrate; a save may ask for compression).
 export_montage_with :: proc(
 	req: Montage_Request,
 	options: Montage_Options,
@@ -78,7 +82,7 @@ export_montage_with :: proc(
 	if len(req.parts) == 0 {return failure(allocator, "Add at least one clip part to the montage")}
 	fallback := options.fallback != "" ? options.fallback : "montage"
 	has_music := music_present(req.music_path)
-	lossless := montage_is_lossless(req) && options.video_kbps <= 0
+	lossless := montage_is_lossless(req) && options.video_kbps <= 0 && options.compression == .Original
 	if len(req.parts) == 1 && lossless && !has_music {
 		part := req.parts[0]
 		clip := Clip_Request {
@@ -154,7 +158,7 @@ export_montage_with :: proc(
 			clamp(req.music_volume, 0, 2),
 			max(req.music_offset_secs, 0),
 			info.has_audio,
-			options.audio_kbps,
+			audio_kbps_for(options.audio_kbps, options.compression),
 			out_path,
 			scratch,
 		)
@@ -184,7 +188,8 @@ music_present :: proc(path: string) -> bool {
 Re-encodes every part into `prepared` with one encoder: h264_nvenc first (unless skipped) and, if any
 part fails with it, the whole set again with libx264, so the parts' streams always match for the
 copy concat. A bitrate in `options` applies to every part, at the height fit_height picks for the
-first source. `message` is the user-facing failure, allocated with `scratch`.
+first source; without one, the compression's caps apply to the first source's picture and frame rate.
+`message` is the user-facing failure, allocated with `scratch`.
 */
 @(private, require_results)
 encode_parts :: proc(
@@ -220,8 +225,9 @@ encode_parts :: proc(
 		}
 	}
 	first_info := infos[part_covers[0][0].path]
-	fps := first_info.fps
+	fps := compression_fps(options.compression, first_info.fps)
 	height := fit_height(first_info.width, first_info.height, rate_value(fps), options.video_kbps)
+	if options.video_kbps <= 0 {height = compression_height(options.compression, first_info.height)}
 	volume := clamp(req.clip_volume, 0, 2)
 	encoders := [2]Encoder{.Nvenc, .X264}
 	first := options.skip_nvenc ? 1 : 0
@@ -231,15 +237,16 @@ encode_parts :: proc(
 		for part, i in req.parts {
 			speed := part_speed(part)
 			encode := Part_Encode {
-				pieces     = pieces[i],
-				speed      = speed,
-				volume     = volume,
-				muted      = part.muted,
-				fps        = fps,
-				encoder    = encoder,
-				video_kbps = options.video_kbps,
-				audio_kbps = options.audio_kbps,
-				height     = height,
+				pieces      = pieces[i],
+				speed       = speed,
+				volume      = volume,
+				muted       = part.muted,
+				fps         = fps,
+				encoder     = encoder,
+				video_kbps  = options.video_kbps,
+				compression = options.compression,
+				audio_kbps  = options.audio_kbps,
+				height      = height,
 			}
 			stage := fmt.aprintf("Encoding part %d of %d", i + 1, len(req.parts), allocator = scratch)
 			expected := covers_secs(part_covers[i]) / speed

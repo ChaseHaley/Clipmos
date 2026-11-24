@@ -46,22 +46,24 @@ Encoder :: enum {
 
 // Everything one re-encoded montage part needs.
 Part_Encode :: struct {
-	pieces:     []Piece,
+	pieces:      []Piece,
 	// Already clamped to [MIN_SPEED, MAX_SPEED].
-	speed:      f64,
+	speed:       f64,
 	// Clip audio gain in [0, 2]; ignored when muted.
-	volume:     f64,
-	muted:      bool,
+	volume:      f64,
+	muted:       bool,
 	// The output frame rate as ffprobe reports it ("30/1"); "" keeps the source timing. Every part gets
 	// the same rate, so the parts' H.264 headers match for the stream-copy concat.
-	fps:        string,
-	encoder:    Encoder,
+	fps:         string,
+	encoder:     Encoder,
 	// The average video bitrate in kbit/s; 0 encodes at a constant quality instead.
-	video_kbps: int,
-	// The audio bitrate in kbit/s; 0 means DEFAULT_AUDIO_KBPS.
-	audio_kbps: int,
+	video_kbps:  int,
+	// The constant quality and bitrate cap when video_kbps is 0; Original keeps the high default quality.
+	compression: Compression,
+	// The audio bitrate in kbit/s; 0 means the compression's, or DEFAULT_AUDIO_KBPS at Original.
+	audio_kbps:  int,
 	// The output picture height; 0 keeps the source's.
-	height:     int,
+	height:      int,
 }
 
 // The audio bitrate of re-encoded parts and the music mix, in kbit/s, unless an export asks for another.
@@ -233,13 +235,30 @@ part_encode_argv :: proc(p: Part_Encode, out_path: string, allocator := context.
 		// Peaks may reach half again the average, so busy moments keep their detail.
 		append(&argv, "-b:v", kbps(p.video_kbps, allocator), "-maxrate", kbps(p.video_kbps * 3 / 2, allocator))
 		append(&argv, "-bufsize", kbps(p.video_kbps * 2, allocator))
+	} else if p.compression != .Original {
+		preset := compression_preset(p.compression)
+		quality := fmt.aprintf("%d", preset.quality, allocator = allocator)
+		append(&argv, p.encoder == .Nvenc ? "-cq" : "-crf", quality)
+		// Without an average bitrate h264_nvenc aims at its default one instead of the constant quality.
+		if p.encoder == .Nvenc {append(&argv, "-b:v", "0")}
+		append(&argv, "-maxrate", kbps(preset.max_kbps, allocator))
+		append(&argv, "-bufsize", kbps(preset.max_kbps * 2, allocator))
 	} else {
 		append(&argv, p.encoder == .Nvenc ? "-cq" : "-crf", "20")
 	}
-	audio := kbps(p.audio_kbps > 0 ? p.audio_kbps : DEFAULT_AUDIO_KBPS, allocator)
+	audio := kbps(audio_kbps_for(p.audio_kbps, p.compression), allocator)
 	append(&argv, "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", audio, "-ar", "48000")
 	append(&argv, "-movflags", "+faststart", out_path)
 	return argv[:]
+}
+
+// The audio bitrate in kbit/s an export encodes at: `requested` when set, else the compression's, else
+// DEFAULT_AUDIO_KBPS.
+@(private)
+audio_kbps_for :: proc(requested: int, c: Compression) -> int {
+	if requested > 0 {return requested}
+	preset := compression_preset(c)
+	return preset.audio_kbps > 0 ? preset.audio_kbps : DEFAULT_AUDIO_KBPS
 }
 
 /*

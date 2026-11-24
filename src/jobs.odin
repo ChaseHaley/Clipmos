@@ -64,7 +64,7 @@ Jobs :: struct {
 /*
 What an export needs from the UI, captured when the user asks for it, so edits made while it waits for
 OBS do not change what is exported. Strings and parts are owned. A copy goes to the clipboard folder and
-must fit `limit_bytes` (0 = any size).
+must fit `limit_bytes` (0 = any size); a save is compressed at `compression`.
 */
 Jobs_Plan :: struct {
 	kind:              Job_Kind,
@@ -77,6 +77,7 @@ Jobs_Plan :: struct {
 	music_volume:      f64,
 	music_offset_secs: f64,
 	limit_bytes:       i64,
+	compression:       export.Compression,
 }
 
 // A job handed to the worker; it owns everything in it.
@@ -221,7 +222,11 @@ jobs_export_current :: proc(a: ^App, target: Export_Target) {
 		music_offset_secs = a.montage.music_offset_secs,
 		parts             = make([dynamic]export.Part),
 	}
-	if target == .Copy {plan.limit_bytes = i64(a.config.copy_limit_mb) * 1_000_000}
+	if target == .Copy {
+		plan.limit_bytes = i64(a.config.copy_limit_mb) * 1_000_000
+	} else {
+		plan.compression = a.export_quality.compression
+	}
 	segments := services_segments(a)
 	if len(a.montage.parts) > 0 {
 		plan.kind = .Export_Montage
@@ -511,7 +516,7 @@ jobs_execute :: proc(w: ^Jobs_Worker, request: ^Jobs_Request) -> Jobs_Done {
 				title     = plan.title,
 				clips_dir = plan.clips_dir,
 			}
-			result = export.export_clip(req, jobs_progress, w, &w.cancel)
+			result = export.export_clip_with(req, {compression = plan.compression}, jobs_progress, w, &w.cancel)
 		case:
 			req := export.Montage_Request {
 				segments          = segments,
@@ -523,7 +528,10 @@ jobs_execute :: proc(w: ^Jobs_Worker, request: ^Jobs_Request) -> Jobs_Done {
 				music_volume      = plan.music_volume,
 				music_offset_secs = plan.music_offset_secs,
 			}
-			result = export.export_montage(req, jobs_progress, w, &w.cancel)
+			options := export.Montage_Options {
+				compression = plan.compression,
+			}
+			result = export.export_montage_with(req, options, jobs_progress, w, &w.cancel)
 		}
 		done.ok, done.cancelled = result.ok, result.cancelled
 		done.message = strings.clone(result.message)

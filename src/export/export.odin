@@ -5,7 +5,8 @@ folder with ffmpeg. A clip, and a montage whose parts all play at 1x with untouc
 stream-copied (lossless, cut at keyframes); any other montage re-encodes every part from the source
 segments with accurate seeking, then joins the parts and lays optional music under them. A copy for
 sharing (export_share) goes the same way into the folder it is given, re-encoded at the bitrate that
-fits when it has to stay under a size.
+fits when it has to stay under a size. A clip or montage saved at a Compression other than Original
+re-encodes every part at that compression's lower quality and picture size, for a smaller file.
 
 Exports run on the app's jobs thread: progress is reported through a Progress_Proc and a cancel
 flag stops the running ffmpeg. A failed or cancelled export deletes its partial output, and the

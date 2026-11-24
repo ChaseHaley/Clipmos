@@ -456,6 +456,7 @@ app_build :: proc(a: ^App) {
 	}
 	layer_push(a, full)
 	timeline_menu_draw(a)
+	export_quality_popup_draw(a)
 	layer_pop(a)
 	a.ui.in_modal = true
 	settings_draw(a)

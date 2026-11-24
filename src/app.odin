@@ -107,6 +107,8 @@ App :: struct {
 	topbar:           Topbar,
 	rails:            Rails,
 	fullscreen:       Fullscreen,      // fullscreen.odin
+	// The compression Save uses this session, Original each launch, and its picker's popup.
+	export_quality:   Export_Quality,
 }
 
 // Which list the lower half of the right rail shows.
