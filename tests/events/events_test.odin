@@ -481,3 +481,31 @@ visible_window_keeps_bookmarks_outside_the_buffer :: proc(t: ^testing.T) {
 		testing.expect_value(t, sessions[0].end_ms, newest)
 	}
 }
+
+@(test)
+kept_spans_survive_prune_clear_and_cap :: proc(t: ^testing.T) {
+	store: events.Store
+	defer events.store_destroy(&store)
+	kept := [][2]i64{{100, 200}}
+	events.store_set_kept(&store, kept)
+	for ts in ([]i64{50, 100, 150, 200, 250}) {events.store_add(&store, ev(ts, .Kill))}
+
+	// Pruning keeps the kept span's events (its end belongs to the next session).
+	events.store_prune_before(&store, 300)
+	if testing.expect_value(t, len(store.events), 2) {
+		testing.expect_value(t, store.events[0].timestamp_ms, 100)
+		testing.expect_value(t, store.events[1].timestamp_ms, 150)
+	}
+
+	// The cap counts and drops only events outside kept spans.
+	for i in 0 ..< events.STORE_CAP + 3 {events.store_add(&store, ev(1000 + i64(i), .Kill))}
+	testing.expect_value(t, len(store.events), events.STORE_CAP + 2)
+	testing.expect_value(t, store.events[0].timestamp_ms, 100)
+	testing.expect_value(t, store.events[2].timestamp_ms, 1003)
+
+	// Clear Buffer leaves them; deleting the session's range removes them.
+	events.store_clear(&store)
+	testing.expect_value(t, len(store.events), 2)
+	events.store_delete_range(&store, 100, 200)
+	testing.expect_value(t, len(store.events), 0)
+}

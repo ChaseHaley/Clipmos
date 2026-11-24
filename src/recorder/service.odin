@@ -51,6 +51,10 @@ Cmd_Delete_Range :: struct {
 Cmd_Split_Now :: struct {}
 // Posts a fresh snapshot without waiting for the next tick.
 Cmd_Rescan :: struct {}
+// Replaces the kept ranges that pruning and Clear Buffer spare (buffer.Kept); the ids are not used.
+Cmd_Set_Kept :: struct {
+	kept: []buffer.Kept,
+}
 
 // What the UI asks the service to do; `service_post` copies the strings and config it carries.
 Command :: union {
@@ -64,6 +68,7 @@ Command :: union {
 	Cmd_Delete_Range,
 	Cmd_Split_Now,
 	Cmd_Rescan,
+	Cmd_Set_Kept,
 }
 
 Notice_Kind :: enum {
@@ -179,6 +184,8 @@ Service :: struct {
 	cache_path:          string,
 	client:              obs.Client,
 	cache:               buffer.Probe_Cache,
+	// The kept ranges (ids empty) that pruning and Clear Buffer spare.
+	kept:                [dynamic]buffer.Kept,
 	detected_game:       string,
 	obs_process_running: bool,
 	// The last scene check while connected; the toast fires on each change to .Empty.
@@ -193,9 +200,10 @@ Service :: struct {
 }
 
 /*
-Starts the service thread with a copy of `cfg`, loading the probe cache from `paths.probe_cache_file`.
-Messages are allocated with `context.allocator`, which must stay usable until `service_stop`; the
-waker is run after each post. Returns false (and owns nothing) when the thread cannot start.
+Starts the service thread with a copy of `cfg` and of the `kept` ranges it spares from pruning, loading
+the probe cache from `paths.probe_cache_file`. Messages are allocated with `context.allocator`, which must
+stay usable until `service_stop`; the waker is run after each post. Returns false (and owns nothing) when
+the thread cannot start.
 */
 @(require_results)
 service_start :: proc(
@@ -204,6 +212,7 @@ service_start :: proc(
 	paths: config.Paths,
 	waker: host.Waker,
 	options: Options = {},
+	kept: []buffer.Kept = nil,
 ) -> bool {
 	s^ = {}
 	s.allocator = context.allocator
@@ -213,6 +222,8 @@ service_start :: proc(
 	if s.options.scene_check_every <= 0 {s.options.scene_check_every = DEFAULT_SCENE_CHECK_EVERY}
 	s.cfg = config.config_clone(cfg)
 	s.cache_path = strings.clone(paths.probe_cache_file)
+	s.kept = make([dynamic]buffer.Kept)
+	for k in kept {append(&s.kept, buffer.Kept{start_ms = k.start_ms, end_ms = k.end_ms})}
 	s.queue = make([dynamic]Command)
 	host.inbox_init(&s.inbox, waker)
 	buffer.cache_load(&s.cache, s.cache_path)
@@ -274,6 +285,7 @@ service_free :: proc(s: ^Service) {
 	buffer.cache_destroy(&s.cache)
 	config.config_destroy(&s.cfg)
 	delete(s.cache_path)
+	delete(s.kept)
 	delete(s.detected_game)
 	delete(s.scene_name)
 	s^ = {}
@@ -286,8 +298,18 @@ command_clone :: proc(cmd: Command, allocator: runtime.Allocator) -> Command {
 		return Cmd_Config{config = config.config_clone(v.config, allocator)}
 	case Cmd_Delete_Range:
 		return Cmd_Delete_Range{start_ms = v.start_ms, end_ms = v.end_ms, title = strings.clone(v.title, allocator)}
+	case Cmd_Set_Kept:
+		return Cmd_Set_Kept{kept = kept_ranges(v.kept, allocator)}
 	}
 	return cmd
+}
+
+// Copies the ranges of `kept` without their ids, which the service does not need.
+@(private)
+kept_ranges :: proc(kept: []buffer.Kept, allocator: runtime.Allocator) -> []buffer.Kept {
+	ranges := make([]buffer.Kept, len(kept), allocator)
+	for k, i in kept {ranges[i] = {start_ms = k.start_ms, end_ms = k.end_ms}}
+	return ranges
 }
 
 @(private)
@@ -297,6 +319,8 @@ command_destroy :: proc(cmd: ^Command) {
 		config.config_destroy(&v.config)
 	case Cmd_Delete_Range:
 		delete(v.title)
+	case Cmd_Set_Kept:
+		delete(v.kept)
 	}
 	cmd^ = nil
 }
@@ -429,6 +453,7 @@ service_tick :: proc(s: ^Service, elapsed: time.Duration) {
 			&s.cache,
 			is_recording,
 			now_ms(),
+			s.kept[:],
 		)
 		if has {post(s, Pruned{oldest_ms = oldest_ms})}
 	}
@@ -489,7 +514,7 @@ run_command :: proc(s: ^Service, cmd: ^Command) {
 			sync.mutex_unlock(&s.state_mutex)
 		}
 	case Cmd_Clear_Buffer:
-		deleted := buffer.clear(s.cfg.buffer_dir, &s.cache, s.client.status.recording, now_ms())
+		deleted := buffer.clear(s.cfg.buffer_dir, &s.cache, s.client.status.recording, now_ms(), s.kept[:])
 		post(s, Cleared{deleted = deleted})
 		notice(s, .Success, "Cleared buffer (%d segments deleted)", deleted)
 	case Cmd_Delete_Range:
@@ -520,6 +545,9 @@ run_command :: proc(s: ^Service, cmd: ^Command) {
 			}
 		}
 	case Cmd_Rescan:
+	case Cmd_Set_Kept:
+		clear(&s.kept)
+		append(&s.kept, ..c.kept)
 	}
 }
 

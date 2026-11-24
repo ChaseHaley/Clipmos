@@ -37,7 +37,8 @@ LEFT_RAIL_MENU_ALPHA :: 0.65
 
 // The confirmation text of the Clear Buffer button (spec-buffer-ui 3.4).
 LEFT_RAIL_CLEAR_MESSAGE ::
-	"Delete all completed segments and events in your rolling buffer? (Saved clips are untouched.)"
+	"Delete all completed segments and events in your rolling buffer? (Saved clips and kept sessions are " +
+	"untouched.)"
 
 // Scroll and text-field state of both rails. The scroll offsets survive across frames so each list keeps its
 // position; the title field mirrors a.montage.title while the user is not typing in it.
@@ -121,11 +122,12 @@ left_rail_body :: proc(a: ^App, body: Rect) {
 	card_h := left_rail_card_height(a)
 	y := origin + pad
 
-	// The Full Rolling Buffer entry: selecting it never seeks.
-	total_secs := a.snapshot.buffer.total_duration_secs if a.has_snapshot else 0
-	duration_buf: [32]u8
-	duration := timeline.format_duration(total_secs, duration_buf[:])
-	sub := fmt.tprintf("%d segs · %s", len(services_segments(a)), duration)
+	// The Full Rolling Buffer entry: selecting it never seeks. Kept sessions are not part of its total.
+	rolling_secs, _, kept_secs := services_rolling_totals(a)
+	duration_buf, kept_buf: [32]u8
+	rolling := timeline.format_duration(rolling_secs, duration_buf[:])
+	sub := fmt.tprintf("%d segs · %s", len(services_segments(a)), rolling)
+	if kept_secs > 0 {sub = fmt.tprintf("%s · %s kept", sub, timeline.format_duration(kept_secs, kept_buf[:]))}
 	full := Rect{x, y, w, card_h}
 	full_card := Left_Rail_Card {
 		title       = "Full Rolling Buffer",
@@ -150,6 +152,8 @@ left_rail_body :: proc(a: ^App, body: Rect) {
 		icon := dp(a, LEFT_RAIL_CARD_ICON)
 		inset := (dp(a, RAIL_CARD_PAD_Y) * 2 + dp(a, RAIL_LINE_BODY) - icon) / 2
 		trash := Rect{card.x + card.width - inset - icon, card.y + inset, icon, icon}
+		keep := Rect{trash.x - icon - dp(a, 2), trash.y, icon, icon}
+		kept := services_session_kept(a, session.id)
 
 		secs := max(1, f64(session.end_ms - session.start_ms) / 1000)
 		session_buf: [32]u8
@@ -158,12 +162,17 @@ left_rail_body :: proc(a: ^App, body: Rect) {
 		end_clock := timeline.format_clock(session.end_ms, end_buf[:])
 		info := Left_Rail_Card {
 			title         = session.title,
-			sub           = fmt.tprintf("%s · %s", session.subtitle, timeline.format_duration(secs, session_buf[:])),
+			sub           = fmt.tprintf(
+				"%s · %s%s",
+				session.subtitle,
+				timeline.format_duration(secs, session_buf[:]),
+				" · Kept" if kept else "",
+			),
 			title_color   = pal.text,
 			selected      = a.buf.selected_session == session.id || services_session_marked(a, session.id),
 			de_emphasised = session.is_menu,
-			title_inset   = icon + inset,
-			exclude       = trash,
+			title_inset   = trash.x + trash.width - keep.x + inset,
+			exclude       = Rect{keep.x, keep.y, trash.x + trash.width - keep.x, icon},
 			tooltip       = fmt.tprintf(
 				"%s–%s · Ctrl+click or Shift+click to mark several",
 				start_clock[:5],
@@ -172,6 +181,11 @@ left_rail_body :: proc(a: ^App, body: Rect) {
 		}
 		if left_rail_card(a, id_of("left_rail.session", i), card, body, info) {
 			left_rail_session_click(a, i)
+		}
+		keep_tip := "Keep this session: never pruned or cleared and not counted in the rolling buffer"
+		if kept {keep_tip = "Kept: click to return this session to the rolling buffer"}
+		if icon_button(a, id_of("left_rail.session_keep", i), keep, .Shield_Check, keep_tip, true, .Ghost, kept) {
+			services_keep_session(a, session.id, !kept)
 		}
 		// The trash of a marked card deletes every marked session; any other deletes just its own.
 		ids := []string{session.id}

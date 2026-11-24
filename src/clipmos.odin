@@ -8,6 +8,7 @@ import "core:os"
 import "core:log"
 import "core:thread"
 import "core:time"
+import "clipmos:buffer"
 import "clipmos:config"
 import "clipmos:events"
 import "clipmos:montage"
@@ -108,7 +109,9 @@ app_init :: proc(a: ^App, driver: render.Driver, options: App_Options) -> bool {
 	a.config = config.config_load(a.paths)
 	config.ensure_dirs(a.config, a.paths)
 	if a.options.services {onboarding_autodetect(a)}
-	events.store_load(&a.event_store, a.paths.events_file)
+	a.kept = make([dynamic]buffer.Kept)
+	buffer.kept_load(&a.kept, a.paths.kept_file)
+	events.store_load(&a.event_store, a.paths.events_file, services_kept_spans(a))
 	montage.montage_init(&a.montage)
 	montage.montage_load(&a.montage, a.paths.montage_file)
 	a.loaded = true
@@ -252,6 +255,7 @@ app_destroy :: proc(a: ^App) {
 	if a.loaded {
 		montage.montage_destroy(&a.montage)
 		events.store_destroy(&a.event_store)
+		buffer.kept_destroy(&a.kept)
 		config.config_destroy(&a.config)
 		a.loaded = false
 	}

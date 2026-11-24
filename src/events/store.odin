@@ -7,31 +7,53 @@ import "core:os"
 import "core:strings"
 import "clipmos:fsx"
 
-// The most events the store keeps; adding beyond it drops the oldest.
+// The most events the store keeps outside kept ranges; adding beyond it drops the oldest of those.
 STORE_CAP :: 2000
 
 // Every timeline event, sorted by timestamp_ms (events with equal timestamps keep their insertion
-// order), at most STORE_CAP of them. Owned and used by one thread, the UI thread.
+// order), at most STORE_CAP of them outside the kept ranges. Owned and used by one thread, the UI thread.
 Store :: struct {
 	events:    [dynamic]Event,
 	// Set by every change, cleared by a successful store_save; the UI saves (debounced) while it is set.
 	changed:   bool,
 	// events.json; set by store_load, owned by the store.
 	path:      string,
-	// Owns events, every event string and path.
+	// The kept sessions' [start_ms, end_ms) spans (store_set_kept): their events survive pruning, Clear
+	// Buffer and the cap. Not saved with the events.
+	kept:      [dynamic][2]i64,
+	// Owns events, every event string, path and kept.
 	allocator: runtime.Allocator,
 }
 
+// Replaces the kept spans; their events are spared by store_prune_before, store_clear and the cap.
+store_set_kept :: proc(s: ^Store, spans: [][2]i64) {
+	if s.kept == nil {s.kept = make([dynamic][2]i64, store_allocator(s))}
+	clear(&s.kept)
+	append(&s.kept, ..spans)
+}
+
+// Whether `ms` lies in a kept span.
+@(private)
+in_kept :: proc(s: ^Store, ms: i64) -> bool {
+	for span in s.kept {
+		if span[0] <= ms && ms < span[1] {return true}
+	}
+	return false
+}
+
 // Loads the events of the JSON array at path into s, which must be zero or destroyed, and remembers path
-// for store_save. A missing, unreadable or unparsable file gives an empty store; elements that are not
-// objects, have no numeric timestamp_ms or name an unknown kind are dropped; an element without an id
-// gets a new one. The result is sorted and capped, and `changed` is false.
-store_load :: proc(s: ^Store, path: string, allocator := context.allocator) {
+// and the `kept` spans (see store_set_kept) for store_save. A missing, unreadable or unparsable file gives
+// an empty store; elements that are not objects, have no numeric timestamp_ms or name an unknown kind are
+// dropped; an element without an id gets a new one. The result is sorted and capped, and `changed` is
+// false.
+store_load :: proc(s: ^Store, path: string, kept: [][2]i64 = nil, allocator := context.allocator) {
 	s^ = {
 		events    = make([dynamic]Event, allocator),
 		path      = strings.clone(path, allocator),
+		kept      = make([dynamic][2]i64, allocator),
 		allocator = allocator,
 	}
+	append(&s.kept, ..kept)
 
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD(ignore = allocator == context.temp_allocator)
 	data, read_err := os.read_entire_file(path, context.temp_allocator)
@@ -106,20 +128,17 @@ store_add_bookmark :: proc(s: ^Store, timestamp_ms: i64, label: string, map_name
 	return e.id
 }
 
-// Removes every event before ms (bookmarks too); called with the oldest buffered segment's start after
-// pruning so the timeline never shows events older than the footage. Marks the store changed only when
-// something was removed.
+// Removes every event before ms (bookmarks too) outside the kept spans; called with the oldest rolling
+// segment's start after pruning so the timeline never shows events older than the footage. Marks the
+// store changed only when something was removed.
 store_prune_before :: proc(s: ^Store, ms: i64) {
-	remove_where(s, ms, max(i64), true)
+	remove_where(s, .Before, ms, 0)
 }
 
-// Removes every event; called by Clear Buffer. Always marks the store changed so the file is rewritten.
+// Removes every event outside the kept spans; called by Clear Buffer. Always marks the store changed so
+// the file is rewritten.
 store_clear :: proc(s: ^Store) {
-	allocator := store_allocator(s)
-	for &e in s.events {
-		event_destroy(&e, allocator)
-	}
-	clear(&s.events)
+	remove_where(s, .Unkept, 0, 0)
 	s.changed = true
 }
 
@@ -128,7 +147,7 @@ store_clear :: proc(s: ^Store) {
 // session_change, and every other event of the GSI packet that carried it, share that millisecond. Pass
 // max(i64) as end_ms for the last block. Marks the store changed only when something was removed.
 store_delete_range :: proc(s: ^Store, start_ms, end_ms: i64) {
-	remove_where(s, start_ms, end_ms, false)
+	remove_where(s, .Range, start_ms, end_ms)
 }
 
 // Frees every event, the path and the array, and zeroes s.
@@ -138,6 +157,7 @@ store_destroy :: proc(s: ^Store) {
 		event_destroy(&e, allocator)
 	}
 	delete(s.events)
+	delete(s.kept)
 	delete(s.path, allocator)
 	s^ = {}
 }
@@ -207,37 +227,65 @@ insert_sorted :: proc(s: ^Store, e: Event) {
 	inject_at(&s.events, low, e)
 }
 
-// Drops the oldest events beyond STORE_CAP.
+// Drops the oldest events outside the kept spans while more than STORE_CAP of those remain.
 @(private)
 enforce_cap :: proc(s: ^Store) {
-	excess := len(s.events) - STORE_CAP
-	if excess <= 0 {
-		return
+	unkept := 0
+	for e in s.events {
+		if !in_kept(s, e.timestamp_ms) {unkept += 1}
 	}
+	if unkept <= STORE_CAP {return}
+	excess := unkept - STORE_CAP
 	allocator := store_allocator(s)
-	for &e in s.events[:excess] {
-		event_destroy(&e, allocator)
+	n := 0
+	for &e in s.events {
+		if excess > 0 && !in_kept(s, e.timestamp_ms) {
+			event_destroy(&e, allocator)
+			excess -= 1
+			continue
+		}
+		s.events[n] = e
+		n += 1
 	}
-	remove_range(&s.events, 0, excess)
+	resize(&s.events, n)
 }
 
-// Removes the events inside [start_ms, end_ms], or, when before is set, the events before start_ms
-// (end_ms is then unused), keeping the order of the rest.
+// Which events remove_where removes.
 @(private)
-remove_where :: proc(s: ^Store, start_ms, end_ms: i64, before: bool) {
+Removal :: enum {
+	// Those before start_ms, outside the kept spans.
+	Before,
+	// Those in [start_ms, end_ms), kept or not.
+	Range,
+	// Every one outside the kept spans.
+	Unkept,
+}
+
+// Removes the events `removal` picks, keeping the order of the rest, and marks the store changed when
+// any went.
+@(private)
+remove_where :: proc(s: ^Store, removal: Removal, start_ms, end_ms: i64) {
 	allocator := store_allocator(s)
-	kept := 0
+	n := 0
 	for &e in s.events {
-		doomed := e.timestamp_ms < start_ms if before else start_ms <= e.timestamp_ms && e.timestamp_ms < end_ms
+		doomed: bool
+		switch removal {
+		case .Before:
+			doomed = e.timestamp_ms < start_ms && !in_kept(s, e.timestamp_ms)
+		case .Range:
+			doomed = start_ms <= e.timestamp_ms && e.timestamp_ms < end_ms
+		case .Unkept:
+			doomed = !in_kept(s, e.timestamp_ms)
+		}
 		if doomed {
 			event_destroy(&e, allocator)
 			continue
 		}
-		s.events[kept] = e
-		kept += 1
+		s.events[n] = e
+		n += 1
 	}
-	if kept != len(s.events) {
-		resize(&s.events, kept)
+	if n != len(s.events) {
+		resize(&s.events, n)
 		s.changed = true
 	}
 }

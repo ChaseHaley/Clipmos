@@ -17,6 +17,7 @@ Paths :: struct {
 	events_file:      string, // <data>\events.json
 	probe_cache_file: string, // <data>\probe_cache.json
 	montage_file:     string, // <data>\montage.json
+	kept_file:        string, // <data>\kept.json: the sessions kept out of the rolling buffer
 	audio_cache_dir:  string, // <data>\audio_cache
 	clipboard_dir:    string, // <data>\clipboard: copies put on the clipboard, deleted on the next start
 	shader_cache_dir: string, // <data>\shader_cache: mpv's compiled shaders, so a player's first frame is quick
@@ -49,6 +50,7 @@ paths_at :: proc(data_dir, videos_root: string, allocator := context.allocator) 
 		events_file = join_path(data_dir, "events.json", allocator),
 		probe_cache_file = join_path(data_dir, "probe_cache.json", allocator),
 		montage_file = join_path(data_dir, "montage.json", allocator),
+		kept_file = join_path(data_dir, "kept.json", allocator),
 		audio_cache_dir = join_path(data_dir, "audio_cache", allocator),
 		clipboard_dir = join_path(data_dir, "clipboard", allocator),
 		shader_cache_dir = join_path(data_dir, "shader_cache", allocator),
@@ -65,6 +67,7 @@ paths_destroy :: proc(p: ^Paths) {
 		delete(p.events_file, p.allocator)
 		delete(p.probe_cache_file, p.allocator)
 		delete(p.montage_file, p.allocator)
+		delete(p.kept_file, p.allocator)
 		delete(p.audio_cache_dir, p.allocator)
 		delete(p.clipboard_dir, p.allocator)
 		delete(p.shader_cache_dir, p.allocator)

@@ -144,11 +144,8 @@ topbar_draw :: proc(a: ^App, r: Rect) {
 	pill(a, {rx, y, gsi_pill_w, h}, gsi_label, gsi_dot, status.bind_error)
 
 	duration_buf: [16]u8
-	total_secs: f64
-	total_size: i64
-	if a.has_snapshot {
-		total_secs, total_size = a.snapshot.buffer.total_duration_secs, a.snapshot.buffer.total_size
-	}
+	// The rolling buffer against its cap: kept sessions do not count.
+	total_secs, total_size, _ := services_rolling_totals(a)
 	stats := fmt.tprintf(
 		"%s / %dm · %s",
 		timeline.format_duration(total_secs, duration_buf[:]),

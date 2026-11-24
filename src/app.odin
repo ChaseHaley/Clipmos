@@ -88,6 +88,8 @@ App :: struct {
 	event_store:      events.Store,
 	// Rebuilt by services_derive when the events or the buffer change.
 	sessions:         [dynamic]events.Session_Block,
+	// The sessions kept out of the rolling buffer (buffer.Kept, ids owned), saved in kept.json.
+	kept:             [dynamic]buffer.Kept,
 	// Rebuilt every frame from snapshot.buffer.segments and now_ms.
 	track:            timeline.Track,
 	// Newest first; refreshed by the services every 3 s and after an export.

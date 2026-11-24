@@ -601,3 +601,27 @@ probe_cache_load_ignores_a_missing_or_corrupt_file :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(f.cache.entries), 0)
 	testing.expect(t, !f.cache.changed, "loading is not a change")
 }
+
+@(test)
+prune_spares_kept_footage_and_leaves_it_out_of_the_cap :: proc(t: ^testing.T) {
+	f, ok := fixture_make(t)
+	if !ok {return}
+	defer fixture_destroy(&f)
+	if !write_minutes(t, f.dir, 6) {return}
+	// A session kept over minutes 1-2 (seg1, seg2): six minutes of footage against a two-minute cap. The
+	// kept two do not count, so of the four rolling minutes the oldest two go (seg0 and seg3), the kept
+	// ones stay in the hole, and events are pruned before the oldest rolling segment left.
+	kept := []buffer.Kept{{start_ms = T + 60_000 + 5000, end_ms = T + 3 * 60_000 - 5000}}
+	oldest, has := buffer.prune(f.dir, 2, &f.cache, false, T + 400_000, kept)
+	testing.expect(t, has, "the buffer is not empty")
+	testing.expect_value(t, oldest, T + 4 * 60_000)
+	want := [6]bool{false, true, true, false, true, true}
+	for exists, i in want {
+		testing.expectf(t, segment_exists(f.dir, i) == exists, "seg%d.mp4 exists: want %v", i, exists)
+	}
+
+	// Clear Buffer leaves the kept footage too.
+	deleted := buffer.clear(f.dir, &f.cache, false, T + 400_000, kept)
+	testing.expect_value(t, deleted, 2)
+	testing.expect(t, segment_exists(f.dir, 1) && segment_exists(f.dir, 2), "Clear Buffer deleted kept footage")
+}

@@ -88,7 +88,7 @@ services_init :: proc(a: ^App) {
 	a.sessions = make([dynamic]events.Session_Block)
 	a.clips = make([dynamic]buffer.Clip)
 	if !a.options.services {return}
-	a.recorder_running = recorder.service_start(&a.recorder_service, a.config, a.paths, s.waker)
+	a.recorder_running = recorder.service_start(&a.recorder_service, a.config, a.paths, s.waker, {}, a.kept[:])
 	if !a.recorder_running {
 		notify(a, .Error, "Could not start the recorder service")
 	}
@@ -313,6 +313,7 @@ services_delete_sessions :: proc(a: ^App, ids: []string) {
 		events.store_delete_range(&a.event_store, start_ms, events_end)
 		for session in a.sessions[run[0]:run[1] + 1] {
 			if a.buf.selected_session == session.id {services_select_all(a)}
+			services_keep_session(a, session.id, false)
 		}
 		in_range :: proc(ms, lo, hi: i64) -> bool {return lo <= ms && ms < hi}
 		if (a.buf.has_in && in_range(a.buf.in_ms, start_ms, events_end)) ||
@@ -327,6 +328,65 @@ services_delete_sessions :: proc(a: ^App, ids: []string) {
 	}
 	services_unmark_sessions(a)
 	a.services.sessions_dirty = true
+}
+
+// Whether the session `id` is kept out of the rolling buffer.
+services_session_kept :: proc(a: ^App, id: string) -> bool {
+	for k in a.kept {
+		if k.id == id {return true}
+	}
+	return false
+}
+
+/*
+Keeps the session `id` out of the rolling buffer, or releases it: its footage and events are then spared
+by pruning and Clear Buffer and its footage leaves the rolling total, until it is released or deleted.
+Unknown sessions and unchanged states do nothing.
+*/
+services_keep_session :: proc(a: ^App, id: string, keep: bool) {
+	for k, i in a.kept {
+		if k.id != id {continue}
+		if !keep {
+			delete(k.id)
+			ordered_remove(&a.kept, i)
+			services_kept_changed(a)
+		}
+		return
+	}
+	if !keep {return}
+	for session in a.sessions {
+		if session.id != id {continue}
+		append(&a.kept, buffer.Kept{strings.clone(id), session.start_ms, session.end_ms})
+		services_kept_changed(a)
+		return
+	}
+}
+
+// Saves the kept sessions and hands their ranges to the event store and the recorder.
+@(private = "file")
+services_kept_changed :: proc(a: ^App) {
+	if !buffer.kept_save(a.kept[:], a.paths.kept_file) {
+		notify(a, .Error, "Could not save the kept sessions")
+	}
+	events.store_set_kept(&a.event_store, services_kept_spans(a))
+	if a.recorder_running {recorder.service_post(&a.recorder_service, recorder.Cmd_Set_Kept{a.kept[:]})}
+}
+
+// The kept sessions' [start_ms, end_ms) spans, allocated with the temp allocator.
+services_kept_spans :: proc(a: ^App) -> [][2]i64 {
+	spans := make([][2]i64, len(a.kept), context.temp_allocator)
+	for k, i in a.kept {spans[i] = {k.start_ms, k.end_ms}}
+	return spans
+}
+
+// The rolling buffer's footage, kept sessions left out, and the kept footage's length.
+services_rolling_totals :: proc(a: ^App) -> (secs: f64, size: i64, kept_secs: f64) {
+	if !a.has_snapshot {return}
+	kept_size: i64
+	kept_secs, kept_size = buffer.kept_totals(services_segments(a), a.kept[:])
+	secs = a.snapshot.buffer.total_duration_secs - kept_secs
+	size = a.snapshot.buffer.total_size - kept_size
+	return
 }
 
 /*
@@ -583,6 +643,18 @@ services_rebuild_sessions :: proc(a: ^App, now: i64) {
 	events.sessions_destroy(&a.sessions)
 	a.sessions = events.build_sessions(a.event_store.events[:], oldest, newest, has_buffer)
 	if a.buf.selected_session != "" && services_active_session(a) == nil {services_select_all(a)}
+	// A kept session's range follows the session while it is still being played.
+	moved := false
+	for &k in a.kept {
+		for session in a.sessions {
+			if session.id != k.id {continue}
+			if session.start_ms != k.start_ms || session.end_ms != k.end_ms {
+				k.start_ms, k.end_ms = session.start_ms, session.end_ms
+				moved = true
+			}
+		}
+	}
+	if moved {services_kept_changed(a)}
 }
 
 // Selects the Full Rolling Buffer and drops the highlighted round (E18).
