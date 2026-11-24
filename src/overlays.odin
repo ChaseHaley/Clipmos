@@ -1,5 +1,6 @@
 package main
 
+import "core:log"
 import "core:math"
 import "core:strings"
 import "core:time"
@@ -67,6 +68,9 @@ overlays_destroy :: proc(a: ^App) {
 // Shows `text` as the toast, replacing any other, for its full time again even when it repeats the shown
 // message. The text is copied.
 notify :: proc(a: ^App, kind: Notice_Kind, text: string) {
+	// Every toast is on record. Error toasts log as warnings: they report what the user was told, and the
+	// failures behind them log their own errors where they happen.
+	if kind == .Error {log.warnf("toast (error): %s", text)} else {log.infof("toast: %s", text)}
 	o := &a.overlays
 	delete(o.toast_text)
 	o.toast_text = strings.clone(text)

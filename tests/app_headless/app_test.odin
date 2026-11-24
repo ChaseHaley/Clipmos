@@ -120,14 +120,31 @@ run_scenario :: proc(t: ^testing.T, root, media: string, scenario: Scenario) {
 	pump(a, 3, nil)
 	switch scenario {
 	case .Buffer_Empty:
-		// A message too long for one line wraps on its card rather than eliding.
-		app.notify(
-			a,
-			.Error,
-			"OBS error: could not connect to ws://127.0.0.1:4455 because the connection was refused by the " +
-			"remote host; check that OBS is running, that its WebSocket server is enabled in Tools, and " +
-			"that the port and password in Clipmos Settings match the ones OBS shows there.",
-		)
+		// A message too long for one line wraps on its card rather than eliding. It is posted with the app's
+		// logger, as the main loop does.
+		{
+			context.logger = a.telemetry.logger
+			app.notify(
+				a,
+				.Error,
+				"OBS error: could not connect to ws://127.0.0.1:4455 because the connection was refused by the " +
+				"remote host; check that OBS is running, that its WebSocket server is enabled in Tools, and " +
+				"that the port and password in Clipmos Settings match the ones OBS shows there.",
+			)
+		}
+		// The log file has the start and the error toast.
+		logs, _ := os.join_path({a.paths.data_dir, "logs"}, context.temp_allocator)
+		infos, dir_err := os.read_all_directory_by_path(logs, context.temp_allocator)
+		text: string
+		for info in infos {
+			bytes, read_err := os.read_entire_file(info.fullpath, context.temp_allocator)
+			text = string(bytes)
+			if read_err != nil {log.warnf("%s: reading %s: %v", name, info.fullpath, read_err)}
+		}
+		started_line := strings.contains(text, "Clipmos started")
+		testing.expectf(t, started_line, "%s: no start line in %s (%d files, %v)", name, logs, len(infos), dir_err)
+		logged := strings.contains(text, "toast (error): OBS error")
+		testing.expectf(t, logged, "%s: the error toast is not in the log:\n%s", name, text)
 	case .Settings:
 		app.settings_open(a)
 	case .Confirm:

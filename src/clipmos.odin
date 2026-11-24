@@ -73,6 +73,8 @@ main :: proc() {
 	started := app_init(&a, .Auto, options)
 	defer app_destroy(&a)
 	if !started {return}
+	// The log file opened in app_init; this loop's own logging goes there too.
+	context.logger = a.telemetry.logger
 	for host.running(a.run) {
 		app_wait(&a)
 		app_tick(&a)
@@ -110,6 +112,9 @@ app_init :: proc(a: ^App, driver: render.Driver, options: App_Options) -> bool {
 	a.options.paths = {}
 	if a.paths.data_dir == "" {a.paths = config.paths_resolve()}
 	if platform.init(&a.desktop, "Clipmos") != .Primary {return false}
+	// Logging goes to the log file from here on, also on the threads started below, which inherit it.
+	a.telemetry.logger = telemetry_logger(a.paths, true)
+	context.logger = a.telemetry.logger
 	preload := App_Preload {
 		driver = driver,
 	}
@@ -152,6 +157,7 @@ app_init :: proc(a: ^App, driver: render.Driver, options: App_Options) -> bool {
 	settings_init(a)
 	editor_init(a)
 	a.started = true
+	telemetry_start(a)
 	services_refresh_clips(a)
 	// With `--minimized` the window stays hidden in the tray, or minimized, and never draws until opened.
 	tray_start(a)
@@ -257,6 +263,7 @@ app_thread_temp_destroy :: proc() {
 // platform.init: a drop target revoked afterwards fails with RPC_E_WRONG_THREAD (0x8001010e), while one
 // revoked before the players go succeeds.
 app_destroy :: proc(a: ^App) {
+	telemetry_stop(a)
 	host.surface_release(&a.surface)
 	if a.window != 0 {
 		window_min_remove(a)
@@ -297,6 +304,7 @@ app_destroy :: proc(a: ^App) {
 		a.device = nil
 	}
 	_ = platform.destroy(&a.desktop)
+	telemetry_close()
 }
 
 // Switches the workspace: entering the Editor pauses the buffer player first (spec E10), and coming back
@@ -365,8 +373,15 @@ app_tick :: proc(a: ^App, wait_frames := false) {
 	editor_poll(a)
 	tray_sync(a, now)
 	_, settle_error := host.surface_settle(&a.surface, a.device, platform.window_sizing(&a.desktop, a.window))
-	if settle_error == .Device_Lost {app_recover(a)}
-	if (a.dirty || app_animating(a)) && app_surface_ready(a) {app_frame(a, wait_frames)}
+	if settle_error == .Device_Lost {
+		log.warn("graphics device lost; recovering")
+		app_recover(a)
+	}
+	if (a.dirty || app_animating(a)) && app_surface_ready(a) {
+		frame_start := time.tick_now()
+		app_frame(a, wait_frames)
+		telemetry_frame(a, time.tick_since(frame_start))
+	}
 }
 
 // The tick Windows' size/move loop runs while the user drags the window frame. It runs inside the main

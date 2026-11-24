@@ -2,6 +2,7 @@ package main
 
 import "base:runtime"
 import "core:fmt"
+import "core:log"
 import "core:slice"
 import "core:strings"
 import "core:thread"
@@ -376,6 +377,7 @@ services_keep_session :: proc(a: ^App, id: string, keep: bool) {
 		if !keep {
 			delete(k.id)
 			ordered_remove(&a.kept, i)
+			log.infof("released kept session %s", id)
 			services_kept_changed(a)
 		}
 		return
@@ -384,6 +386,7 @@ services_keep_session :: proc(a: ^App, id: string, keep: bool) {
 	for session in a.sessions {
 		if session.id != id {continue}
 		append(&a.kept, buffer.Kept{strings.clone(id), session.start_ms, session.end_ms})
+		log.infof("kept session %s (%s, %d s)", id, session.title, (session.end_ms - session.start_ms) / 1000)
 		services_kept_changed(a)
 		return
 	}
@@ -638,6 +641,7 @@ services_gsi_message :: proc(a: ^App, m: ^gsi.Message) {
 		events.store_add(&a.event_store, v)
 		a.services.sessions_dirty = true
 	case gsi.Status:
+		telemetry_gsi_status(a.gsi_status, v)
 		old: gsi.Message = a.gsi_status
 		gsi.message_destroy(&old)
 		// The status moves into the app; the message keeps nothing to free.

@@ -121,6 +121,8 @@ App :: struct {
 	setup:            Setup_Checklist,
 	// The system tray icon and whether the window is hidden in it (tray.odin).
 	tray:             Tray,
+	// The log file and the stability and performance measurements (telemetry.odin).
+	telemetry:        Telemetry,
 }
 
 // Which list the lower half of the right rail shows.
