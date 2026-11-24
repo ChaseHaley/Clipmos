@@ -2,6 +2,7 @@ package main
 
 import "base:runtime"
 import "core:fmt"
+import "core:slice"
 import "core:strings"
 import "core:thread"
 import "core:time"
@@ -294,56 +295,116 @@ services_clear_buffer :: proc(a: ^App) {
 }
 
 /*
-Deletes a session: its events go at once, its footage on the recorder thread. Events are removed over
-[start_ms, end_ms), since the next block opens at this block's end_ms with a packet whose events share
-that millisecond; the last block takes every later event with it. Only segments lying entirely within
-the block are deleted (buffer.delete_range), so footage shared with a neighbour stays. A deleted
-selection falls back to the Full Rolling Buffer, and a clip range with a bound inside the block is
-cleared (E18).
+Deletes the sessions with the given ids (unknown ids are skipped): their events go at once, their footage
+on the recorder thread. Adjacent sessions are deleted as one range, so footage lying across their shared
+boundary goes too. Events are removed over [start_ms, end_ms), since the next block opens at a block's
+end_ms with a packet whose events share that millisecond; a range ending with the last block takes every
+later event with it. Only segments lying entirely within a range are deleted (buffer.delete_range), so
+footage shared with a kept neighbour stays. A deleted selection falls back to the Full Rolling Buffer, a
+clip range with a bound inside a deleted range is cleared (E18), and the marked sessions are unmarked.
 */
-services_delete_session :: proc(a: ^App, start_ms, end_ms: i64, title, id: string) {
+services_delete_sessions :: proc(a: ^App, ids: []string) {
 	if !a.recorder_running {return}
-	events_end := end_ms
-	if n := len(a.sessions); n > 0 && a.sessions[n - 1].id == id {events_end = max(i64)}
-	events.store_delete_range(&a.event_store, start_ms, events_end)
-	if a.buf.selected_session == id {services_select_all(a)}
-	in_block :: proc(ms, lo, hi: i64) -> bool {return lo <= ms && ms < hi}
-	if (a.buf.has_in && in_block(a.buf.in_ms, start_ms, events_end)) ||
-	   (a.buf.has_out && in_block(a.buf.out_ms, start_ms, events_end)) {
-		a.buf.has_in, a.buf.has_out = false, false
-		a.buf.active_round = -1
+	for run in services_session_runs(a, ids) {
+		first, last := a.sessions[run[0]], a.sessions[run[1]]
+		start_ms, end_ms := first.start_ms, last.end_ms
+		events_end := end_ms
+		if run[1] == len(a.sessions) - 1 {events_end = max(i64)}
+		events.store_delete_range(&a.event_store, start_ms, events_end)
+		for session in a.sessions[run[0]:run[1] + 1] {
+			if a.buf.selected_session == session.id {services_select_all(a)}
+		}
+		in_range :: proc(ms, lo, hi: i64) -> bool {return lo <= ms && ms < hi}
+		if (a.buf.has_in && in_range(a.buf.in_ms, start_ms, events_end)) ||
+		   (a.buf.has_out && in_range(a.buf.out_ms, start_ms, events_end)) {
+			a.buf.has_in, a.buf.has_out = false, false
+			a.buf.active_round = -1
+		}
+		count := run[1] - run[0] + 1
+		title := first.title if count == 1 else fmt.tprintf("%d sessions", count)
+		a.services.deletes_pending += 1
+		recorder.service_post(&a.recorder_service, recorder.Cmd_Delete_Range{start_ms, end_ms, title})
 	}
+	services_unmark_sessions(a)
 	a.services.sessions_dirty = true
-	a.services.deletes_pending += 1
-	command := recorder.Cmd_Delete_Range {
-		start_ms = start_ms,
-		end_ms   = end_ms,
-		title    = title,
-	}
-	recorder.service_post(&a.recorder_service, command)
 }
 
 /*
-The confirmation text for deleting `session`: what it removes, counted with the same rule the recorder
-deletes by. Allocated with the temp allocator.
+The runs of adjacent sessions among `ids`, each as the first and last index into a.sessions, oldest
+first. Allocated with the temp allocator.
 */
-services_delete_session_prompt :: proc(a: ^App, session: events.Session_Block) -> string {
-	count, secs := buffer.segments_in_range(services_segments(a), session.start_ms, session.end_ms)
+services_session_runs :: proc(a: ^App, ids: []string) -> [][2]int {
+	runs := make([dynamic][2]int, context.temp_allocator)
+	for session, i in a.sessions {
+		if !slice.contains(ids, session.id) {continue}
+		if n := len(runs); n > 0 && runs[n - 1][1] == i - 1 {
+			runs[n - 1][1] = i
+		} else {
+			append(&runs, [2]int{i, i})
+		}
+	}
+	return runs[:]
+}
+
+/*
+The confirmation text for deleting the sessions with the given ids: what it removes, counted with the
+same rule the recorder deletes by. Allocated with the temp allocator.
+*/
+services_delete_sessions_prompt :: proc(a: ^App, ids: []string) -> string {
+	runs := services_session_runs(a, ids)
+	sessions, count := 0, 0
+	secs: f64
+	for run in runs {
+		n, s := buffer.segments_in_range(
+			services_segments(a),
+			a.sessions[run[0]].start_ms,
+			a.sessions[run[1]].end_ms,
+		)
+		sessions += run[1] - run[0] + 1
+		count += n
+		secs += s
+	}
+	what := fmt.tprintf("%d sessions", sessions)
+	if sessions == 1 {what = fmt.tprintf(`session "%s"`, a.sessions[runs[0][0]].title)}
 	if count == 0 {
 		return fmt.tprintf(
-			`Delete session "%s"? Its footage is shared with other sessions, so only its events are ` +
-			`removed. (Saved clips are untouched.)`,
-			session.title,
+			`Delete %s? Their footage is shared with other sessions, so only their events are removed. ` +
+			`(Saved clips are untouched.)`,
+			what,
 		)
 	}
 	duration_buf: [16]u8
 	return fmt.tprintf(
-		`Delete session "%s" and its %d buffered segment%s (%s)? (Saved clips are untouched.)`,
-		session.title,
+		`Delete %s and %d buffered segment%s (%s)? (Saved clips are untouched.)`,
+		what,
 		count,
 		count == 1 ? "" : "s",
 		timeline.format_duration(secs, duration_buf[:]),
 	)
+}
+
+// Whether the session `id` is marked for a multi-session delete.
+services_session_marked :: proc(a: ^App, id: string) -> bool {
+	return slice.contains(a.buf.marked_sessions[:], id)
+}
+
+// Marks or unmarks the session `id`; the marks own their ids.
+services_mark_session :: proc(a: ^App, id: string, mark: bool) {
+	for marked, i in a.buf.marked_sessions {
+		if marked != id {continue}
+		if !mark {
+			delete(marked)
+			ordered_remove(&a.buf.marked_sessions, i)
+		}
+		return
+	}
+	if mark {append(&a.buf.marked_sessions, strings.clone(id))}
+}
+
+// Clears the marks; the array keeps its capacity.
+services_unmark_sessions :: proc(a: ^App) {
+	for id in a.buf.marked_sessions {delete(id)}
+	clear(&a.buf.marked_sessions)
 }
 
 // Finalizes the segment being recorded now (used before exporting a range that reaches into it).

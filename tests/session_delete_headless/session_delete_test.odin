@@ -63,18 +63,35 @@ SPECS := [?]Spec {
 
 @(test)
 deleting_a_session_keeps_its_neighbours :: proc(t: ^testing.T) {
+	in_app_thread(t, .One_By_One)
+}
+
+// Deleting games A and B together (marked in the rail, one confirmation) leaves the menu between them.
+@(test)
+deleting_marked_sessions_keeps_the_unmarked :: proc(t: ^testing.T) {
+	in_app_thread(t, .Marked)
+}
+
+@(private = "file")
+Delete_Mode :: enum {
+	One_By_One,
+	Marked,
+}
+
+@(private = "file")
+in_app_thread :: proc(t: ^testing.T, mode: Delete_Mode) {
 	root, temp_error := os.make_directory_temp("", "clipmos-session-delete-*", context.allocator)
 	if !testing.expect_value(t, temp_error, nil) {return}
 	defer delete(root)
 	defer {_ = os.remove_all(root)}
 	// The app runs on a thread of its own, as in tests/app_headless (render setup may raise C++ exceptions).
-	worker := thread.create_and_start_with_poly_data2(t, root, run, context)
+	worker := thread.create_and_start_with_poly_data3(t, root, mode, run, context)
 	thread.join(worker)
 	thread.destroy(worker)
 }
 
 @(private = "file")
-run :: proc(t: ^testing.T, root: string) {
+run :: proc(t: ^testing.T, root: string, mode: Delete_Mode) {
 	data, _ := os.join_path({root, "data"}, context.allocator)
 	defer delete(data)
 	videos, _ := os.join_path({root, "videos"}, context.allocator)
@@ -131,33 +148,43 @@ run :: proc(t: ^testing.T, root: string) {
 		return
 	}
 
+	if mode == .Marked {
+		// Game A's range ends where the menu starts, game B's runs to the buffer's end; segment 1 starts
+		// before A's first event and segment 4 holds the menu, so only those stay.
+		if !delete_sessions(t, a, {"de_dust2", "de_cache"}) {return}
+		expect_sessions(t, a, {events.MAIN_MENU_LABEL})
+		expect_events(t, a, {{0, 200_000}, {230_000, max(i64)}})
+		expect_segments(t, a, {1, 4})
+		return
+	}
+
 	// The menu lies inside segment 4 (180-240 s) together with game B's start, so no file may go, and
 	// game B keeps its opening packet.
-	if !delete_session(t, a, events.MAIN_MENU_LABEL) {return}
+	if !delete_sessions(t, a, {events.MAIN_MENU_LABEL}) {return}
 	expect_sessions(t, a, {"de_dust2", "de_cache"})
-	expect_events(t, a, 200_000, 230_000)
+	expect_events(t, a, {{200_000, 230_000}})
 	expect_segments(t, a, {1, 2, 3, 4, 5, 6, 7, 8})
 
 	// Game A now runs to game B's start: its events go, and only the segments lying wholly inside it
 	// (2 and 3; segment 1 starts before A's first event, segment 4 holds B's start).
-	if !delete_session(t, a, "de_dust2") {return}
+	if !delete_sessions(t, a, {"de_dust2"}) {return}
 	expect_sessions(t, a, {"de_cache"})
-	expect_events(t, a, 0, 230_000)
+	expect_events(t, a, {{0, 230_000}})
 	expect_segments(t, a, {1, 4, 5, 6, 7, 8})
 }
 
-// Deletes the session titled `title` through the app's path and waits for the recorder's reply and the
-// rescan after it.
+// Deletes the sessions titled `titles` in one go through the app's path and waits for the recorder's
+// replies and the rescan after them.
 @(private = "file")
-delete_session :: proc(t: ^testing.T, a: ^app.App, title: string) -> bool {
-	target: events.Session_Block
+delete_sessions :: proc(t: ^testing.T, a: ^app.App, titles: []string) -> bool {
+	ids := make([dynamic]string, context.temp_allocator)
 	for session in a.sessions {
-		if session.title == title {target = session}
+		if slice.contains(titles, session.title) {append(&ids, session.id)}
 	}
-	if !testing.expectf(t, target.id != "", "no %s session was derived", title) {return false}
-	app.services_delete_session(a, target.start_ms, target.end_ms, target.title, target.id)
+	if !testing.expectf(t, len(ids) == len(titles), "sessions %v were not all derived", titles) {return false}
+	app.services_delete_sessions(a, ids[:])
 	answered :: proc(a: ^app.App) -> bool {return a.services.deletes_pending == 0 && !a.services.sessions_dirty}
-	if !testing.expectf(t, pump(a, 4000, answered), "the recorder never answered deleting %s", title) {
+	if !testing.expectf(t, pump(a, 4000, answered), "the recorder never answered deleting %v", titles) {
 		return false
 	}
 	// The reply's rescan snapshot was posted right behind it; a few more turns take it in.
@@ -172,11 +199,12 @@ expect_sessions :: proc(t: ^testing.T, a: ^app.App, want: []string, loc := #call
 	testing.expectf(t, slice.equal(titles[:], want), "sessions: %v, want %v", titles, want, loc = loc)
 }
 
-// Every scenario event outside [gone_from, gone_to) (offsets from the buffer start) is still stored.
+// Every scenario event outside the `gone_ranges` [from, to) (offsets from the buffer start) is still stored.
 @(private = "file")
-expect_events :: proc(t: ^testing.T, a: ^app.App, gone_from, gone_to: i64, loc := #caller_location) {
+expect_events :: proc(t: ^testing.T, a: ^app.App, gone_ranges: [][2]i64, loc := #caller_location) {
 	for spec, i in SPECS {
-		gone := gone_from <= spec.at && spec.at < gone_to
+		gone := false
+		for r in gone_ranges {gone = gone || (r[0] <= spec.at && spec.at < r[1])}
 		id := fmt.tprintf("event-%d", i)
 		found := false
 		for e in a.event_store.events {

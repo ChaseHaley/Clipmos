@@ -47,19 +47,25 @@ Rails :: struct {
 	events_scroll:  Scroll,
 	clips_scroll:   Scroll,
 	title:          Field,
+	// The session card Shift+click marks a range from: the last one clicked, -1 for none.
+	session_anchor: int,
 }
 
 rails_init :: proc(a: ^App) {
 	field_set(&a.rails.title, a.montage.title)
+	a.rails.session_anchor = -1
 }
 
-// Frees the rails' field and the selected session id, which a.buf owns (allocated by left_rail_select).
+// Frees the rails' field, the selected session id and the session marks, which a.buf owns.
 rails_destroy :: proc(a: ^App) {
 	field_destroy(&a.rails.title)
 	if len(a.buf.selected_session) > 0 {
 		delete(a.buf.selected_session)
 	}
 	a.buf.selected_session = ""
+	services_unmark_sessions(a)
+	delete(a.buf.marked_sessions)
+	a.buf.marked_sessions = nil
 }
 
 // Draws the Buffer view's left rail: the "Sessions" head with Clear Buffer and Refresh, then the scrolling
@@ -88,7 +94,9 @@ left_rail_head :: proc(a: ^App, head: Rect) {
 	refresh := rail_square(cut_right(&inner, icon), icon)
 	_ = cut_right(&inner, dp(a, 2))
 	clear_r := rail_square(cut_right(&inner, icon), icon)
-	text(a, inner, "Sessions", .Caption, pal.muted)
+	caption := "Sessions"
+	if n := len(a.buf.marked_sessions); n > 0 {caption = fmt.tprintf("Sessions · %d marked", n)}
+	text(a, inner, caption, .Caption, pal.muted)
 
 	can_clear := len(services_segments(a)) > 0 || len(a.event_store.events) > 0
 	tip := "Clear entire rolling buffer (keeps saved clips)"
@@ -127,6 +135,7 @@ left_rail_body :: proc(a: ^App, body: Rect) {
 	}
 	if left_rail_card(a, id_of("left_rail.full"), full, body, full_card) {
 		left_rail_select(a, "")
+		services_unmark_sessions(a)
 		a.buf.active_round = -1
 	}
 	y += card_h
@@ -151,27 +160,31 @@ left_rail_body :: proc(a: ^App, body: Rect) {
 			title         = session.title,
 			sub           = fmt.tprintf("%s · %s", session.subtitle, timeline.format_duration(secs, session_buf[:])),
 			title_color   = pal.text,
-			selected      = a.buf.selected_session == session.id,
+			selected      = a.buf.selected_session == session.id || services_session_marked(a, session.id),
 			de_emphasised = session.is_menu,
 			title_inset   = icon + inset,
 			exclude       = trash,
-			tooltip       = fmt.tprintf("%s–%s", start_clock[:5], end_clock[:5]),
+			tooltip       = fmt.tprintf(
+				"%s–%s · Ctrl+click or Shift+click to mark several",
+				start_clock[:5],
+				end_clock[:5],
+			),
 		}
 		if left_rail_card(a, id_of("left_rail.session", i), card, body, info) {
-			left_rail_select(a, session.id)
-			a.buf.active_round = -1
-			viewer_seek_ms(a, session.start_ms)
+			left_rail_session_click(a, i)
 		}
+		// The trash of a marked card deletes every marked session; any other deletes just its own.
+		ids := []string{session.id}
 		delete_tip := fmt.tprintf(`Delete session "%s"`, session.title)
+		if services_session_marked(a, session.id) && len(a.buf.marked_sessions) > 1 {
+			ids = a.buf.marked_sessions[:]
+			delete_tip = fmt.tprintf("Delete the %d marked sessions", len(ids))
+		}
 		if icon_button(a, id_of("left_rail.session_delete", i), trash, .Trash, delete_tip) {
-			message := services_delete_session_prompt(a, session)
-			action := Confirm_Delete_Session {
-				start_ms = session.start_ms,
-				end_ms   = session.end_ms,
-				title    = strings.clone(session.title),
-				id       = strings.clone(session.id),
-			}
-			confirm_open(a, message, "Delete Session", action)
+			owned := make([]string, len(ids))
+			for id, k in ids {owned[k] = strings.clone(id)}
+			label := "Delete Session" if len(ids) == 1 else "Delete Sessions"
+			confirm_open(a, services_delete_sessions_prompt(a, ids), label, Confirm_Delete_Sessions{owned})
 		}
 	}
 
@@ -193,6 +206,32 @@ left_rail_body :: proc(a: ^App, body: Rect) {
 		}
 	}
 	scroll_end(a, scroll_id, scroll, body, y + pad - origin)
+}
+
+// A click on session card `i`: plain selects it, seeks to it and drops the marks; Ctrl toggles its mark,
+// first marking the selected session; Shift marks the range from the last clicked card.
+@(private = "file")
+left_rail_session_click :: proc(a: ^App, i: int) {
+	session := a.sessions[i]
+	anchor := a.rails.session_anchor
+	switch {
+	case .Shift in a.ui.modifiers && 0 <= anchor && anchor < len(a.sessions):
+		for k in min(anchor, i) ..= max(anchor, i) {
+			services_mark_session(a, a.sessions[k].id, true)
+		}
+	case .Control in a.ui.modifiers:
+		if len(a.buf.marked_sessions) == 0 && a.buf.selected_session != "" {
+			services_mark_session(a, a.buf.selected_session, true)
+		}
+		services_mark_session(a, session.id, !services_session_marked(a, session.id))
+		a.rails.session_anchor = i
+	case:
+		services_unmark_sessions(a)
+		left_rail_select(a, session.id)
+		a.buf.active_round = -1
+		viewer_seek_ms(a, session.start_ms)
+		a.rails.session_anchor = i
+	}
 }
 
 // What a session card shows. exclude is a control inside the card (the trash button) whose clicks must not

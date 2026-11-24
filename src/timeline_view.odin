@@ -410,6 +410,13 @@ Timeline_Popover_Row :: struct {
 	ms:   i64,
 }
 
+// TIMELINE_KILL_KINDS are the events that are kills, which get a tick at their exact time.
+@(private = "file")
+TIMELINE_KILL_KINDS :: bit_set[events.Kind]{
+	.Multikill_5k, .Multikill_4k, .Multikill_3k, .Multikill_2k,
+	.Knife_Kill, .Zeus_Kill, .Blind_Kill, .Smoke_Kill, .Headshot, .Kill,
+}
+
 // TIMELINE_GROUP_SPAN is how many pill spacings a group may span before the next marker starts a new one.
 @(private = "file")
 TIMELINE_GROUP_SPAN :: 3
@@ -466,17 +473,20 @@ timeline_draw_markers :: proc(a: ^App, clip: Rect, track: Rect, modal: bool) {
 	hover: Id
 	centre_y := track.y + track.height * 0.56
 	layer_push(a, clip)
-	// Ticks first: the open group's members at their real times along the track's bottom edge.
+	// Ticks first, along the track's bottom edge at each event's real time: every kill in its event colour,
+	// so kills merged into a group pill still show where they happened, and every member of the open
+	// group in the accent, the hovered popover row's taller.
+	bottom := track.y + track.height
 	for c in clusters {
-		if c.count == 1 || id_of(entries[c.first].id, c.count) != tl.group_key {
-			continue
-		}
+		open := c.count > 1 && id_of(entries[c.first].id, c.count) == tl.group_key
 		for m, i in members[c.first:][:c.count] {
-			lit := i == tl.group_hover_row
-			tick_h := dp(a, 9) if lit else dp(a, 5)
-			color := pal.accent
-			bottom := track.y + track.height
-			line_v(a, math.round(m.x), bottom - tick_h, bottom, color, dp(a, 2) if lit else 1)
+			if !open && m.kind not_in TIMELINE_KILL_KINDS {
+				continue
+			}
+			lit := open && i == tl.group_hover_row
+			tick_h := dp(a, 9) if lit else dp(a, 6)
+			color := pal.accent if open else event_color(a, m.kind)
+			line_v(a, math.round(m.x), bottom - tick_h, bottom, color, dp(a, 2) if lit else dp(a, 1))
 		}
 	}
 	hovered_single := -1

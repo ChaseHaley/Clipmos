@@ -159,8 +159,9 @@ samples_in_order :: proc(t: ^testing.T) {
 	d: gsi.Detector
 	defer gsi.detector_destroy(&d)
 
-	// P1: the main menu at launch says nothing.
-	expect_events(t, feed(t, &d, P1, 1000), nil)
+	// P1: the main menu at launch is marked, so a game on the same map before Clipmos started and one after
+	// it are separate sessions.
+	expect_events(t, feed(t, &d, P1, 1000), {{.Session_Change, "Main Menu"}})
 
 	// P2: joining a map emits the session marker carrying the packet's context.
 	joined := feed(t, &d, shot_json(P2), 10_000)

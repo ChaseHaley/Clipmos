@@ -150,9 +150,10 @@ detector_process :: proc(
 	}
 }
 
-// A location change emits a session marker: "Main Menu" (except right after start-up), or
-// "{mode} · {map}" with "match" for a missing mode. ESC, alt-tab, chat and the scoreboard keep the map, so
-// they never emit one.
+// A location change emits a session marker: "Main Menu", or "{mode} · {map}" with "match" for a missing
+// mode. The menu at start-up is marked too: Clipmos may start while the player sits in the menu between two
+// games on the same map and mode, and without the marker the two games merge into one session. ESC,
+// alt-tab, chat and the scoreboard keep the map, so they never emit one.
 @(private)
 detect_location :: proc(d: ^Detector, e: ^Emitter) {
 	p := e.packet
@@ -164,10 +165,9 @@ detect_location :: proc(d: ^Detector, e: ^Emitter) {
 	}
 	if !changed {return}
 
-	switch {
-	case loc == .On_Map:
+	if loc == .On_Map {
 		emit(e, .Session_Change, fmt.tprintf("%s · %s", p.mode.? or_else "match", name))
-	case d.location != .Unknown:
+	} else {
 		emit(e, .Session_Change, "Main Menu")
 	}
 	clear(&d.recent_kill_times)

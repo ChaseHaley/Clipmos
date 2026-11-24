@@ -16,17 +16,15 @@ Notice_Kind :: enum {
 // The confirmation that clears the whole rolling buffer.
 Confirm_Clear_Buffer :: struct {}
 
-// The confirmation that deletes one session's span of the buffer. The dialog owns `title` and `id`.
-Confirm_Delete_Session :: struct {
-	start_ms, end_ms: i64,
-	title:            string,
-	id:               string,
+// The confirmation that deletes sessions' spans of the buffer. The dialog owns `ids` and their strings.
+Confirm_Delete_Sessions :: struct {
+	ids: []string,
 }
 
 // What a confirmed dialog does.
 Confirm_Action :: union {
 	Confirm_Clear_Buffer,
-	Confirm_Delete_Session,
+	Confirm_Delete_Sessions,
 }
 
 // How long a toast shows.
@@ -102,9 +100,9 @@ confirm_release :: proc(a: ^App) {
 	o := &a.overlays
 	delete(o.confirm_text)
 	delete(o.confirm_label)
-	if v, ok := o.confirm.(Confirm_Delete_Session); ok {
-		delete(v.title)
-		delete(v.id)
+	if v, ok := o.confirm.(Confirm_Delete_Sessions); ok {
+		for id in v.ids {delete(id)}
+		delete(v.ids)
 	}
 	o.confirm_text, o.confirm_label, o.confirm, o.confirm_shown = "", "", nil, false
 }
@@ -186,8 +184,8 @@ confirm_run :: proc(a: ^App) {
 	switch v in a.overlays.confirm {
 	case Confirm_Clear_Buffer:
 		services_clear_buffer(a)
-	case Confirm_Delete_Session:
-		services_delete_session(a, v.start_ms, v.end_ms, v.title, v.id)
+	case Confirm_Delete_Sessions:
+		services_delete_sessions(a, v.ids)
 	}
 	confirm_release(a)
 }
