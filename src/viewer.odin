@@ -114,11 +114,6 @@ Viewer :: struct {
 	frame_key_dir:      int,
 	frame_key_since_ms: i64,
 	frame_key_playing:  bool,
-	// A backward hold plays with the audio track off; after it the frame reached is guarded until
-	// `frame_key_guard_until` (0 for none) against mpv moving it as audio comes back (viewer_frame_key_guard).
-	frame_key_no_audio:    bool,
-	frame_key_guard_ms:    i64,
-	frame_key_guard_until: i64,
 	// Space and a press on the video: held, they play at VIEWER_FAST_SPEED (viewer_fast_hold).
 	space_hold:         Viewer_Fast_Hold,
 	click_hold:         Viewer_Fast_Hold,
@@ -272,7 +267,6 @@ viewer_poll :: proc(a: ^App) {
 		v.position_ms = viewer_parts_ms(v.parts[:], p.state.time_pos)
 		v.has_position = true
 	}
-	viewer_frame_key_guard(a)
 	if _, kept := viewer_parts_secs(desired, v.position_ms); !kept {
 		// The playhead's segment was pruned or deleted: move to where the buffer now continues (E1).
 		viewer_load_buffer(a, viewer_target_ms(a), v.playing, "playhead segment removed")
@@ -411,8 +405,6 @@ viewer_position_secs :: proc(a: ^App) -> f64 {
 // (E22). Inexact seeks go to keyframes for live scrubbing; only a target outside the loaded EDL reloads.
 viewer_seek_ms :: proc(a: ^App, ms: i64, exact := true) {
 	v := &a.viewer
-	// A seek asked for by anyone else ends the guard on a backward hold's frame; the guard re-arms its own.
-	v.frame_key_guard_until = 0
 	item, offset := timeline.locate_abs(a.track, ms)
 	if item < 0 {
 		return
@@ -623,27 +615,12 @@ viewer_frame_key_start :: proc(a: ^App) {
 	p := &v.player
 	v.step = 0
 	v.frame_key_playing = true
-	backward := v.frame_key_dir < 0
 	mpv.player_set_mute(p, true)
-	if backward {
-		// Reversing the audio as well holds backward playback's start back for most of a second; without an
-		// audio track it starts at once.
-		mpv.player_set_audio(p, false)
-	} else {
-		// After a frame step the audio clock is a quarter second off, and playback would skip about 15 frames
-		// to meet it; an exact seek to the frame shown resets the clock.
-		viewer_seek_ms(a, v.position_ms, true)
-	}
-	v.frame_key_no_audio = backward
 	timeline_follow(a)
 	mpv.player_set_speed(p, f64(a.config.frame_hold_speed_pct) / 100)
-	mpv.player_set_backward(p, backward)
+	mpv.player_set_backward(p, v.frame_key_dir < 0)
 	mpv.player_set_pause(p, false)
 }
-
-// How long after a backward hold the viewer keeps the frame reached against mpv's late audio reinit.
-@(private = "file")
-VIEWER_FRAME_KEY_GUARD_MS :: 1500
 
 // Pauses on the frame reached and puts speed, direction and sound back.
 @(private = "file")
@@ -655,35 +632,7 @@ viewer_frame_key_stop :: proc(a: ^App) {
 	mpv.player_set_pause(p, true)
 	mpv.player_set_backward(p, false)
 	mpv.player_set_speed(p, v.speed)
-	if v.frame_key_no_audio {
-		// Turning the audio track back on can move the video to where the audio stopped, sometimes only
-		// after a seek back has landed; viewer_poll keeps the frame reached for VIEWER_FRAME_KEY_GUARD_MS.
-		mpv.player_set_audio(p, true)
-		viewer_seek_ms(a, v.position_ms, true)
-		v.frame_key_guard_ms, v.frame_key_guard_until = v.position_ms, a.now_ms + VIEWER_FRAME_KEY_GUARD_MS
-		v.frame_key_no_audio = false
-	}
 	viewer_apply_volume(a)
-}
-
-// Puts the playhead back on the frame a backward hold stopped on if mpv moved it while re-enabling audio;
-// any play or seek by the user ends the guard.
-@(private = "file")
-viewer_frame_key_guard :: proc(a: ^App) {
-	v := &a.viewer
-	if v.frame_key_guard_until == 0 {return}
-	if v.playing || a.now_ms >= v.frame_key_guard_until {
-		v.frame_key_guard_until = 0
-		return
-	}
-	moved := v.position_ms - v.frame_key_guard_ms
-	if v.player.state.seeking || a.now_ms < v.hold_until_ms || abs(moved) <= 100 {
-		return
-	}
-	log.infof("viewer: mpv moved the stopped frame %d ms; putting it back", moved)
-	target, until := v.frame_key_guard_ms, v.frame_key_guard_until
-	viewer_seek_ms(a, target, true)
-	v.frame_key_guard_ms, v.frame_key_guard_until = target, until
 }
 
 // viewer_preview_clip shows a saved clip from its start in place of the buffer, keeping the play state and

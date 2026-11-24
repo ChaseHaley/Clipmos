@@ -251,9 +251,23 @@ player_toggle_pause :: proc(p: ^Player) {
 	player_command(p, "cycle", "pause")
 }
 
-// Sets the playback speed, clamped to 0.1 to 16 (the montage preview plays parts at up to 16x).
+/*
+Sets the playback speed, clamped to 0.1 to 16 (the montage preview plays parts at up to 16x). A change
+also reloads the audio output. mpv converts the audio it has queued (audio-buffer plus the device's
+buffer) to media time with the new speed although it was stretched at the old one (playing_audio_pts in
+mpv's player/audio.c), so the audio clock lands off by (1 - new/old) times that delay: slowing from 1x to
+0.25x skipped the video about 15 frames ahead to meet it, and speeding up froze it for a quarter second.
+ao-reload drops that audio, and the audio resyncs to the video where it is.
+*/
 player_set_speed :: proc(p: ^Player, speed: f64) {
-	player_set_double(p, "speed", clamp(speed, 0.1, 16))
+	if p.handle == nil {return}
+	target := clamp(speed, 0.1, 16)
+	current: f64
+	if Mpv_Error(lib.get_property(p.handle, "speed", .Double, &current)) == .Success && current == target {
+		return
+	}
+	player_set_double(p, "speed", target)
+	player_command(p, "ao-reload")
 }
 
 // Sets the volume in percent, clamped to 0 to 150; above 100 mpv amplifies.

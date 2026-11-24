@@ -180,6 +180,97 @@ before :: proc(deadline: time.Tick) -> bool {
 	return time.tick_diff(time.tick_now(), deadline) > 0
 }
 
+// A speed change never jumps the picture: playing a 60 fps clip with sound at 1x, slowing to 0.25x and
+// speeding back to 1x shows every frame in order (at most one frame apart, as a late render may drop one),
+// and the picture keeps moving. Audio queued at the old speed used to be counted at the new one, so the
+// video skipped about 15 frames to meet a clock that ran ahead, and froze for a quarter second the other
+// way.
+@(test)
+speed_changes_keep_the_picture_continuous :: proc(t: ^testing.T) {
+	directory, temp_error := os.make_directory_temp("", "clipmos-mpv-speed-*", context.allocator)
+	if !testing.expect_value(t, temp_error, nil) {return}
+	defer delete(directory)
+	defer {_ = os.remove_all(directory)}
+	clip, _ := os.join_path({directory, "clip.mp4"}, context.temp_allocator)
+	state, stdout, stderr, exec_error := os.process_exec(
+		{
+			command = {
+				"ffmpeg", "-hide_banner", "-loglevel", "error",
+				"-f", "lavfi", "-i", "testsrc2=size=320x180:rate=60",
+				"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+				"-t", "8", "-pix_fmt", "yuv420p", "-c:v", "libx264", "-g", "120", "-c:a", "aac", clip,
+			},
+		},
+		context.allocator,
+	)
+	defer delete(stdout)
+	defer delete(stderr)
+	if exec_error != nil {
+		log.infof("skipped: ffmpeg could not run (%v), so it is probably not on PATH", exec_error)
+		return
+	}
+	if !testing.expectf(t, state.exit_code == 0, "ffmpeg failed: %s", string(stderr)) {return}
+	worker := thread.create_and_start_with_poly_data2(t, clip, change_speeds, context)
+	thread.join(worker)
+	thread.destroy(worker)
+}
+
+@(private = "file")
+change_speeds :: proc(t: ^testing.T, clip: string) {
+	if err := mpv.load(); !testing.expectf(t, err == nil, "loading libmpv failed: %v", err) {return}
+	device, device_error := render.device_create(.Warp)
+	if !testing.expect_value(t, device_error, render.Error.None) {return}
+	defer render.device_destroy(device)
+	texture, target_error := render.image_target(device, TARGET_KEY, WIDTH, HEIGHT)
+	if !testing.expect_value(t, target_error, render.Error.None) {return}
+	defer render.image_target_release(device, TARGET_KEY)
+	native, _ := render.device_native_handles(device)
+	p: mpv.Player
+	if !testing.expect_value(t, mpv.player_create(&p, native, {}, {hwdec = "no", ao = "null"}), mpv.Error.None) {
+		return
+	}
+	defer mpv.player_destroy(&p)
+	mpv.player_set_pause(&p, true)
+	mpv.player_load(&p, clip)
+	deadline := time.tick_add(time.tick_now(), 5 * time.Second)
+	for !(p.state.loaded && p.state.restarted) && before(deadline) {pump(&p, texture)}
+	if !testing.expect(t, p.state.loaded, "the clip did not load") {return}
+
+	Watch :: struct {
+		last:      f64,
+		frames:    int,
+		worst:     f64,
+		worst_at:  f64,
+	}
+	// Plays for `ms`, noting the largest step in frames between consecutive rendered pictures.
+	watch :: proc(p: ^mpv.Player, texture: rawptr, w: ^Watch, ms: int) {
+		until := time.tick_add(time.tick_now(), time.Duration(ms) * time.Millisecond)
+		for before(until) {
+			mpv.player_poll(p)
+			if mpv.player_render(p, texture, WIDTH, HEIGHT) {
+				pos: f64
+				_ = mpv.lib.get_property(p.handle, "time-pos", .Double, &pos)
+				if w.frames > 0 && abs(pos - w.last) * 60 > w.worst {
+					w.worst, w.worst_at = abs(pos - w.last) * 60, pos
+				}
+				w.last = pos
+				w.frames += 1
+			}
+			time.sleep(2 * time.Millisecond)
+		}
+	}
+	w: Watch
+	mpv.player_set_pause(&p, false)
+	watch(&p, texture, &w, 800)
+	mpv.player_set_speed(&p, 0.25)
+	watch(&p, texture, &w, 1200)
+	slow_end := w.last
+	mpv.player_set_speed(&p, 1)
+	watch(&p, texture, &w, 600)
+	testing.expectf(t, w.worst <= 2.5, "the picture jumped %.1f frames at %.3f s", w.worst, w.worst_at)
+	testing.expectf(t, w.last - slow_end > 0.3, "back at 1x the picture moved only %.3f s in 0.6 s", w.last - slow_end)
+}
+
 // One pass of a UI loop: takes mpv's events and renders a frame when one is due.
 @(private = "file")
 pump :: proc(p: ^mpv.Player, texture: rawptr) {
