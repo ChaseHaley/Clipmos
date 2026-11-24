@@ -40,6 +40,7 @@ Settings_View :: struct {
 	auto_record:      bool,
 	auto_launch_obs:  bool,
 	watched_games:    Field,
+	games_menu:       Games_Menu,
 	auto_stop_delay:  Field,
 	multikill_window: Field,
 	rolling_minutes:  Field,
@@ -62,6 +63,7 @@ settings_init :: proc(a: ^App) {
 settings_destroy :: proc(a: ^App) {
 	s := &a.settings
 	if s.pick != nil {platform.file_pick_destroy(s.pick)}
+	games_menu_close(&s.games_menu)
 	fields := settings_fields(s)
 	for f in fields {field_destroy(f)}
 	s^ = {}
@@ -125,7 +127,9 @@ settings_draw :: proc(a: ^App) {
 		settings_close(a)
 		return
 	}
-	if key_pressed(a, .Escape) {
+	if s.games_menu.open && key_pressed(a, .Escape) {
+		games_menu_close(&s.games_menu)
+	} else if key_pressed(a, .Escape) {
 		settings_close(a)
 		return
 	}
@@ -171,8 +175,7 @@ settings_draw :: proc(a: ^App) {
 	_ = cut_top(&content, grid_gap)
 
 	row = cut_top(&content, field_h)
-	label_games := "Watched Game Executables (comma-separated)"
-	settings_field(a, "settings.watched_games", row, label_games, &s.watched_games, "cs2.exe", &submit)
+	settings_games_field(a, row, &submit)
 	_ = cut_top(&content, grid_gap)
 
 	row = cut_top(&content, field_h)
@@ -236,6 +239,7 @@ settings_draw :: proc(a: ^App) {
 		return
 	}
 	if button(a, id_of("settings.save"), save_rect, "Save Settings", .Primary) {submit = true}
+	games_menu_draw(a)
 	if submit {settings_save(a)}
 }
 
@@ -264,6 +268,25 @@ settings_field :: proc(
 	_ = cut_top(&r, dp(a, SETTINGS_LABEL_GAP))
 	_, submitted := text_field(a, id_of(key), r, f, placeholder, password, digits)
 	if submitted {submit^ = true}
+}
+
+// The watched games field with its Add Running... button, which opens the picker (watched_games.odin) under
+// it. Enter in the field sets `submit`.
+@(private = "file")
+settings_games_field :: proc(a: ^App, r: Rect, submit: ^bool) {
+	s := &a.settings
+	r := r
+	label := "Watched Game Executables (comma-separated)"
+	text(a, cut_top(&r, dp(a, SETTINGS_LABEL_H)), label, .Small, palette(a).muted)
+	_ = cut_top(&r, dp(a, SETTINGS_LABEL_GAP))
+	add_rect := cut_right(&r, button_width(a, "Add Running...", .Plus))
+	_ = cut_right(&r, dp(a, SETTINGS_FOOTER_GAP))
+	_, submitted := text_field(a, id_of("settings.watched_games"), r, &s.watched_games, "cs2.exe")
+	if submitted {submit^ = true}
+	s.games_menu.anchor = add_rect
+	if button(a, id_of("settings.watched_games", 1), add_rect, "Add Running...", .Normal, .Plus) {
+		games_menu_open(a)
+	}
 }
 
 /*
@@ -328,6 +351,7 @@ settings_close :: proc(a: ^App) {
 		s.pick = nil
 	}
 	s.open = false
+	games_menu_close(&s.games_menu)
 	focus_clear(a)
 	a.dirty = true
 }

@@ -5,8 +5,9 @@ import w "core:sys/windows"
 
 foreign import kernel32 "system:kernel32.lib"
 
-// Win32 declarations core:sys/windows lacks: job objects, which let a run kill a whole process tree, and
-// the attribute list that limits the handles a child inherits to the ones meant for it.
+// Win32 declarations core:sys/windows lacks: job objects, which let a run kill a whole process tree, the
+// attribute list that limits the handles a child inherits to the ones meant for it, and a process's image
+// path.
 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE :: 0x00002000
 JOB_OBJECT_EXTENDED_LIMIT_INFORMATION :: 9
 PROC_THREAD_ATTRIBUTE_HANDLE_LIST :: 0x00020002
@@ -73,4 +74,10 @@ foreign kernel32 {
 		lpReturnSize: ^w.SIZE_T,
 	) -> w.BOOL ---
 	DeleteProcThreadAttributeList :: proc(lpAttributeList: rawptr) ---
+	QueryFullProcessImageNameW :: proc(
+		hProcess: w.HANDLE,
+		dwFlags: w.DWORD,
+		lpExeName: w.LPWSTR,
+		lpdwSize: ^w.DWORD,
+	) -> w.BOOL ---
 }
