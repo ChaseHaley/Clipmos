@@ -3,12 +3,15 @@
 // `./build.ps1 build`.
 package main
 
+import "base:runtime"
 import "core:os"
 import "core:log"
+import "core:thread"
 import "core:time"
 import "clipmos:config"
 import "clipmos:events"
 import "clipmos:montage"
+import "clipmos:mpv"
 import "clipmos:startup"
 import "clipmos:timeline"
 import "cosmos:font"
@@ -71,9 +74,11 @@ main :: proc() {
 	}
 }
 
-// Starts Clipmos: the window, the graphics device, fonts and theme, the user's data, then every area. The app
-// takes ownership of `options.paths`; their zero value resolves the real per-user folders. False when Clipmos
-// cannot run, as when another instance holds the app or no device can be made; app_destroy still cleans up.
+// Starts Clipmos: the window, hidden until its first frame; the user's data and every area, while the
+// graphics device and the system fonts are made on threads of their own (App_Preload); then the surface, the
+// text and the theme. The app takes ownership of `options.paths`; their zero value resolves the real
+// per-user folders. False when Clipmos cannot run, as when another instance holds the app or no device can be
+// made; app_destroy still cleans up.
 @(require_results)
 app_init :: proc(a: ^App, driver: render.Driver, options: App_Options) -> bool {
 	a.options = options
@@ -81,14 +86,15 @@ app_init :: proc(a: ^App, driver: render.Driver, options: App_Options) -> bool {
 	a.options.paths = {}
 	if a.paths.data_dir == "" {a.paths = config.paths_resolve()}
 	if platform.init(&a.desktop, "Clipmos") != .Primary {return false}
+	preload := App_Preload {
+		driver = driver,
+	}
+	app_preload_begin(&preload)
+	// Every way out of app_init waits for the threads; app_destroy frees what they made.
+	defer app_preload_end(a, &preload)
 	window, window_error := platform.window_create(
 		&a.desktop,
-		{
-			title = "Clipmos",
-			width = WINDOW_WIDTH,
-			height = WINDOW_HEIGHT,
-			hidden = options.hidden || options.minimized,
-		},
+		{title = "Clipmos", width = WINDOW_WIDTH, height = WINDOW_HEIGHT, hidden = true},
 	)
 	if window_error != .None {return false}
 	a.window, a.driver = window, driver
@@ -98,14 +104,35 @@ app_init :: proc(a: ^App, driver: render.Driver, options: App_Options) -> bool {
 	// Windows runs its own loop while the frame is dragged; the app's tick runs inside it so the window
 	// keeps drawing at its new size.
 	platform.set_modal_loop_callback(&a.desktop, app_modal_tick, a)
-	device_error: render.Error
-	a.device, a.device_options, device_error = device_make(driver)
-	if device_error != .None {return false}
+
+	a.config = config.config_load(a.paths)
+	config.ensure_dirs(a.config, a.paths)
+	if a.options.services {onboarding_autodetect(a)}
+	events.store_load(&a.event_store, a.paths.events_file)
+	montage.montage_init(&a.montage)
+	montage.montage_load(&a.montage, a.paths.montage_file)
+	a.loaded = true
+	a.buf.active_round = -1
+
+	overlays_init(a)
+	jobs_init(a)
+	// The recorder scans the buffer at once, so the first frame usually shows it.
+	services_init(a)
+	viewer_init(a)
+	timeline_init(a)
+	rails_init(a)
+	topbar_init(a)
+	settings_init(a)
+	editor_init(a)
+	a.started = true
+	services_refresh_clips(a)
+	// With `--minimized` the window stays hidden in the tray, or minimized, and never draws until opened.
+	tray_start(a)
+
+	app_preload_end(a, &preload)
+	if preload.device_error != .None || preload.fonts_error != .None {return false}
 	native := platform.window_native_handle(&a.desktop, window)
 	if host.surface_make(&a.surface, a.device, native, a.width, a.height) != .None {return false}
-	fonts_error: font.Error
-	a.fonts, fonts_error = font.system_create()
-	if fonts_error != .None {return false}
 	render.set_text_gamma(a.device, font.text_gamma(a.fonts))
 	glyphs.init(&a.cache, a.fonts, a.device)
 	if !ui.text_init(&a.text, a.fonts, &a.cache, BODY_DIPS * a.scale) {return false}
@@ -120,31 +147,81 @@ app_init :: proc(a: ^App, driver: render.Driver, options: App_Options) -> bool {
 	a.colors = palette_from(a.theme)
 	a.list = render.draw_list_init()
 	ui_init(a)
-
-	a.config = config.config_load(a.paths)
-	config.ensure_dirs(a.config, a.paths)
-	if a.options.services {onboarding_autodetect(a)}
-	events.store_load(&a.event_store, a.paths.events_file)
-	montage.montage_init(&a.montage)
-	montage.montage_load(&a.montage, a.paths.montage_file)
-	a.loaded = true
-	a.buf.active_round = -1
-
-	overlays_init(a)
-	jobs_init(a)
-	services_init(a)
-	viewer_init(a)
-	timeline_init(a)
-	rails_init(a)
-	topbar_init(a)
-	settings_init(a)
-	editor_init(a)
-	a.started = true
-	services_refresh_clips(a)
-	tray_start(a)
 	a.heartbeat = time.tick_add(host.clock_now(&a.clock), HEARTBEAT)
 	a.dirty = true
 	return true
+}
+
+/*
+The slow parts of starting that need nothing from the rest, each on a thread of its own: the graphics
+device, whose first creation loads the GPU driver (about 140 ms on the owner's machine), and the system
+fonts, whose collection DirectWrite may build by reading every installed font (about 90 ms there), followed
+by libmpv, which the viewer loads once the buffer shows.
+*/
+@(private = "file")
+App_Preload :: struct {
+	driver:         render.Driver,
+	device_thread:  ^thread.Thread,
+	device:         ^render.Device,
+	device_options: render.Device_Options,
+	device_error:   render.Error,
+	fonts_thread:   ^thread.Thread,
+	fonts:          ^font.System,
+	fonts_error:    font.Error,
+}
+
+// Starts both threads; one that cannot start does its work here instead.
+@(private = "file")
+app_preload_begin :: proc(p: ^App_Preload) {
+	p.device_thread = thread.create_and_start_with_poly_data(p, app_preload_device_thread, context)
+	if p.device_thread == nil {app_preload_device(p)}
+	p.fonts_thread = thread.create_and_start_with_poly_data(p, app_preload_fonts_thread, context)
+	if p.fonts_thread == nil {app_preload_fonts(p)}
+}
+
+// Waits for both threads and gives the app what they made, once; later calls do nothing.
+@(private = "file")
+app_preload_end :: proc(a: ^App, p: ^App_Preload) {
+	for t in ([]^^thread.Thread{&p.device_thread, &p.fonts_thread}) {
+		if t^ == nil {continue}
+		thread.join(t^)
+		thread.destroy(t^)
+		t^ = nil
+	}
+	if p.device != nil {a.device, a.device_options, p.device = p.device, p.device_options, nil}
+	if p.fonts != nil {a.fonts, p.fonts = p.fonts, nil}
+}
+
+@(private = "file")
+app_preload_device :: proc(p: ^App_Preload) {
+	p.device, p.device_options, p.device_error = device_make(p.driver)
+}
+
+@(private = "file")
+app_preload_fonts :: proc(p: ^App_Preload) {
+	p.fonts, p.fonts_error = font.system_create()
+	// A missing libmpv is reported when a player cannot start.
+	_ = mpv.load()
+}
+
+// The threads were given the starting context, whose scratch arena Odin made their own; they free it.
+@(private = "file")
+app_preload_device_thread :: proc(p: ^App_Preload) {
+	defer app_thread_temp_destroy()
+	app_preload_device(p)
+}
+
+@(private = "file")
+app_preload_fonts_thread :: proc(p: ^App_Preload) {
+	defer app_thread_temp_destroy()
+	app_preload_fonts(p)
+}
+
+@(private = "file")
+app_thread_temp_destroy :: proc() {
+	if context.temp_allocator.procedure == runtime.default_temp_allocator_proc {
+		runtime.default_temp_allocator_destroy(cast(^runtime.Default_Temp_Allocator)context.temp_allocator.data)
+	}
 }
 
 // Closes the window, stops every area, then frees the data, the graphics and the platform, whatever app_init
@@ -399,11 +476,25 @@ app_frame :: proc(a: ^App, wait := false) {
 	#partial switch err := render.frame_render(a.device, surface, &a.list, a.theme.window); err {
 	case .None:
 		host.frame_end(surface, frame, presented = true, moved = app_animating(a))
+		if !a.shown {app_show(a)}
 	case .Device_Lost:
 		app_recover(a)
 	case:
 		log.errorf("rendering a frame failed: %v", err)
+		// A window that cannot draw still shows, so the app does not seem never to have started.
+		if !a.shown {app_show(a)}
 	}
+}
+
+// Shows the window once its first frame is on it, so it never appears blank, and brings it to the front as
+// a newly started app may. One more frame follows, presented while the window is visible.
+@(private = "file")
+app_show :: proc(a: ^App) {
+	a.shown = true
+	if a.options.hidden {return}
+	if platform.window_show_inactive(&a.desktop, a.window) != .None {return}
+	_ = platform.window_focus(&a.desktop, a.window)
+	a.dirty = true
 }
 
 // Where the window's parts go this frame, in pixels.

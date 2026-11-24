@@ -35,7 +35,8 @@ Tray :: struct {
 /*
 Adds the tray icon at startup when the config asks for it. With `--minimized` Clipmos stays hidden in the
 tray, or, with no icon, minimized on the taskbar; the window was created hidden, so it never flashes up. A
-window kept hidden by App_Options.hidden gets no icon either.
+window kept hidden by App_Options.hidden gets no icon either. Otherwise the window shows with its first
+frame (app_show).
 */
 tray_start :: proc(a: ^App) {
 	tray_sync(a, host.clock_now(&a.clock))
@@ -44,6 +45,7 @@ tray_start :: proc(a: ^App) {
 		a.tray.hidden = true
 	} else {
 		platform.window_caption_action(&a.desktop, a.window, .Minimize)
+		a.shown = true
 	}
 }
 
@@ -103,14 +105,19 @@ tray_close_request :: proc(a: ^App) -> bool {
 }
 
 // Shows the window again, as it was before it hid, restores it when minimized, and brings it to the front.
+// A window that never drew, as after `--minimized`, waits for its first frame instead (app_show).
 tray_show :: proc(a: ^App) {
+	a.dirty = true
+	if !a.shown {
+		a.tray.hidden = false
+		return
+	}
 	if a.tray.hidden {
 		if platform.window_show_raised(&a.desktop, a.window) != .None {log.error("showing the window failed")}
 		a.tray.hidden = false
 	}
 	// Windows may refuse the foreground to a process the user is not using; the window shows anyway.
 	_ = platform.window_focus(&a.desktop, a.window)
-	a.dirty = true
 }
 
 // Runs a tray menu command: Open Clipmos, the Auto-Record toggle, or Quit, which shuts down as closing the

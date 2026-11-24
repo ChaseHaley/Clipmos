@@ -65,6 +65,8 @@ App :: struct {
 	colors:           Palette,
 	// Whether the window has something new to show; the loop draws only then or while animating.
 	dirty:            bool,
+	// The window was shown, once its first frame was on it (app_show).
+	shown:            bool,
 	// When the loop next draws without any other cause, so clocks and live lengths keep moving.
 	heartbeat:        time.Tick,
 	// Which stages of app_init completed, so app_destroy undoes exactly those: the data files loaded,
