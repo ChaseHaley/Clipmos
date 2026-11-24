@@ -70,6 +70,9 @@ Config :: struct {
 	// The size in megabytes (10^6 bytes) a copy to the clipboard must fit, as a chat app's upload limit
 	// asks; 0 means any size.
 	copy_limit_mb:           int,
+	// Whether closing the window hides Clipmos to the system tray, where it keeps recording, instead of
+	// quitting.
+	minimize_to_tray:        bool,
 }
 
 // The default settings; the buffer and clips folders sit under paths.videos_root.
@@ -95,6 +98,7 @@ config_default :: proc(paths: Paths, allocator := context.allocator) -> Config {
 		editor_volume = DEFAULT_EDITOR_VOLUME,
 		editor_muted = false,
 		copy_limit_mb = DEFAULT_COPY_LIMIT_MB,
+		minimize_to_tray = true,
 	}
 	append(&c.watched_games, strings.clone(DEFAULT_WATCHED_GAME, allocator))
 	return c
@@ -286,6 +290,7 @@ decode :: proc(text: string, c: ^Config, allocator: runtime.Allocator) -> bool {
 	read_int(object, "editor_volume", &c.editor_volume, COUNT_FIELD_MAX) or_return
 	read_bool(object, "editor_muted", &c.editor_muted) or_return
 	read_int(object, "copy_limit_mb", &c.copy_limit_mb, COUNT_FIELD_MAX) or_return
+	read_bool(object, "minimize_to_tray", &c.minimize_to_tray) or_return
 	return true
 }
 
@@ -428,6 +433,8 @@ encode :: proc(c: Config, allocator: runtime.Allocator) -> string {
 	strings.write_string(&b, "true" if c.editor_muted else "false")
 	write_key(&b, "copy_limit_mb", first = false)
 	strings.write_int(&b, c.copy_limit_mb)
+	write_key(&b, "minimize_to_tray", first = false)
+	strings.write_string(&b, "true" if c.minimize_to_tray else "false")
 	strings.write_string(&b, "\n}")
 	return strings.to_string(b)
 }

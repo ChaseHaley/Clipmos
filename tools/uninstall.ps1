@@ -1,12 +1,13 @@
 # Removes what install.ps1 added for the current user: the program files install.ps1 lists in its
-# files.txt receipt and the Start menu shortcut.
+# files.txt receipt and the Start menu shortcut, and the Start with Windows value Clipmos's settings write.
 # Settings and app data (%LOCALAPPDATA%\Clipmos) and recordings (%USERPROFILE%\Videos\Clipmos) are kept.
 # Run it with:
 #   powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\Clipmos\uninstall.ps1"
 [CmdletBinding()]
 param(
     [string] $Destination = (Join-Path $env:LOCALAPPDATA 'Programs\Clipmos'),
-    [string] $ShortcutPath = (Join-Path ([Environment]::GetFolderPath('Programs')) 'Clipmos.lnk')
+    [string] $ShortcutPath = (Join-Path ([Environment]::GetFolderPath('Programs')) 'Clipmos.lnk'),
+    [string] $RunKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 )
 
 & {
@@ -39,6 +40,14 @@ param(
     if ($ShortcutPath -and (Test-Path -LiteralPath $ShortcutPath)) {
         $target = (New-Object -ComObject WScript.Shell).CreateShortcut($ShortcutPath).TargetPath
         if ($target -eq $installed) { Remove-Item -LiteralPath $ShortcutPath }
+    }
+
+    # Start with Windows is removed only when it starts this install; another Clipmos's value is left alone.
+    $command = (Get-ItemProperty -LiteralPath $RunKey -Name Clipmos -ErrorAction SilentlyContinue).Clipmos
+    if ($command) {
+        $command = $command.Trim()
+        $program = if ($command.StartsWith('"')) { $command.Substring(1).Split('"')[0] } else { $command.Split(' ')[0] }
+        if ($program -eq $installed) { Remove-ItemProperty -LiteralPath $RunKey -Name Clipmos }
     }
 
     $left = @(if (Test-Path -LiteralPath $Destination) { Get-ChildItem -LiteralPath $Destination -Recurse -File })

@@ -2,9 +2,11 @@ package main
 
 import "core:fmt"
 import "core:math"
+import "core:os"
 import "core:strconv"
 import "core:strings"
 import "clipmos:config"
+import "clipmos:startup"
 import "cosmos:platform"
 import "cosmos:ui"
 
@@ -40,6 +42,11 @@ Settings_View :: struct {
 	auto_record:      bool,
 	auto_launch_obs:  bool,
 	obs_profile:      bool,
+	// Start with Windows as the Run value showed it on open, and its draft; Save changes the value only when
+	// they differ, so a value another Clipmos executable owns is left alone.
+	with_windows:     bool,
+	with_windows_was: bool,
+	to_tray:          bool,
 	watched_games:    Field,
 	games_menu:       Games_Menu,
 	auto_stop_delay:  Field,
@@ -77,6 +84,9 @@ settings_open :: proc(a: ^App) {
 	s.auto_record = c.auto_record
 	s.auto_launch_obs = c.auto_launch_obs
 	s.obs_profile = c.use_clipmos_obs_profile
+	s.with_windows = settings_with_windows()
+	s.with_windows_was = s.with_windows
+	s.to_tray = c.minimize_to_tray
 	field_set(&s.watched_games, strings.join(c.watched_games[:], ", ", context.temp_allocator))
 	field_set(&s.auto_stop_delay, fmt.tprintf("%d", c.auto_stop_delay_secs))
 	field_set(&s.multikill_window, fmt.tprintf("%d", c.multikill_window_secs))
@@ -137,7 +147,7 @@ settings_draw :: proc(a: ^App) {
 	}
 
 	width := min(dp(a, SETTINGS_WIDTH), math.round(f32(a.width) * SETTINGS_MAX_FRACTION))
-	body_h := 3 * dp(a, SETTINGS_CHECK_H) + 8 * settings_field_h(a) + 11 * dp(a, SETTINGS_GRID_GAP)
+	body_h := 5 * dp(a, SETTINGS_CHECK_H) + 8 * settings_field_h(a) + 13 * dp(a, SETTINGS_GRID_GAP)
 	body_h += dp(a, SETTINGS_CONTROL_H)
 	height := 2 * dp(a, SETTINGS_PAD_Y) + dp(a, SETTINGS_HEADER_H) + 2 * dp(a, SETTINGS_GAP) + body_h
 	height += dp(a, SETTINGS_FOOTER_MARGIN) + dp(a, SETTINGS_CONTROL_H)
@@ -179,6 +189,13 @@ settings_draw :: proc(a: ^App) {
 	row = cut_top(&content, check_h)
 	label_profile := "Use a dedicated Clipmos OBS profile"
 	_ = checkbox(a, id_of("settings.obs_profile"), row, label_profile, &s.obs_profile)
+	_ = cut_top(&content, grid_gap)
+	row = cut_top(&content, check_h)
+	_ = checkbox(a, id_of("settings.with_windows"), row, "Start Clipmos with Windows", &s.with_windows)
+	_ = cut_top(&content, grid_gap)
+	row = cut_top(&content, check_h)
+	label_tray := "Minimize to system tray when closed"
+	_ = checkbox(a, id_of("settings.to_tray"), row, label_tray, &s.to_tray)
 	_ = cut_top(&content, grid_gap)
 
 	row = cut_top(&content, field_h)
@@ -380,10 +397,18 @@ panel closes; on failure services_save_config has toasted why and the draft stay
 @(private = "file")
 settings_save :: proc(a: ^App) {
 	s := &a.settings
+	if s.with_windows != s.with_windows_was {
+		if !settings_apply_with_windows(s.with_windows) {
+			notify(a, .Error, "Could not change Start Clipmos with Windows.")
+			return
+		}
+		s.with_windows_was = s.with_windows
+	}
 	c := config.config_clone(a.config, context.temp_allocator)
 	c.auto_record = s.auto_record
 	c.auto_launch_obs = s.auto_launch_obs
 	c.use_clipmos_obs_profile = s.obs_profile
+	c.minimize_to_tray = s.to_tray
 	c.watched_games = make([dynamic]string, context.temp_allocator)
 	for name in strings.split(field_text(&s.watched_games), ",", context.temp_allocator) {
 		trimmed := strings.trim_space(name)
@@ -426,6 +451,21 @@ settings_save :: proc(a: ^App) {
 	c.buffer_dir = strings.trim_space(field_text(&s.buffer_dir))
 	c.clips_dir = strings.trim_space(field_text(&s.clips_dir))
 	if services_save_config(a, c) {settings_close(a)}
+}
+
+// Whether the Run value starts this executable, which is what the Start with Windows box shows.
+@(private = "file")
+settings_with_windows :: proc() -> bool {
+	exe, err := os.get_executable_path(context.temp_allocator)
+	return err == nil && startup.is_enabled(startup.RUN_KEY, exe)
+}
+
+// Points the Run value at this executable, started minimized, or deletes it. False when that failed.
+@(private = "file")
+settings_apply_with_windows :: proc(on: bool) -> bool {
+	if !on {return startup.disable(startup.RUN_KEY)}
+	exe, err := os.get_executable_path(context.temp_allocator)
+	return err == nil && startup.enable(startup.RUN_KEY, exe)
 }
 
 // The draft number: `current` when empty or not a finite number, else rounded and clamped (E15).

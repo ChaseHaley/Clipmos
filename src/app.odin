@@ -29,11 +29,13 @@ Rect :: render.Rect
 // How app_init starts Clipmos. The zero value of `paths` resolves the real per-user folders; tests pass
 // config.paths_at with temporary folders and leave `services` off, so no recorder thread or GSI server runs.
 App_Options :: struct {
-	paths:    config.Paths,
-	services: bool,
+	paths:     config.Paths,
+	services:  bool,
 	// Never shows the window, for diagnosis harnesses on the real Win32 platform that must not appear on
-	// the user's desktop. The headless platform has no desktop to show it on.
-	hidden:   bool,
+	// the user's desktop; it adds no tray icon either. The headless platform has no desktop to show it on.
+	hidden:    bool,
+	// Starts hidden in the tray, or minimized when there is no tray icon (`--minimized`).
+	minimized: bool,
 }
 
 // The whole application. The UI thread owns every field; the services' threads only reach it through their
@@ -112,6 +114,8 @@ App :: struct {
 	export_quality:   Export_Quality,
 	// The empty viewer's setup checklist: its cached disk checks and last layout.
 	setup:            Setup_Checklist,
+	// The system tray icon and whether the window is hidden in it (tray.odin).
+	tray:             Tray,
 }
 
 // Which list the lower half of the right rail shows.

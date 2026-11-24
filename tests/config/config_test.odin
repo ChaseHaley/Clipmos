@@ -73,6 +73,7 @@ expect_same_config :: proc(t: ^testing.T, got, want: config.Config) {
 	testing.expect_value(t, got.editor_volume, want.editor_volume)
 	testing.expect_value(t, got.editor_muted, want.editor_muted)
 	testing.expect_value(t, got.copy_limit_mb, want.copy_limit_mb)
+	testing.expect_value(t, got.minimize_to_tray, want.minimize_to_tray)
 }
 
 @(private = "file")
@@ -140,6 +141,7 @@ test_defaults_when_file_missing :: proc(t: ^testing.T) {
 	testing.expect_value(t, c.editor_volume, 100)
 	testing.expect_value(t, c.editor_muted, false)
 	testing.expect_value(t, c.copy_limit_mb, 500)
+	testing.expect_value(t, c.minimize_to_tray, true)
 
 	// Loading creates the folders but never writes the file.
 	testing.expect(t, os.is_directory(buffer_dir), "buffer folder not created")
@@ -200,6 +202,7 @@ test_save_load_round_trip :: proc(t: ^testing.T) {
 	c.editor_volume = 60
 	c.editor_muted = true
 	c.copy_limit_mb = 20
+	c.minimize_to_tray = false
 
 	message, saved := config.config_save(c, f.paths)
 	if !testing.expectf(t, saved, "save failed: %s", message) {
@@ -282,6 +285,7 @@ test_invalid_files_give_whole_defaults :: proc(t: ^testing.T) {
 		`{"obs_host": "10.0.0.2", "editor_volume": 50.5}`,
 		`{"obs_host": "10.0.0.2", "obs_password": null}`,
 		`{"obs_host": "10.0.0.2", "auto_record": 1}`,
+		`{"obs_host": "10.0.0.2", "minimize_to_tray": "false"}`,
 		`{"obs_host": "10.0.0.2", "rolling_minutes": 30.5}`,
 		`{"obs_host": "10.0.0.2", "rolling_minutes": 30.0}`,
 		`{"obs_host": "10.0.0.2", "watched_games": "cs2.exe"}`,
@@ -306,7 +310,8 @@ test_missing_keys_default_and_unknown_keys_ignored :: proc(t: ^testing.T) {
 		return
 	}
 	defer fixture_destroy(&f)
-	text := `{"obs_host": "10.0.0.2", "auto_record": false, "unknown": {"nested": [1, 2.5, null]}}`
+	text := `{"obs_host": "10.0.0.2", "auto_record": false, "minimize_to_tray": false, ` +
+		`"unknown": {"nested": [1, 2.5, null]}}`
 	if !write_config_file(t, f, text) {
 		return
 	}
@@ -318,6 +323,7 @@ test_missing_keys_default_and_unknown_keys_ignored :: proc(t: ^testing.T) {
 	delete(want.obs_host, want.watched_games.allocator)
 	want.obs_host = strings.clone("10.0.0.2")
 	want.auto_record = false
+	want.minimize_to_tray = false
 	expect_same_config(t, got, want)
 }
 
@@ -552,7 +558,8 @@ test_saved_json_layout :: proc(t: ^testing.T) {
 			`  "buffer_muted": false,`, "\n",
 			`  "editor_volume": 100,`, "\n",
 			`  "editor_muted": false,`, "\n",
-			`  "copy_limit_mb": 500`, "\n",
+			`  "copy_limit_mb": 500,`, "\n",
+			`  "minimize_to_tray": true`, "\n",
 			"}",
 		},
 	)

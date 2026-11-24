@@ -4,12 +4,12 @@
 package main
 
 import "core:os"
-import "core:strings"
 import "core:log"
 import "core:time"
 import "clipmos:config"
 import "clipmos:events"
 import "clipmos:montage"
+import "clipmos:startup"
 import "clipmos:timeline"
 import "cosmos:font"
 import "cosmos:glyphs"
@@ -50,11 +50,17 @@ DOCK_HEIGHT :: 128
 
 main :: proc() {
 	context.logger = log.create_console_logger(.Info)
+	args, args_ok := startup.parse_args(os.args[1:])
+	if !args_ok {
+		log.error("--data-dir and --videos-dir must be given together")
+		return
+	}
 	a: App
 	options := App_Options {
-		services = true,
+		services  = true,
+		minimized = args.minimized,
 	}
-	if !main_dev_paths(&options) {return}
+	if args.data_dir != "" {options.paths = config.paths_at(args.data_dir, args.videos_dir)}
 	started := app_init(&a, .Auto, options)
 	defer app_destroy(&a)
 	if !started {return}
@@ -63,29 +69,6 @@ main :: proc() {
 		app_tick(&a)
 		free_all(context.temp_allocator)
 	}
-}
-
-// Reads the development overrides `--data-dir=<dir>` and `--videos-dir=<dir>`, which point Clipmos at
-// folders of its own so a test run never touches the user's data. They go together; false, after saying
-// why, when only one is given.
-@(private = "file")
-main_dev_paths :: proc(options: ^App_Options) -> bool {
-	data, videos: string
-	for arg in os.args[1:] {
-		switch {
-		case strings.has_prefix(arg, "--data-dir="):
-			data = arg[len("--data-dir="):]
-		case strings.has_prefix(arg, "--videos-dir="):
-			videos = arg[len("--videos-dir="):]
-		}
-	}
-	if data == "" && videos == "" {return true}
-	if data == "" || videos == "" {
-		log.error("--data-dir and --videos-dir must be given together")
-		return false
-	}
-	options.paths = config.paths_at(data, videos)
-	return true
 }
 
 // Starts Clipmos: the window, the graphics device, fonts and theme, the user's data, then every area. The app
@@ -100,7 +83,12 @@ app_init :: proc(a: ^App, driver: render.Driver, options: App_Options) -> bool {
 	if platform.init(&a.desktop, "Clipmos") != .Primary {return false}
 	window, window_error := platform.window_create(
 		&a.desktop,
-		{title = "Clipmos", width = WINDOW_WIDTH, height = WINDOW_HEIGHT, hidden = options.hidden},
+		{
+			title = "Clipmos",
+			width = WINDOW_WIDTH,
+			height = WINDOW_HEIGHT,
+			hidden = options.hidden || options.minimized,
+		},
 	)
 	if window_error != .None {return false}
 	a.window, a.driver = window, driver
@@ -153,6 +141,7 @@ app_init :: proc(a: ^App, driver: render.Driver, options: App_Options) -> bool {
 	editor_init(a)
 	a.started = true
 	services_refresh_clips(a)
+	tray_start(a)
 	a.heartbeat = time.tick_add(host.clock_now(&a.clock), HEARTBEAT)
 	a.dirty = true
 	return true
@@ -233,7 +222,7 @@ app_animating :: proc(a: ^App) -> bool {
 // the tooltip, the caret, the toast, a fullscreen panel's hide and the heartbeat.
 app_wait :: proc(a: ^App) {
 	waits: host.Frame_Waits
-	drawable := a.width > 0 && a.height > 0
+	drawable := a.width > 0 && a.height > 0 && !a.tray.hidden
 	host.frame_waits_add(&waits, a.surface, drawable, a.dirty, app_animating(a))
 	deadline, found := ui_deadline(a)
 	if t, ok := overlays_deadline(a); ok {deadline, found = host.earliest(deadline, found, t)}
@@ -266,6 +255,7 @@ app_tick :: proc(a: ^App, wait_frames := false) {
 	jobs_poll(a)
 	viewer_poll(a)
 	editor_poll(a)
+	tray_sync(a, now)
 	_, settle_error := host.surface_settle(&a.surface, a.device, platform.window_sizing(&a.desktop, a.window))
 	if settle_error == .Device_Lost {app_recover(a)}
 	if (a.dirty || app_animating(a)) && app_surface_ready(a) {app_frame(a, wait_frames)}
@@ -287,9 +277,13 @@ app_event :: proc(a: ^App, event: platform.Event) {
 	a.dirty = true
 	#partial switch e in event {
 	case platform.Close_Request_Event:
-		host.quit(&a.run)
+		if !tray_close_request(a) {host.quit(&a.run)}
 	case platform.Activate_Request_Event:
-		_ = platform.window_focus(&a.desktop, a.window)
+		tray_show(a)
+	case platform.Tray_Event:
+		tray_show(a)
+	case platform.Tray_Menu_Event:
+		tray_menu_command(a, e.id)
 	case platform.Resize_Event:
 		a.width, a.height = e.width, e.height
 		if a.width <= 0 || a.height <= 0 {break}
@@ -314,7 +308,7 @@ app_event :: proc(a: ^App, event: platform.Event) {
 // Whether the window can draw, making a missing surface first; a lost device is made again.
 @(private = "file")
 app_surface_ready :: proc(a: ^App) -> bool {
-	if a.width <= 0 || a.height <= 0 {return false}
+	if a.width <= 0 || a.height <= 0 || a.tray.hidden {return false}
 	switch _ in a.surface {
 	case ^render.Surface:
 		return true
