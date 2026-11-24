@@ -107,6 +107,7 @@ App :: struct {
 	buf:              Buffer_State,
 	viewer:           Viewer,
 	timeline:         Timeline_View,
+	thumbnail:        Timeline_Thumbnail, // timeline_thumbnail.odin
 	menu:             Timeline_Menu,
 	editor:           Editor,
 	settings:         Settings_View,

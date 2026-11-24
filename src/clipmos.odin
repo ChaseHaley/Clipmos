@@ -248,6 +248,7 @@ app_destroy :: proc(a: ^App) {
 		topbar_destroy(a)
 		rails_destroy(a)
 		timeline_destroy(a)
+		thumbnail_destroy(a)
 		viewer_destroy(a)
 		overlays_destroy(a)
 		a.started = false
@@ -297,7 +298,8 @@ app_set_mode :: proc(a: ^App, mode: View_Mode) {
 
 // Whether anything on screen moves without input, so the loop keeps drawing at the display's pace.
 app_animating :: proc(a: ^App) -> bool {
-	return viewer_wants_frames(a) || editor_wants_frames(a) || ui_animating(a) || jobs_busy(a)
+	return viewer_wants_frames(a) || thumbnail_wants_frames(a) || editor_wants_frames(a) || ui_animating(a) ||
+		jobs_busy(a)
 }
 
 // Sleeps until an OS event, a worker's wake, the swap chain's room for a wanted frame or the next timer:
@@ -336,6 +338,7 @@ app_tick :: proc(a: ^App, wait_frames := false) {
 	services_poll(a)
 	jobs_poll(a)
 	viewer_poll(a)
+	thumbnail_poll(a)
 	editor_poll(a)
 	tray_sync(a, now)
 	_, settle_error := host.surface_settle(&a.surface, a.device, platform.window_sizing(&a.desktop, a.window))
@@ -409,6 +412,7 @@ app_surface_ready :: proc(a: ^App) -> bool {
 app_recover :: proc(a: ^App) {
 	log.warn("the graphics device was lost; recreating it")
 	viewer_device_lost(a)
+	thumbnail_device_lost(a)
 	editor_device_lost(a)
 	host.surface_release(&a.surface)
 	device, options, err := device_make(a.driver)
@@ -466,6 +470,7 @@ app_frame :: proc(a: ^App, wait := false) {
 	timeline.track_destroy(&a.track)
 	a.track = timeline.track_build(services_segments(a), a.now_ms)
 	viewer_render(a)
+	thumbnail_render(a)
 	editor_render(a)
 	a.dirty = false
 	ui_frame_begin(a, frame, now)
@@ -545,6 +550,7 @@ app_build :: proc(a: ^App) {
 		app_build_windowed(a)
 	}
 	layer_push(a, full)
+	thumbnail_draw(a)
 	timeline_menu_draw(a)
 	export_quality_popup_draw(a)
 	layer_pop(a)

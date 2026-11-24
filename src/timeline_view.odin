@@ -280,6 +280,11 @@ timeline_draw :: proc(a: ^App, r: Rect) {
 			tl.detached = true
 		}
 		timeline_track_input(a, track, track_hit, has_track)
+		// The bare track (not a marker, a group or a handle, which own their hover) shows the hover
+		// thumbnail, except while dragging or with a menu or popover open.
+		if has_track && track_hit.hovered && tl.drag == .None && !timeline_menu_is_open(a) {
+			thumbnail_hover(a, timeline_time_at(a, track, a.ui.pointer.x), a.ui.pointer.x, r.y)
+		}
 	}
 
 	layer_push(a, r)

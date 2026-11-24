@@ -3,6 +3,7 @@ package app_headless_test
 
 import "core:fmt"
 import "core:log"
+import "core:math"
 import "core:os"
 import "core:strings"
 import w "core:sys/windows"
@@ -56,6 +57,7 @@ Scenario :: enum {
 	Session_Zoom,
 	Event_Filter,
 	Frame_Key_Hold,
+	Timeline_Thumbnail,
 }
 
 @(private = "file")
@@ -72,6 +74,7 @@ SCENARIO_NAMES := [Scenario]string {
 	.Session_Zoom  = "session_zoom",
 	.Event_Filter  = "event_filter",
 	.Frame_Key_Hold = "frame_key_hold",
+	.Timeline_Thumbnail = "timeline_thumbnail",
 }
 
 // Every view renders and changes pixels; the captures are left for review.
@@ -135,7 +138,7 @@ run_scenario :: proc(t: ^testing.T, root, media: string, scenario: Scenario) {
 			app.Confirm_Clear_Buffer{},
 		)
 	case .Buffer_Loaded, .Timeline_Menu, .Zoomed, .Fullscreen, .Timeline_Dense, .Session_Zoom, .Event_Filter,
-	     .Frame_Key_Hold:
+	     .Frame_Key_Hold, .Timeline_Thumbnail:
 		if !load_scene(t, a, media) {return}
 		// A frame lays the snapshot's segments out on the track, which seeks resolve against.
 		pump(a, 2, nil)
@@ -200,6 +203,8 @@ run_scenario :: proc(t: ^testing.T, root, media: string, scenario: Scenario) {
 			}
 		case .Frame_Key_Hold:
 			frame_key_hold(t, a, name)
+		case .Timeline_Thumbnail:
+			timeline_thumbnail(t, a, name)
 		case .Buffer_Empty, .Settings, .Confirm, .Editor:
 		}
 	case .Editor:
@@ -419,6 +424,36 @@ dense_hover :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	after := at_ms > biggest.first_ms
 	testing.expectf(t, !after, "%s: the click left the playhead at %d, after %d", name, at_ms, biggest.first_ms)
 	testing.expectf(t, len(a.timeline.popover_rows) == biggest.count, "%s: the popover closed", name)
+}
+
+// Hovering the bare track, above the markers, shows the thumbnail of the hovered time once the pointer
+// rests, exact to a 30 fps frame, and moving along the track brings it to the new time; the playhead stays.
+// The capture shows the second one.
+@(private = "file")
+timeline_thumbnail :: proc(t: ^testing.T, a: ^app.App, name: string) {
+	playhead, _ := app.viewer_current_ms(a)
+	tl := a.timeline
+	y := tl.track.y + 3 * a.scale
+	for share in ([2]f32{0.2, 0.8}) {
+		x := math.round(tl.track.x + tl.track.width * share)
+		sec := timeline.view_sec(tl.view, a.track.total_secs, tl.track.width, x - tl.track.x)
+		want := timeline.pos_to_abs(a.track, sec)
+		app.app_event(a, input.Mouse_Move_Event{window = a.window, x = i32(x), y = i32(y)})
+		exact :: proc(a: ^app.App) -> bool {
+			th := &a.thumbnail
+			return th.hovered && th.frame_ready && th.exact && !th.pending && th.sought_ms == th.hover_ms
+		}
+		if !testing.expectf(t, pump(a, 600, exact), "%s: no exact thumbnail at %.1f", name, share) {return}
+		// The exact seek's frame arrives a few turns after it is asked for.
+		pump(a, 40, nil)
+		th := &a.thumbnail
+		testing.expectf(t, th.hover_ms == want, "%s: hovered %d, want %d", name, th.hover_ms, want)
+		secs, _ := app.viewer_parts_secs(th.parts[:], want)
+		got := th.player.state.time_pos
+		testing.expectf(t, abs(got - secs) <= 0.034, "%s: the thumbnail is at %.3f s, want %.3f s", name, got, secs)
+	}
+	at, _ := app.viewer_current_ms(a)
+	testing.expectf(t, at == playhead, "%s: hovering moved the playhead from %d to %d", name, playhead, at)
 }
 
 // Gives the app `frames` turns of its loop, a frame each, stopping early once `done` holds; reports whether it

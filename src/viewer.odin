@@ -712,8 +712,21 @@ viewer_target_ms :: proc(a: ^App) -> i64 {
 	return a.track.items[item].start_ms + i64(math.round(offset * 1000))
 }
 
-// viewer_ensure_player makes the player on the current device: hardware decoding where the device supports
-// it, software on WARP; no sound on the headless test platform.
+// viewer_player_options are the options every buffer player starts with: hardware decoding where the device
+// supports it, software on WARP; no sound on the headless test platform.
+viewer_player_options :: proc(a: ^App) -> mpv.Player_Options {
+	options := mpv.Player_Options {
+		hwdec            = "d3d11va",
+		ao               = "null" if platform.HEADLESS else "",
+		shader_cache_dir = a.paths.shader_cache_dir,
+	}
+	if a.driver == .Warp || render.device_driver(a.device) == .Warp || .Video not_in a.device_options {
+		options.hwdec = "no"
+	}
+	return options
+}
+
+// viewer_ensure_player makes the player on the current device.
 @(private = "file")
 viewer_ensure_player :: proc(a: ^App) -> bool {
 	v := &a.viewer
@@ -724,14 +737,7 @@ viewer_ensure_player :: proc(a: ^App) -> bool {
 		return false
 	}
 	native, _ := render.device_native_handles(a.device)
-	options := mpv.Player_Options {
-		hwdec            = "d3d11va",
-		ao               = "null" if platform.HEADLESS else "",
-		shader_cache_dir = a.paths.shader_cache_dir,
-	}
-	if a.driver == .Warp || render.device_driver(a.device) == .Warp || .Video not_in a.device_options {
-		options.hwdec = "no"
-	}
+	options := viewer_player_options(a)
 	if err := mpv.player_create(&v.player, native, host.waker_platform(&a.desktop), options); err != .None {
 		log.errorf("the viewer could not start mpv: %v", err)
 		v.player_failed = true
@@ -771,23 +777,36 @@ viewer_load_buffer :: proc(a: ^App, target_ms: i64, play: bool, reason: string) 
 	if len(desired) == 0 || !v.player_ready || v.suspended {
 		return
 	}
-	viewer_parts_clear(v)
-	edl := make([]mpv.Edl_Part, len(desired), context.temp_allocator)
-	for part, i in desired {
-		path := strings.clone(part.path)
-		append(&v.parts, Viewer_Part{path = path, start_ms = part.start_ms, length = part.length})
-		edl[i] = {path = part.path, start = 0, length = part.length}
-	}
+	url := viewer_parts_take(&v.parts, desired)
 	v.parts_length = viewer_parts_total(v.parts[:])
 	v.stale = false
 	secs, _ := viewer_parts_secs(v.parts[:], target_ms)
 	v.position_ms, v.has_position = viewer_parts_ms(v.parts[:], secs), true
-	viewer_load(a, .Buffer, mpv.edl_url(edl, context.temp_allocator), secs, play, reason)
+	viewer_load(a, .Buffer, url, secs, play, reason)
+}
+
+// viewer_parts_take replaces `parts` with owned copies of `desired` and returns the EDL URL that plays them,
+// in frame scratch.
+viewer_parts_take :: proc(parts: ^[dynamic]Viewer_Part, desired: []Viewer_Part) -> string {
+	viewer_parts_free(parts)
+	edl := make([]mpv.Edl_Part, len(desired), context.temp_allocator)
+	for part, i in desired {
+		append(parts, Viewer_Part{path = strings.clone(part.path), start_ms = part.start_ms, length = part.length})
+		edl[i] = {path = part.path, start = 0, length = part.length}
+	}
+	return mpv.edl_url(edl, context.temp_allocator)
+}
+
+// viewer_parts_free frees the paths of `parts` and empties it.
+viewer_parts_free :: proc(parts: ^[dynamic]Viewer_Part) {
+	for part in parts {
+		delete(part.path)
+	}
+	clear(parts)
 }
 
 // viewer_desired_parts is the EDL the buffer needs now: every segment with media, the still-written one at
 // the length already on disk. Paths are borrowed from the snapshot; the slice is frame scratch.
-@(private = "file")
 viewer_desired_parts :: proc(a: ^App) -> []Viewer_Part {
 	segments := services_segments(a)
 	parts := make([dynamic]Viewer_Part, 0, len(segments), context.temp_allocator)
@@ -804,7 +823,6 @@ viewer_desired_parts :: proc(a: ^App) -> []Viewer_Part {
 	return parts[:]
 }
 
-@(private = "file")
 viewer_parts_equal :: proc(x, y: []Viewer_Part) -> bool {
 	if len(x) != len(y) {
 		return false
@@ -828,7 +846,6 @@ viewer_parts_total :: proc(parts: []Viewer_Part) -> f64 {
 
 // viewer_parts_secs is where absolute time `ms` sits on the EDL of `parts`. `inside` is false when the time
 // is not in any part: then `secs` is the start of the next part, or the end.
-@(private = "file")
 viewer_parts_secs :: proc(parts: []Viewer_Part, ms: i64) -> (secs: f64, inside: bool) {
 	begin: f64
 	for part in parts {
@@ -862,10 +879,7 @@ viewer_parts_ms :: proc(parts: []Viewer_Part, secs: f64) -> i64 {
 
 @(private = "file")
 viewer_parts_clear :: proc(v: ^Viewer) {
-	for part in v.parts {
-		delete(part.path)
-	}
-	clear(&v.parts)
+	viewer_parts_free(&v.parts)
 	v.parts_length = 0
 }
 
