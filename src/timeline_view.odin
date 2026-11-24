@@ -1,9 +1,9 @@
 package main
 
 // The Buffer view's timeline (spec-buffer-ui §4): the whole buffer laid end to end with a zoomable, pannable
-// window onto it, a ruler of buffer-relative media time, segment joins, the clip selection with its Start/End
-// handles, event markers and the playhead. Clicking or dragging on the track seeks; right-clicking opens the
-// timeline menu.
+// window onto it, ruler labels of buffer-relative media time, session starts in the Full Rolling Buffer, the
+// clip selection with its Start/End handles, event markers and the playhead. Clicking or dragging on the
+// track seeks; right-clicking opens the timeline menu.
 
 import "core:fmt"
 import "core:math"
@@ -324,29 +324,35 @@ timeline_track_input :: proc(a: ^App, track: Rect, hit: Interaction, has_track: 
 	}
 }
 
-// timeline_draw_ruler draws the ticks with their buffer-relative labels and the segment joins (4.3, 4.4).
+// timeline_draw_ruler draws the major ticks' buffer-relative labels without tick lines and, in the Full
+// Rolling Buffer, a line where each later session starts. Segment joins are not drawn: they are recording
+// splits, not moments the user navigates by.
 @(private = "file")
 timeline_draw_ruler :: proc(a: ^App, track: Rect) {
 	pal := palette(a)
 	total := a.track.total_secs
 	ticks := timeline.ticks(a.timeline.view, total, track.width, context.temp_allocator)
 	for tick in ticks {
-		x := math.round(timeline_x(a, track, tick.sec))
-		if tick.major {
-			line_v(a, x, track.y, track.y + track.height, pal.faint)
-			label := Rect{x + dp(a, 3), track.y + dp(a, 2), dp(a, 64), dp(a, 14)}
-			text(a, label, tick.label, .Tiny, pal.muted)
-		} else {
-			line_v(a, x, track.y, track.y + dp(a, 8), pal.faint)
-		}
-	}
-	for item, i in a.track.items {
-		if i == 0 {
+		if !tick.major {
 			continue
 		}
-		x := math.round(timeline_x(a, track, item.start_sec))
-		if x >= track.x && x <= track.x + track.width {
-			line_v(a, x, track.y, track.y + track.height, pal.faint)
+		x := math.round(timeline_x(a, track, tick.sec))
+		label := Rect{x + dp(a, 3), track.y + dp(a, 2), dp(a, 64), dp(a, 14)}
+		text(a, label, tick.label, .Tiny, pal.muted)
+	}
+	if a.buf.selected_session != "" {
+		return
+	}
+	first_ms := a.track.items[0].start_ms
+	// Muted rather than accent so a session start never reads as the playhead.
+	color := pal.muted
+	for block in a.sessions {
+		if block.start_ms <= first_ms {
+			continue
+		}
+		x := math.round(timeline_x(a, track, timeline.abs_to_pos_snapped(a.track, block.start_ms)))
+		if x > track.x && x <= track.x + track.width {
+			line_v(a, x, track.y, track.y + track.height, color, dp(a, 1))
 		}
 	}
 }
@@ -460,16 +466,15 @@ timeline_draw_markers :: proc(a: ^App, clip: Rect, track: Rect, modal: bool) {
 	hover: Id
 	centre_y := track.y + track.height * 0.56
 	layer_push(a, clip)
-	// Ticks first: each grouped event's real time along the track's bottom edge.
+	// Ticks first: the open group's members at their real times along the track's bottom edge.
 	for c in clusters {
-		if c.count == 1 {
+		if c.count == 1 || id_of(entries[c.first].id, c.count) != tl.group_key {
 			continue
 		}
-		open := id_of(entries[c.first].id, c.count) == tl.group_key
 		for m, i in members[c.first:][:c.count] {
-			lit := open && i == tl.group_hover_row
+			lit := i == tl.group_hover_row
 			tick_h := dp(a, 9) if lit else dp(a, 5)
-			color := pal.accent if open else pal.muted
+			color := pal.accent
 			bottom := track.y + track.height
 			line_v(a, math.round(m.x), bottom - tick_h, bottom, color, dp(a, 2) if lit else 1)
 		}
