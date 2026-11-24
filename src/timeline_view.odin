@@ -56,10 +56,9 @@ Timeline_View :: struct {
 	hover_marker:    Id,
 	// The group pills laid out last frame.
 	groups:          [dynamic]Timeline_Group,
-	// The marker group whose popover is open (0 = none), whether a click pinned it, and the popover row
-	// under the pointer (-1 = none), whose tick is lit.
+	// The marker group whose popover is open (0 = none) and the popover row under the pointer (-1 = none),
+	// whose tick is lit.
 	group_key:       Id,
-	group_pinned:    bool,
 	group_hover_row: int,
 	// Set by timeline_draw when it laid the open group out this frame, with the group's pill and members
 	// (labels are frame scratch); the popover draws only then.
@@ -444,15 +443,12 @@ Timeline_Popover_Row :: struct {
 @(private = "file")
 TIMELINE_GROUP_SPAN :: 3
 
-// TIMELINE_GROUP_FILL is the share of the viewport a clicked group's time span is zoomed to.
-@(private = "file")
-TIMELINE_GROUP_FILL :: 0.4
-
 // timeline_draw_markers draws the scoped events that fall on the visible track (so the filter chips and the
 // selected session filter them too, E32). Only events whose pills would overlap are grouped (timeline
 // cluster_markers): a group draws one pill, its strongest member's glyph and tag with a `+N` count, over thin
 // ticks at each member's real time. A single marker enlarges on hover with its tooltip and seeks five seconds
-// before the event on click (E21); a group opens its popover on hover and zooms in on click.
+// before the event on click (E21); a group opens its popover on hover and seeks before its first event on
+// click.
 @(private = "file")
 timeline_draw_markers :: proc(a: ^App, clip: Rect, track: Rect, modal: bool) {
 	tl := &a.timeline
@@ -495,8 +491,6 @@ timeline_draw_markers :: proc(a: ^App, clip: Rect, track: Rect, modal: bool) {
 	lo, hi := track.x + pill / 2, track.x + track.width - pill / 2
 	span := TIMELINE_GROUP_SPAN * pill
 	clusters := timeline.cluster_markers(xs, widths, gap, badge_w, span, lo, hi, context.temp_allocator)
-	// Zoom pulls a group's members apart once they sit at least this far apart.
-	spacing := widest + gap
 
 	clear(&tl.groups)
 	open_found := false
@@ -551,11 +545,13 @@ timeline_draw_markers :: proc(a: ^App, clip: Rect, track: Rect, modal: bool) {
 		hit := interact(a, key, marker.rect, .Hand)
 		if !modal {
 			if hit.hovered && key != tl.group_key {
-				tl.group_key, tl.group_pinned, tl.group_hover_row = key, false, -1
+				tl.group_key, tl.group_hover_row = key, -1
 				tl.popover_scroll = {}
 			}
 			if hit.clicked {
-				timeline_group_click(a, key, group, spacing)
+				// Like a single marker: five seconds before the group's first event.
+				timeline_menu_close(a)
+				viewer_seek_ms(a, group[0].ms - 5000, true)
 			}
 		}
 		if key == tl.group_key {
@@ -609,49 +605,22 @@ timeline_single_marker :: proc(
 	timeline_draw_marker(a, marker)
 }
 
-// timeline_group_click zooms so the group's time span fills TIMELINE_GROUP_FILL of the viewport, centred on
-// it; when even MAX_ZOOM cannot pull its members apart, it pins the group's popover open instead.
-@(private = "file")
-timeline_group_click :: proc(a: ^App, key: Id, group: []Timeline_Member, spacing: f32) {
-	tl := &a.timeline
-	total := a.track.total_secs
-	min_gap := math.F64_MAX
-	for i in 1 ..< len(group) {
-		min_gap = min(min_gap, group[i].sec - group[i - 1].sec)
-	}
-	px_per_sec_max := f64(tl.width) * timeline.MAX_ZOOM / total
-	span := group[len(group) - 1].sec - group[0].sec
-	wanted := total / (max(span, 0.001) / TIMELINE_GROUP_FILL)
-	zoom := clamp(math.round(wanted * 100) / 100, timeline.MIN_ZOOM, timeline.MAX_ZOOM)
-	if min_gap * px_per_sec_max < f64(spacing) || zoom <= tl.view.zoom {
-		tl.group_key, tl.group_pinned, tl.group_hover_row = key, true, -1
-		return
-	}
-	centre := (group[0].sec + group[len(group) - 1].sec) / 2
-	tl.view.zoom = zoom
-	tl.view.start_secs = centre - timeline.view_visible_secs(tl.view, total) / 2
-	timeline.view_clamp(&tl.view, total)
-	tl.detached = true
-	timeline_group_close(a)
-}
-
 // timeline_group_close closes the marker group popover.
 timeline_group_close :: proc(a: ^App) {
 	tl := &a.timeline
-	tl.group_key, tl.group_pinned, tl.group_hover_row = 0, false, -1
+	tl.group_key, tl.group_hover_row = 0, -1
 	clear(&tl.popover_rows)
 }
 
-// timeline_group_open reports whether a marker group popover is showing (hovered or pinned).
+// timeline_group_open reports whether a marker group popover is showing.
 timeline_group_open :: proc(a: ^App) -> bool {
 	return a.timeline.group_key != 0
 }
 
 // timeline_popover_draw draws the open group's popover above the track, over every view: its events oldest
 // first (at most eight rows, then it scrolls), each with its glyph, label and clock. Hovering a row lights
-// its tick; clicking it seeks five seconds before the event and closes. A hovered (not pinned) popover stays
-// while the pointer is over the pill, the popover or the strip between them; a press elsewhere or Escape
-// closes it.
+// its tick; clicking it seeks five seconds before the event and closes. The popover stays while the pointer
+// is over the pill, the popover or the strip between them; a press elsewhere or Escape closes it.
 timeline_popover_draw :: proc(a: ^App) {
 	tl := &a.timeline
 	seen := tl.group_seen
@@ -676,7 +645,7 @@ timeline_popover_draw :: proc(a: ^App) {
 	bridge := Rect{pill.x, panel.y + panel.height, pill.width, pill.y - (panel.y + panel.height)}
 	pointer := a.ui.pointer
 	over := rect_contains(pill, pointer) || rect_contains(panel, pointer) || rect_contains(bridge, pointer)
-	if (!over && !tl.group_pinned) || (a.ui.mouse_pressed != {} && !over) {
+	if !over {
 		timeline_group_close(a)
 		return
 	}

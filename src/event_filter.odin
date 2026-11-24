@@ -24,17 +24,14 @@ event_filter_shows_all :: proc(a: ^App) -> bool {
 	return a.buf.hidden_events == {}
 }
 
-// event_filter_show_all shows every category again.
-event_filter_show_all :: proc(a: ^App) {
-	a.buf.hidden_events = {}
+// event_filter_toggle_all hides every category when all show, and otherwise shows them all.
+event_filter_toggle_all :: proc(a: ^App) {
+	a.buf.hidden_events = events.HIDE_ALL if event_filter_shows_all(a) else {}
 }
 
-// event_filter_toggle shows or hides category c; hiding the last shown one shows everything again, so the
-// filter never hides every event.
+// event_filter_toggle shows or hides category c.
 event_filter_toggle :: proc(a: ^App, c: events.Category) {
-	h := &a.buf.hidden_events
-	h^ = h^ ~ {c}
-	if h^ == events.HIDE_ALL {h^ = {}}
+	a.buf.hidden_events ~= {c}
 }
 
 // event_filter_chip_click is a category chip's click: with everything shown it shows only `c`, as the
@@ -67,8 +64,9 @@ event_filter_button :: proc(a: ^App, r: Rect) {
 
 /*
 Draws the Filter popup above the timeline's Filter button: "Show all", then every category with a checkbox.
-A click on a category toggles it and keeps the popup open; a press outside it (other than on the button,
-which toggles), Escape, a modal or the button going away closes it.
+"Show all" hides everything when everything shows and shows everything otherwise. A click toggles and keeps
+the popup open; a press outside it (other than on the button, which toggles), Escape, a modal or the
+button going away closes it.
 */
 event_filter_popup_draw :: proc(a: ^App) {
 	m := &a.menu
@@ -107,10 +105,11 @@ event_filter_popup_draw :: proc(a: ^App) {
 		mark_r := Rect{mark.x, math.round(row.y + (row.height - box) / 2), box, box}
 		_ = cut_left(&content, dp(a, 8))
 		if i < 0 {
-			// "Show all" is checked while nothing is hidden.
-			if event_filter_shows_all(a) {glyph_draw(a, .Check, mark_r, pal.accent)}
+			all := event_filter_shows_all(a)
+			stroke(a, mark_r, pal.accent if all else pal.border, dp(a, 3), 1)
+			if all {glyph_draw(a, .Check, rect_inset(mark_r, dp(a, 2), dp(a, 2)), pal.accent)}
 			text(a, content, "Show all", .Body, pal.text)
-			if hit.clicked {event_filter_show_all(a)}
+			if hit.clicked {event_filter_toggle_all(a)}
 			continue
 		}
 		c := events.Category(i)

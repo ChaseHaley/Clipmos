@@ -173,6 +173,12 @@ run_scenario :: proc(t: ^testing.T, root, media: string, scenario: Scenario) {
 		case .Session_Zoom:
 			session_zoom(t, a, name)
 		case .Event_Filter:
+			// Show all turns everything off from all shown, and back on.
+			app.event_filter_toggle_all(a)
+			hidden_all := len(app.services_scoped_events(a)) == 0
+			testing.expectf(t, hidden_all, "%s: Show all did not hide every event", name)
+			app.event_filter_toggle_all(a)
+			testing.expectf(t, len(app.services_scoped_events(a)) > 0, "%s: Show all did not show them again", name)
 			// Rounds hidden from both the timeline and the Events list, with the timeline's popup open.
 			app.event_filter_toggle(a, .Rounds)
 			a.menu.filter_open = true
@@ -283,6 +289,25 @@ dense_hover :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	app.app_event(a, input.Mouse_Move_Event{window = a.window, x = i32(at.x), y = i32(at.y)})
 	pump(a, 3, nil)
 	testing.expectf(t, len(a.timeline.popover_rows) == biggest.count, "%s: the popover did not open", name)
+
+	// A click on the pill seeks before its first event, as a single marker does; the popover stays while
+	// the pointer rests on the pill.
+	for pressed in ([2]bool{true, false}) {
+		click := input.Mouse_Button_Event {
+			window  = a.window,
+			button  = .Left,
+			pressed = pressed,
+			x       = i32(at.x),
+			y       = i32(at.y),
+		}
+		app.app_event(a, click)
+		pump(a, 2, nil)
+	}
+	pump(a, 3, nil)
+	at_ms, _ := app.viewer_current_ms(a)
+	after := at_ms > biggest.first_ms
+	testing.expectf(t, !after, "%s: the click left the playhead at %d, after %d", name, at_ms, biggest.first_ms)
+	testing.expectf(t, len(a.timeline.popover_rows) == biggest.count, "%s: the popover closed", name)
 }
 
 // Gives the app `frames` turns of its loop, a frame each, stopping early once `done` holds; reports whether it

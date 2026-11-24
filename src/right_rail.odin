@@ -341,9 +341,10 @@ right_rail_lists :: proc(a: ^App, r: Rect) {
 
 	if a.buf.sidebar_tab == .Events {
 		_ = interact(a, id_of("right_rail.filter"), filter)
+		// All toggles every type on or off, like the timeline popup's "Show all".
 		if button(a, id_of("right_rail.filter_chip", 0), filter_rects[0], "All", .Chip,
 			selected = event_filter_shows_all(a)) {
-			event_filter_show_all(a)
+			event_filter_toggle_all(a)
 		}
 		labels := EVENT_CATEGORY_LABELS
 		for c in events.Category {
