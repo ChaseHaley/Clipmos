@@ -835,15 +835,16 @@ server_keep_alive_and_limits :: proc(t: ^testing.T) {
 	}
 }
 
+// A port still held (a closing Clipmos) is reported, and the server binds once it is free: Clipmos
+// restarted during the old one's shutdown once missed a whole game's events.
 @(test)
-server_reports_bind_error :: proc(t: ^testing.T) {
+server_reports_bind_error_and_binds_once_free :: proc(t: ^testing.T) {
 	taken, err := net.listen_tcp(net.Endpoint{address = net.IP4_Loopback, port = 0})
 	if !testing.expectf(t, err == nil, "listen failed: %v", err) {return}
-	defer net.close(taken)
 	endpoint, _ := net.bound_endpoint(taken)
 
 	s: gsi.Server
-	testing.expect(t, !gsi.server_start(&s, endpoint.port, 12, {}))
+	testing.expect(t, gsi.server_start(&s, endpoint.port, 12, {}))
 	defer gsi.server_stop(&s)
 	messages := take_all(&s)
 	defer free_messages(&messages)
@@ -852,4 +853,17 @@ server_reports_bind_error :: proc(t: ^testing.T) {
 		testing.expect(t, is_status && !status.listening && status.port == endpoint.port)
 		testing.expect(t, is_status && strings.has_prefix(status.bind_error, "Could not listen on 127.0.0.1:"))
 	}
+
+	net.close(taken)
+	listening := false
+	for _ in 0 ..< 50 {
+		time.sleep(100 * time.Millisecond)
+		later := take_all(&s)
+		defer free_messages(&later)
+		for m in later {
+			if status, ok := m.(gsi.Status); ok && status.listening && status.bind_error == "" {listening = true}
+		}
+		if listening {break}
+	}
+	testing.expect(t, listening, "the server never bound the freed port")
 }

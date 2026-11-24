@@ -356,6 +356,27 @@ sessions_main_menu_between_two_maps :: proc(t: ^testing.T) {
 	testing.expect_value(t, sessions[2].end_ms, 20_000)
 }
 
+// A game block ends SESSION_IDLE_TAIL_MS after its last event when nothing closed it (Clipmos missed the
+// next game's marker), so it cannot swallow later footage; a menu block is not cut.
+@(test)
+sessions_end_after_an_idle_tail :: proc(t: ^testing.T) {
+	tail :: events.SESSION_IDLE_TAIL_MS
+	input := []events.Event {
+		marker(1000, "de_ancient", "competitive"),
+		ev(2000, .Round_Start, "", "de_ancient", "competitive", 0),
+		ev(3000, .Kill, "", "de_ancient", "competitive", 0),
+		menu_marker(3000 + 2 * tail),
+	}
+	sessions := events.build_sessions(input, 0, 3000 + 6 * tail, true)
+	defer events.sessions_destroy(&sessions)
+	if !testing.expect_value(t, len(sessions), 2) {return}
+	testing.expect_value(t, sessions[0].end_ms, 3000 + tail)
+	if testing.expect_value(t, len(sessions[0].rounds), 1) {
+		testing.expect_value(t, sessions[0].rounds[0].end_ms, 3000 + tail)
+	}
+	testing.expect_value(t, sessions[1].end_ms, 3000 + 6 * tail)
+}
+
 @(test)
 sessions_deathmatch_is_continuous :: proc(t: ^testing.T) {
 	d, dm := "de_dust2", "deathmatch"

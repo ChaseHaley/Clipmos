@@ -112,6 +112,35 @@ timeline_fit :: proc(a: ^App) {
 	a.timeline.view = {zoom = timeline.MIN_ZOOM}
 }
 
+// TIMELINE_SPAN_MARGIN is the share of a fitted span left free on each side.
+@(private = "file")
+TIMELINE_SPAN_MARGIN :: 0.02
+
+// timeline_fit_span zooms so absolute times start_ms..end_ms fill the viewport, centred with a small margin,
+// as far as MAX_ZOOM allows; the playback follow leaves the window alone until the playhead is in it.
+timeline_fit_span :: proc(a: ^App, start_ms, end_ms: i64) {
+	total := a.track.total_secs
+	if len(a.track.items) == 0 || !(total > 0) {return}
+	lo := timeline.abs_to_pos_snapped(a.track, start_ms)
+	hi := timeline.abs_to_pos_snapped(a.track, end_ms)
+	span := max(hi - lo, 1) * (1 + 2 * TIMELINE_SPAN_MARGIN)
+	v := timeline.View{zoom = total / span}
+	timeline.view_clamp(&v, total)
+	v.start_secs = (lo + hi) / 2 - timeline.view_visible_secs(v, total) / 2
+	timeline.view_clamp(&v, total)
+	a.timeline.view = v
+	a.timeline.detached = true
+}
+
+// timeline_fit_session fits the selected session, or the whole buffer in the Full Rolling Buffer.
+timeline_fit_session :: proc(a: ^App) {
+	if session := services_active_session(a); session != nil {
+		timeline_fit_span(a, session.start_ms, session.end_ms)
+	} else {
+		timeline_fit(a)
+	}
+}
+
 // timeline_follow lets the playback follow page the window to the playhead again after the user moved it.
 timeline_follow :: proc(a: ^App) {
 	a.timeline.detached = false
@@ -410,13 +439,6 @@ Timeline_Popover_Row :: struct {
 	ms:   i64,
 }
 
-// TIMELINE_KILL_KINDS are the events that are kills, which get a tick at their exact time.
-@(private = "file")
-TIMELINE_KILL_KINDS :: bit_set[events.Kind]{
-	.Multikill_5k, .Multikill_4k, .Multikill_3k, .Multikill_2k,
-	.Knife_Kill, .Zeus_Kill, .Blind_Kill, .Smoke_Kill, .Headshot, .Kill,
-}
-
 // TIMELINE_GROUP_SPAN is how many pill spacings a group may span before the next marker starts a new one.
 @(private = "file")
 TIMELINE_GROUP_SPAN :: 3
@@ -480,7 +502,7 @@ timeline_draw_markers :: proc(a: ^App, clip: Rect, track: Rect, modal: bool) {
 	for c in clusters {
 		open := c.count > 1 && id_of(entries[c.first].id, c.count) == tl.group_key
 		for m, i in members[c.first:][:c.count] {
-			if !open && m.kind not_in TIMELINE_KILL_KINDS {
+			if !open && m.kind not_in events.KILL_KINDS {
 				continue
 			}
 			lit := open && i == tl.group_hover_row

@@ -107,12 +107,14 @@ the snapshot, the GSI status, the sessions and the clips list.
 */
 services_destroy :: proc(a: ^App) {
 	s := &a.services
+	// The GSI port goes first: stopping the recorder can wait on OBS, and a Clipmos started meanwhile
+	// needs the port.
+	if a.options.services {gsi.server_stop(&a.gsi_server)}
+	a.gsi_running = false
 	if a.recorder_running {
 		recorder.service_stop(&a.recorder_service)
 		a.recorder_running = false
 	}
-	if a.options.services {gsi.server_stop(&a.gsi_server)}
-	a.gsi_running = false
 	if s.install.thread != nil {
 		thread.join(s.install.thread)
 		thread.destroy(s.install.thread)
@@ -135,6 +137,30 @@ services_destroy :: proc(a: ^App) {
 	events.sessions_destroy(&a.sessions)
 	buffer.clips_destroy(&a.clips)
 	s^ = {}
+}
+
+// The index in a.sessions of the session the playhead is in, -1 when it is in none (or nothing is loaded).
+services_playhead_session :: proc(a: ^App) -> int {
+	ms, ok := viewer_current_ms(a)
+	if !ok || viewer_previewing(a) {return -1}
+	for session, i in a.sessions {
+		if session.start_ms <= ms && ms < session.end_ms {return i}
+	}
+	return -1
+}
+
+// A selected session follows the playhead like an outline follows scrolling: once the playhead plays or
+// seeks into another session, that one is selected (no seek, no zoom). The Full Rolling Buffer stays
+// selected until the user picks a session.
+@(private = "file")
+services_follow_playhead :: proc(a: ^App) {
+	if a.buf.selected_session == "" {return}
+	i := services_playhead_session(a)
+	if i < 0 || a.sessions[i].id == a.buf.selected_session {return}
+	delete(a.buf.selected_session)
+	a.buf.selected_session = strings.clone(a.sessions[i].id)
+	a.buf.active_round = -1
+	a.dirty = true
 }
 
 /*
@@ -173,6 +199,7 @@ services_poll :: proc(a: ^App) {
 		// Without footage the open session ends at the wall clock, so it moves with the clips poll.
 		if len(services_segments(a)) == 0 {services_rebuild_sessions(a, now)}
 	}
+	services_follow_playhead(a)
 
 	if a.event_store.changed && !s.events_pending {
 		s.events_pending = true

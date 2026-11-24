@@ -43,18 +43,21 @@ LEFT_RAIL_CLEAR_MESSAGE ::
 // Scroll and text-field state of both rails. The scroll offsets survive across frames so each list keeps its
 // position; the title field mirrors a.montage.title while the user is not typing in it.
 Rails :: struct {
-	left_scroll:    Scroll,
-	montage_scroll: Scroll,
-	events_scroll:  Scroll,
-	clips_scroll:   Scroll,
-	title:          Field,
+	left_scroll:      Scroll,
+	montage_scroll:   Scroll,
+	events_scroll:    Scroll,
+	clips_scroll:     Scroll,
+	title:            Field,
 	// The session card Shift+click marks a range from: the last one clicked, -1 for none.
-	session_anchor: int,
+	session_anchor:   int,
+	// The session the playhead was in last frame (-1 for none), so the list reveals it when it changes.
+	playhead_session: int,
 }
 
 rails_init :: proc(a: ^App) {
 	field_set(&a.rails.title, a.montage.title)
 	a.rails.session_anchor = -1
+	a.rails.playhead_session = -1
 }
 
 // Frees the rails' field, the selected session id and the session marks, which a.buf owns.
@@ -139,13 +142,23 @@ left_rail_body :: proc(a: ^App, body: Rect) {
 		left_rail_select(a, "")
 		services_unmark_sessions(a)
 		a.buf.active_round = -1
+		timeline_fit(a)
 	}
 	y += card_h
 
+	// The session the playhead is in is marked like an outline's current section; when that changes the
+	// list scrolls it into view.
+	playhead := services_playhead_session(a)
+	reveal := playhead != a.rails.playhead_session
+	a.rails.playhead_session = playhead
 	for &session, i in a.sessions {
 		y += gap
 		card := Rect{x, y, w, card_h}
 		y += card_h
+		if reveal && i == playhead && (card.y < body.y || card.y + card.height > body.y + body.height) {
+			scroll.offset += card.y - (body.y + (body.height - card.height) / 2)
+			a.dirty = true
+		}
 		if _, visible := rail_clip(card, body); !visible {
 			continue
 		}
@@ -171,6 +184,7 @@ left_rail_body :: proc(a: ^App, body: Rect) {
 			title_color   = pal.text,
 			selected      = a.buf.selected_session == session.id || services_session_marked(a, session.id),
 			de_emphasised = session.is_menu,
+			current       = i == playhead,
 			title_inset   = trash.x + trash.width - keep.x + inset,
 			exclude       = Rect{keep.x, keep.y, trash.x + trash.width - keep.x, icon},
 			tooltip       = fmt.tprintf(
@@ -244,18 +258,20 @@ left_rail_session_click :: proc(a: ^App, i: int) {
 		left_rail_select(a, session.id)
 		a.buf.active_round = -1
 		viewer_seek_ms(a, session.start_ms)
+		timeline_fit_span(a, session.start_ms, session.end_ms)
 		a.rails.session_anchor = i
 	}
 }
 
 // What a session card shows. exclude is a control inside the card (the trash button) whose clicks must not
-// select the card; title_inset keeps the title clear of it.
+// select the card; title_inset keeps the title clear of it; current marks the session the playhead is in.
 @(private = "file")
 Left_Rail_Card :: struct {
 	title, sub:    string,
 	title_color:   [4]f32,
 	selected:      bool,
 	de_emphasised: bool,
+	current:       bool,
 	title_inset:   f32,
 	exclude:       Rect,
 	tooltip:       string,
@@ -293,6 +309,11 @@ left_rail_card :: proc(a: ^App, id: Id, r: Rect, clip: Rect, card: Left_Rail_Car
 	}
 	fill(a, r, pal.selection if card.selected else rail_alpha(pal.surface_raised, emphasis), radius)
 	stroke(a, r, rail_alpha(outline, emphasis), radius)
+	if card.current {
+		// An accent bar down the left edge, inside the outline, as an outline marks its current section.
+		inset := dp(a, 3)
+		fill(a, {r.x + inset, r.y + inset * 2, dp(a, 3), r.height - inset * 4}, pal.accent, dp(a, 1.5))
+	}
 
 	pad_x := dp(a, RAIL_CARD_PAD_X)
 	pad_y := dp(a, RAIL_CARD_PAD_Y)

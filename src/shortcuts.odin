@@ -55,6 +55,7 @@ shortcuts_frame :: proc(a: ^App) {
 		timeline_zoom(a, 1 / TIMELINE_BUTTON_ZOOM, viewer_position_secs(a))
 	}
 	if key_pressed(a, .Digit_0) || key_pressed(a, .Numpad_0) {timeline_fit(a)}
+	if key_pressed(a, .Digit_0, {.Shift}) {timeline_fit_session(a)}
 	if key_pressed(a, .Bracket_Left) {shortcuts_step_speed(a, -1)}
 	if key_pressed(a, .Bracket_Right) {shortcuts_step_speed(a, 1)}
 	segments := services_segments(a)

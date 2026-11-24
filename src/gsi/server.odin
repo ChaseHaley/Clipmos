@@ -73,10 +73,16 @@ Connection :: struct {
 	done:   bool,
 }
 
+// How often a server whose port is taken tries to bind again.
+@(private)
+BIND_RETRY :: time.Second
+
 // Starts listening on 127.0.0.1:`port` (0 picks a free port; Status.port reports the bound one) and posts
-// the initial status. On a bind failure it posts a status with `bind_error` set and returns false; the
-// inbox still works and server_stop must still be called. Messages are allocated with the context
-// allocator, which must be thread-safe.
+// the initial status. When the port is taken (say a closing Clipmos still holds it) it posts a status with
+// `bind_error` set and keeps trying every BIND_RETRY, posting the listening status once it binds; CS2
+// resends its state, so nothing after that is lost. Returns false only when the listener thread cannot
+// start; server_stop must be called either way. Messages are allocated with the context allocator, which
+// must be thread-safe.
 @(require_results)
 server_start :: proc(s: ^Server, port: int, window_secs: int, waker: host.Waker) -> bool {
 	s.allocator = context.allocator
@@ -84,20 +90,38 @@ server_start :: proc(s: ^Server, port: int, window_secs: int, waker: host.Waker)
 	s.connections = make([dynamic]^Connection, s.allocator)
 	s.window_ms = window_ms_from_secs(window_secs)
 	s.status.port = port
+	_ = try_listen(s)
+	s.listen_thread = thread.create_and_start_with_poly_data(s, listen_loop)
+	return s.listen_thread != nil
+}
 
-	listener, listen_err := net.listen_tcp(net.Endpoint{address = net.IP4_Loopback, port = port})
+// Binds the listener on the status port and posts the status: listening, or the bind error the first time
+// binding fails. Returns whether it listens.
+@(private)
+try_listen :: proc(s: ^Server) -> bool {
+	context.allocator = s.allocator
+	sync.mutex_lock(&s.mutex)
+	defer sync.mutex_unlock(&s.mutex)
+	listener, listen_err := net.listen_tcp(net.Endpoint{address = net.IP4_Loopback, port = s.status.port})
 	if listen_err != nil {
-		s.status.bind_error = fmt.aprintf("Could not listen on 127.0.0.1:%d (%v)", port, listen_err)
-		post_status(s)
+		if s.status.bind_error == "" {
+			s.status.bind_error = fmt.aprintf("Could not listen on 127.0.0.1:%d (%v)", s.status.port, listen_err)
+			post_status(s)
+		}
+		return false
+	}
+	if s.stopping {
+		net.close(listener)
 		return false
 	}
 	if endpoint, err := net.bound_endpoint(listener); err == nil {
 		s.status.port = endpoint.port
 	}
 	s.listener = listener
+	delete(s.status.bind_error)
+	s.status.bind_error = ""
 	s.status.listening = true
 	post_status(s)
-	s.listen_thread = thread.create_and_start_with_poly_data(s, listen_loop)
 	return true
 }
 
@@ -119,9 +143,9 @@ server_stop :: proc(s: ^Server) {
 	context.allocator = s.allocator
 	sync.mutex_lock(&s.mutex)
 	sync.atomic_store(&s.stopping, true)
+	if s.status.listening {net.close(s.listener)}
 	sync.mutex_unlock(&s.mutex)
 	if s.listen_thread != nil {
-		net.close(s.listener)
 		thread.join(s.listen_thread)
 		thread.destroy(s.listen_thread)
 	}
@@ -178,6 +202,18 @@ connection_free :: proc(c: ^Connection) {
 @(private)
 listen_loop :: proc(s: ^Server) {
 	context.allocator = s.allocator
+	// Until the port is free: wait BIND_RETRY between tries, watching for a stop.
+	for {
+		sync.mutex_lock(&s.mutex)
+		listening := s.status.listening
+		sync.mutex_unlock(&s.mutex)
+		if listening {break}
+		for waited: time.Duration; waited < BIND_RETRY; waited += 100 * time.Millisecond {
+			if sync.atomic_load(&s.stopping) {return}
+			time.sleep(100 * time.Millisecond)
+		}
+		_ = try_listen(s)
+	}
 	for {
 		client, _, err := net.accept_tcp(s.listener)
 		if err != nil {

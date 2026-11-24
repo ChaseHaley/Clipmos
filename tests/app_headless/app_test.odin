@@ -52,6 +52,7 @@ Scenario :: enum {
 	Zoomed,
 	Fullscreen,
 	Timeline_Dense,
+	Session_Zoom,
 }
 
 @(private = "file")
@@ -65,6 +66,7 @@ SCENARIO_NAMES := [Scenario]string {
 	.Zoomed        = "zoomed",
 	.Fullscreen    = "fullscreen",
 	.Timeline_Dense = "timeline_dense",
+	.Session_Zoom  = "session_zoom",
 }
 
 // Every view renders and changes pixels; the captures are left for review.
@@ -127,7 +129,7 @@ run_scenario :: proc(t: ^testing.T, root, media: string, scenario: Scenario) {
 			"Clear Buffer",
 			app.Confirm_Clear_Buffer{},
 		)
-	case .Buffer_Loaded, .Timeline_Menu, .Zoomed, .Fullscreen, .Timeline_Dense:
+	case .Buffer_Loaded, .Timeline_Menu, .Zoomed, .Fullscreen, .Timeline_Dense, .Session_Zoom:
 		if !load_scene(t, a, media) {return}
 		// A frame lays the snapshot's segments out on the track, which seeks resolve against.
 		pump(a, 2, nil)
@@ -163,6 +165,8 @@ run_scenario :: proc(t: ^testing.T, root, media: string, scenario: Scenario) {
 			testing.expectf(t, shown[.Left] && shown[.Bottom] && !shown[.Right], "%s: panels %v", name, shown)
 		case .Timeline_Dense:
 			dense_hover(t, a, name)
+		case .Session_Zoom:
+			session_zoom(t, a, name)
 		case .Buffer_Empty, .Settings, .Confirm, .Editor:
 		}
 	case .Editor:
@@ -172,6 +176,33 @@ run_scenario :: proc(t: ^testing.T, root, media: string, scenario: Scenario) {
 	}
 	pump(a, 10, nil)
 	capture(t, a, name)
+}
+
+// Ends the de_dust2 session at a menu marker 8 s in and fits the timeline to it, as clicking its card does:
+// the dock offers Session and the card shows the playhead is in it.
+@(private = "file")
+session_zoom :: proc(t: ^testing.T, a: ^app.App, name: string) {
+	base := app.services_segments(a)[0].start_ms
+	menu := events.Event {
+		id           = "menu",
+		timestamp_ms = base + 8000,
+		kind         = .Session_Change,
+		label        = events.MAIN_MENU_LABEL,
+		game         = "CS2",
+		round        = -1,
+		activity     = "menu",
+	}
+	events.store_add(&a.event_store, menu)
+	a.services.sessions_dirty = true
+	pump(a, 3, nil)
+	session := app.services_active_session(a)
+	ends := session != nil && session.end_ms == base + 8000
+	if !testing.expectf(t, ends, "%s: de_dust2 does not end at the menu", name) {
+		return
+	}
+	app.timeline_fit_session(a)
+	testing.expectf(t, a.timeline.view.zoom > 1.3, "%s: zoom %v did not fit the session", name, a.timeline.view.zoom)
+	testing.expectf(t, app.services_playhead_session(a) == 0, "%s: the playhead is not in de_dust2", name)
 }
 
 // Adds a run of ten events within 2.7 s beside the scene's isolated ones, then hovers the biggest marker group

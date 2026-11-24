@@ -109,7 +109,8 @@ dock_bookmark_ms :: proc(a: ^App) -> i64 {
 	return a.now_ms
 }
 
-// dock_meta_row: status text on the left; hint, zoom out, zoom readout, zoom in and Fit on the right (4.1).
+// dock_meta_row: status text on the left; hint, zoom out, zoom readout, zoom in, Fit and, with a session
+// selected, Session on the right (4.1).
 @(private = "file")
 dock_meta_row :: proc(a: ^App, r: Rect) {
 	pal := palette(a)
@@ -117,6 +118,16 @@ dock_meta_row :: proc(a: ^App, r: Rect) {
 	zoom := a.timeline.view.zoom
 	icon := dp(a, 18)
 	centre_y := row.y + (row.height - icon) / 2
+	if session := services_active_session(a); session != nil {
+		label := "Session"
+		session_w := button_width(a, label, .None, .Ghost)
+		at := cut_right(&row, session_w)
+		tip := fmt.tprintf(`Zoom to fit "%s" (Shift+0)`, session.title)
+		if button(a, id_of("dock.fit_session"), {at.x, centre_y, at.width, icon}, label, .Ghost, tooltip = tip) {
+			timeline_fit_session(a)
+		}
+		_ = cut_right(&row, dp(a, 4))
+	}
 	if zoom > timeline.MIN_ZOOM {
 		fit_w := button_width(a, "Fit", .None, .Ghost)
 		fit := cut_right(&row, fit_w)

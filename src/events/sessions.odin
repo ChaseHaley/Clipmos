@@ -18,6 +18,11 @@ ROUND_END_TAIL_MS :: 4_000
 // The CS2 mode whose blocks never get rounds: deathmatch respawns without round phases.
 DEATHMATCH_MODE :: "deathmatch"
 
+// How long a game block lasts past its last event. A competitive game emits round events every couple of
+// minutes, so a longer silence means the game is over even when no marker said so (Clipmos was not
+// listening, or the menu went unseen); without the cap the block would swallow everything recorded after.
+SESSION_IDLE_TAIL_MS :: 5 * 60_000
+
 // The best moment of a round, in ascending priority: a later, higher one replaces an earlier, lower one.
 Round_Best :: enum {
 	None,
@@ -169,6 +174,7 @@ build_sessions :: proc(
 		feed_round(current, e, newest)
 	}
 	for &block in sessions {
+		if !block.is_menu {cap_idle_tail(&block, visible[:])}
 		block.continuous = len(block.rounds) == 0
 	}
 	return sessions
@@ -179,6 +185,21 @@ build_sessions :: proc(
 block_is_on :: proc(block: Session_Block, e: Event) -> bool {
 	if block.is_menu || block.title != e.map_name {return false}
 	return block.subtitle == mode_subtitle(e.mode, context.temp_allocator)
+}
+
+// Ends a game block SESSION_IDLE_TAIL_MS after its last event when that is earlier than its end, and keeps
+// its rounds inside it.
+@(private)
+cap_idle_tail :: proc(block: ^Session_Block, visible: []Event) {
+	last := block.start_ms
+	for e in visible {
+		if e.timestamp_ms >= block.end_ms {break}
+		if e.timestamp_ms >= block.start_ms {last = e.timestamp_ms}
+	}
+	block.end_ms = min(block.end_ms, last + SESSION_IDLE_TAIL_MS)
+	for &round in block.rounds {
+		round.end_ms = min(round.end_ms, block.end_ms)
+	}
 }
 
 // Frees every block's strings and rounds (allocated with the array's allocator) and the array.
