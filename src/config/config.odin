@@ -45,29 +45,31 @@ COPY_LIMIT_MB_MAX :: 10_000
 // The settings. Field order is the key order of config.json. Every string and watched_games are allocated
 // with the allocator watched_games carries, which config_destroy frees them with.
 Config :: struct {
-	obs_host:              string,
-	obs_port:              int,
-	obs_password:          string,
-	obs_exe_path:          string,
-	buffer_dir:            string,
-	clips_dir:             string,
-	rolling_minutes:       int,
-	segment_seconds:       int,
-	gsi_port:              int,
-	auto_record:           bool,
-	auto_launch_obs:       bool,
-	auto_stop_delay_secs:  int,
-	watched_games:         [dynamic]string,
-	multikill_window_secs: int,
+	obs_host:                string,
+	obs_port:                int,
+	obs_password:            string,
+	obs_exe_path:            string,
+	buffer_dir:              string,
+	clips_dir:               string,
+	rolling_minutes:         int,
+	segment_seconds:         int,
+	gsi_port:                int,
+	auto_record:             bool,
+	auto_launch_obs:         bool,
+	// Whether Clipmos launches OBS with the dedicated Clipmos profile and scene collection.
+	use_clipmos_obs_profile: bool,
+	auto_stop_delay_secs:    int,
+	watched_games:           [dynamic]string,
+	multikill_window_secs:   int,
 	// The Buffer view player's volume in percent and whether it is muted, kept between runs.
-	buffer_volume:         int,
-	buffer_muted:          bool,
+	buffer_volume:           int,
+	buffer_muted:            bool,
 	// The montage editor player's volume in percent and whether it is muted, kept between runs.
-	editor_volume:         int,
-	editor_muted:          bool,
+	editor_volume:           int,
+	editor_muted:            bool,
 	// The size in megabytes (10^6 bytes) a copy to the clipboard must fit, as a chat app's upload limit
 	// asks; 0 means any size.
-	copy_limit_mb:         int,
+	copy_limit_mb:           int,
 }
 
 // The default settings; the buffer and clips folders sit under paths.videos_root.
@@ -84,6 +86,7 @@ config_default :: proc(paths: Paths, allocator := context.allocator) -> Config {
 		gsi_port = DEFAULT_GSI_PORT,
 		auto_record = true,
 		auto_launch_obs = true,
+		use_clipmos_obs_profile = false,
 		auto_stop_delay_secs = DEFAULT_AUTO_STOP_DELAY_SECS,
 		watched_games = make([dynamic]string, allocator),
 		multikill_window_secs = DEFAULT_MULTIKILL_WINDOW_SECS,
@@ -274,6 +277,7 @@ decode :: proc(text: string, c: ^Config, allocator: runtime.Allocator) -> bool {
 	read_int(object, "gsi_port", &c.gsi_port, PORT_FIELD_MAX) or_return
 	read_bool(object, "auto_record", &c.auto_record) or_return
 	read_bool(object, "auto_launch_obs", &c.auto_launch_obs) or_return
+	read_bool(object, "use_clipmos_obs_profile", &c.use_clipmos_obs_profile) or_return
 	read_int(object, "auto_stop_delay_secs", &c.auto_stop_delay_secs, COUNT_FIELD_MAX) or_return
 	read_string_list(object, "watched_games", &c.watched_games, allocator) or_return
 	read_int(object, "multikill_window_secs", &c.multikill_window_secs, COUNT_FIELD_MAX) or_return
@@ -394,6 +398,8 @@ encode :: proc(c: Config, allocator: runtime.Allocator) -> string {
 	strings.write_string(&b, "true" if c.auto_record else "false")
 	write_key(&b, "auto_launch_obs", first = false)
 	strings.write_string(&b, "true" if c.auto_launch_obs else "false")
+	write_key(&b, "use_clipmos_obs_profile", first = false)
+	strings.write_string(&b, "true" if c.use_clipmos_obs_profile else "false")
 	write_key(&b, "auto_stop_delay_secs", first = false)
 	strings.write_int(&b, c.auto_stop_delay_secs)
 	write_key(&b, "watched_games", first = false)

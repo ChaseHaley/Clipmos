@@ -398,7 +398,7 @@ launch_reports_a_missing_executable :: proc(t: ^testing.T) {
 	defer remove_temp_dir(root)
 	exe := strings.concatenate({root, `\obs64.exe`})
 	defer delete(exe)
-	message, ok := obs.launch_obs(exe, 4455)
+	message, ok := obs.launch_obs(exe, 4455, false)
 	defer delete(message)
 	testing.expect(t, !ok)
 	expected := strings.concatenate({"OBS executable not found at: ", exe})

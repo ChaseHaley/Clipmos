@@ -2,17 +2,20 @@ package obs
 
 import "core:fmt"
 import "core:os"
-import "core:strconv"
 import "core:strings"
 import "clipmos:process"
 
+// The name of the OBS profile and of the scene collection Clipmos sets up and launches OBS with.
+CLIPMOS_PROFILE :: "Clipmos"
+
 /*
-Starts OBS minimised to the tray with its WebSocket server on `port`, without waiting for it. OBS runs
-in its own bin directory, where it finds its data and locale files. `message` says what happened (the
-error text on failure) and is allocated with context.allocator; the caller deletes it.
+Starts OBS minimised to the tray with its WebSocket server on `port`, without waiting for it, and with
+`use_clipmos_profile` in the Clipmos profile and scene collection (see launch_argv). OBS runs in its own bin
+directory, where it finds its data and locale files. `message` says what happened (the error text on
+failure) and is allocated with context.allocator; the caller deletes it.
 */
 @(require_results)
-launch_obs :: proc(exe_path: string, port: int) -> (message: string, ok: bool) {
+launch_obs :: proc(exe_path: string, port: int, use_clipmos_profile: bool) -> (message: string, ok: bool) {
 	if !os.is_file(exe_path) {
 		return fmt.aprintf("OBS executable not found at: %s", exe_path), false
 	}
@@ -20,13 +23,33 @@ launch_obs :: proc(exe_path: string, port: int) -> (message: string, ok: bool) {
 	if working_dir == "" {
 		working_dir = "."
 	}
-	port_buffer: [20]u8
-	port_text := strconv.write_int(port_buffer[:], i64(port), 10)
-	argv := []string{exe_path, "--minimize-to-tray", "--disable-shutdown-check", "--websocket_port", port_text}
+	argv := launch_argv(exe_path, port, use_clipmos_profile, context.temp_allocator)
 	if err := process.start_detached(argv, working_dir, .Minimized); err != .None {
 		return fmt.aprintf("Failed to launch OBS: %s", launch_error_text(err)), false
 	}
 	return strings.clone("OBS launched"), true
+}
+
+/*
+The command line launch_obs starts OBS with: minimised to the tray, without the unclean-shutdown prompt,
+with the WebSocket server on `port`, and with `use_clipmos_profile` also `--profile Clipmos --collection
+Clipmos` (process quotes each element). OBS only reads these flags when it starts, so an OBS that already
+runs keeps its profile. The slice and the port text are allocated with `allocator`; the other elements
+are `exe_path` and constants.
+*/
+launch_argv :: proc(
+	exe_path: string,
+	port: int,
+	use_clipmos_profile: bool,
+	allocator := context.allocator,
+) -> []string {
+	argv := make([dynamic]string, 0, 9, allocator)
+	port_text := fmt.aprintf("%d", port, allocator = allocator)
+	append(&argv, exe_path, "--minimize-to-tray", "--disable-shutdown-check", "--websocket_port", port_text)
+	if use_clipmos_profile {
+		append(&argv, "--profile", CLIPMOS_PROFILE, "--collection", CLIPMOS_PROFILE)
+	}
+	return argv[:]
 }
 
 // Whether a lower-case process image name is OBS Studio's (64- or 32-bit build).

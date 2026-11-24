@@ -113,6 +113,7 @@ services_destroy :: proc(a: ^App) {
 		s.install.thread = nil
 	}
 	host.inbox_destroy(&s.install.results, services_install_result_destroy)
+	obs_setup_destroy(a)
 	if a.event_store.changed {_ = events.store_save(&a.event_store)}
 	if a.montage.changed {_ = montage.montage_save(&a.montage, a.paths.montage_file)}
 	if s.config_pending {_, _ = config.config_save(a.config, a.paths)}
@@ -157,6 +158,7 @@ services_poll :: proc(a: ^App) {
 		clear(&s.gsi_batch)
 	}
 	services_install_poll(a)
+	obs_setup_poll(a)
 	settings_poll(a)
 
 	if s.sessions_dirty {services_rebuild_sessions(a, now)}

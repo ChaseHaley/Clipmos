@@ -15,6 +15,9 @@ import "cosmos:host"
 // Spec-recording 3.3 defaults: the loop period, the prune period and the smallest split interval.
 DEFAULT_TICK :: 3 * time.Second
 DEFAULT_PRUNE_EVERY :: 15 * time.Second
+// How often the scene OBS outputs is checked for a capture source while connected (it is also checked
+// on every connect).
+DEFAULT_SCENE_CHECK_EVERY :: 30 * time.Second
 MIN_SPLIT_SECS :: 15
 // OBS is launched at most once per cooldown.
 LAUNCH_COOLDOWN :: 30 * time.Second
@@ -69,6 +72,10 @@ Notice_Kind :: enum {
 	Error,
 }
 
+// Whether OBS's program scene has a video source; named here because Snapshot's `obs` field hides the
+// package inside the struct.
+Scene_Check :: obs.Scene_Check
+
 // Everything the UI shows about recording, captured at `scanned_ms`. The snapshot owns its strings and
 // buffer summary.
 Snapshot :: struct {
@@ -76,6 +83,9 @@ Snapshot :: struct {
 	auto:                Auto,
 	detected_game:       string, // the configured watched entry, trimmed, original case; "" = none
 	obs_process_running: bool,
+	// Whether OBS's program scene has a video source (.Unknown while disconnected), and that scene's name.
+	scene_check:         Scene_Check,
+	scene_name:          string,
 	buffer:              buffer.Summary,
 	scanned_ms:          i64,
 }
@@ -122,6 +132,7 @@ message_destroy :: proc(m: ^Message) {
 		delete(v.obs.record_timecode)
 		delete(v.obs.last_error)
 		delete(v.detected_game)
+		delete(v.scene_name)
 		buffer.summary_destroy(&v.buffer)
 	case Notice:
 		delete(v.text)
@@ -134,13 +145,14 @@ message_destroy :: proc(m: ^Message) {
 
 /*
 Timing of the loop. A zero field takes the spec default: `tick` 3 s, `split_every`
-`max(segment_seconds, 15)` seconds of the current config, `prune_every` 15 s. Tests shorten them;
-the grace period after a game exits is still counted in real seconds.
+`max(segment_seconds, 15)` seconds of the current config, `prune_every` 15 s, `scene_check_every` 30 s.
+Tests shorten them; the grace period after a game exits is still counted in real seconds.
 */
 Options :: struct {
-	tick:        time.Duration,
-	split_every: time.Duration,
-	prune_every: time.Duration,
+	tick:              time.Duration,
+	split_every:       time.Duration,
+	prune_every:       time.Duration,
+	scene_check_every: time.Duration,
 }
 
 /*
@@ -169,8 +181,12 @@ Service :: struct {
 	cache:               buffer.Probe_Cache,
 	detected_game:       string,
 	obs_process_running: bool,
+	// The last scene check while connected; the toast fires on each change to .Empty.
+	scene_check:         obs.Scene_Check,
+	scene_name:          string,
 	since_split:         time.Duration,
 	since_prune:         time.Duration,
+	since_scene:         time.Duration,
 	grace_carry:         time.Duration,
 	launched:            bool,
 	last_launch:         time.Tick,
@@ -194,6 +210,7 @@ service_start :: proc(
 	s.options = options
 	if s.options.tick <= 0 {s.options.tick = DEFAULT_TICK}
 	if s.options.prune_every <= 0 {s.options.prune_every = DEFAULT_PRUNE_EVERY}
+	if s.options.scene_check_every <= 0 {s.options.scene_check_every = DEFAULT_SCENE_CHECK_EVERY}
 	s.cfg = config.config_clone(cfg)
 	s.cache_path = strings.clone(paths.probe_cache_file)
 	s.queue = make([dynamic]Command)
@@ -258,6 +275,7 @@ service_free :: proc(s: ^Service) {
 	config.config_destroy(&s.cfg)
 	delete(s.cache_path)
 	delete(s.detected_game)
+	delete(s.scene_name)
 	s^ = {}
 }
 
@@ -352,8 +370,11 @@ service_tick :: proc(s: ^Service, elapsed: time.Duration) {
 	enabled := s.cfg.auto_record
 
 	if wants_obs(service_auto(s), enabled, game_running) && !obs.client_connected(&s.client) {
-		err := obs.client_connect(&s.client, s.cfg.obs_host, s.cfg.obs_port, s.cfg.obs_password)
-		if err != .None {maybe_launch_obs(s)}
+		if connect_obs(s) != .None {maybe_launch_obs(s)}
+	}
+	if obs.client_connected(&s.client) {
+		s.since_scene += elapsed
+		if s.since_scene >= s.options.scene_check_every {check_scene(s)}
 	}
 
 	sync.mutex_lock(&s.state_mutex)
@@ -416,7 +437,7 @@ service_tick :: proc(s: ^Service, elapsed: time.Duration) {
 run_command :: proc(s: ^Service, cmd: ^Command) {
 	switch &c in cmd^ {
 	case Cmd_Connect:
-		err := obs.client_connect(&s.client, s.cfg.obs_host, s.cfg.obs_port, s.cfg.obs_password)
+		err := connect_obs(s)
 		if err == .None {
 			notice(s, .Success, "Connected to OBS WebSocket")
 		} else {
@@ -537,9 +558,37 @@ maybe_launch_obs :: proc(s: ^Service) {
 	if s.launched && time.tick_since(s.last_launch) < LAUNCH_COOLDOWN {return}
 	// Any message text the launch allocates is scratch.
 	context.allocator = context.temp_allocator
-	_, _ = obs.launch_obs(s.cfg.obs_exe_path, s.cfg.obs_port)
+	_, _ = obs.launch_obs(s.cfg.obs_exe_path, s.cfg.obs_port, s.cfg.use_clipmos_obs_profile)
 	s.launched = true
 	s.last_launch = time.tick_now()
+}
+
+// Connects to OBS with the configured address and password and, once connected, checks its scene.
+@(private)
+connect_obs :: proc(s: ^Service) -> obs.Error {
+	err := obs.client_connect(&s.client, s.cfg.obs_host, s.cfg.obs_port, s.cfg.obs_password)
+	if err == .None {check_scene(s)}
+	return err
+}
+
+/*
+Asks OBS whether its program scene has a video source and keeps the answer and the scene's name; a
+failed check keeps the previous answer. Each change to .Empty posts one warning notice, so a user who
+leaves the scene empty is told once rather than every check.
+*/
+@(private)
+check_scene :: proc(s: ^Service) {
+	s.since_scene = 0
+	name, check, err := obs.check_program_scene(&s.client, context.temp_allocator)
+	if err != .None {return}
+	if check == .Empty && s.scene_check != .Empty {
+		notice(s, .Error, "OBS scene '%s' has no capture source", name)
+	}
+	s.scene_check = check
+	if name != s.scene_name {
+		delete(s.scene_name)
+		s.scene_name = strings.clone(name)
+	}
 }
 
 // Whether OBS is connected and reports an active recording; a failed status request counts as not.
@@ -579,6 +628,8 @@ split_recording :: proc(s: ^Service) {
 @(private)
 post_snapshot :: proc(s: ^Service) {
 	now := now_ms()
+	// A lost connection forgets the scene check, so reconnecting to an empty scene warns again.
+	if !obs.client_connected(&s.client) {s.scene_check = .Unknown}
 	status := s.client.status
 	status.record_timecode = strings.clone(status.record_timecode, s.allocator)
 	status.last_error = strings.clone(status.last_error, s.allocator)
@@ -587,6 +638,8 @@ post_snapshot :: proc(s: ^Service) {
 		auto                = service_auto(s),
 		detected_game       = strings.clone(s.detected_game, s.allocator),
 		obs_process_running = s.obs_process_running,
+		scene_check         = s.scene_check,
+		scene_name          = strings.clone(s.scene_name, s.allocator),
 		buffer              = buffer.scan(s.cfg.buffer_dir, &s.cache, status.recording, now, s.allocator),
 		scanned_ms          = now,
 	}

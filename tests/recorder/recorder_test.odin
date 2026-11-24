@@ -2,6 +2,7 @@ package recorder_test
 
 import fake_obs "../support/fake_obs"
 import "clipmos:config"
+import "clipmos:obs"
 import "clipmos:recorder"
 import "cosmos:host"
 import "core:os"
@@ -150,6 +151,9 @@ Rig :: struct {
 	deleted_ranges:     int,
 	fake_started:       bool,
 	service_started:    bool,
+	// The scene check and scene name of the latest snapshot; the name is owned.
+	scene_check:        obs.Scene_Check,
+	scene_name:         string,
 }
 
 // This executable's file name as the process list shows it.
@@ -202,6 +206,7 @@ rig_start :: proc(
 	options: recorder.Options,
 	split_supported := true,
 	auto_record := true,
+	empty_scene := false,
 ) -> bool {
 	root, dir_err := os.make_directory_temp("", "clipmos_recorder_*", context.allocator)
 	if !testing.expectf(t, dir_err == nil, "temp dir: %v", dir_err) {return false}
@@ -221,6 +226,14 @@ rig_start :: proc(
 	if !testing.expect(t, ok, "fake OBS did not start") {return false}
 	r.fake_started = true
 	fake_obs.set_split_supported(&r.fake, split_supported)
+	if empty_scene {
+		// Only audio and a hidden capture: nothing that records video.
+		items := []fake_obs.Scene_Item {
+			{name = "Mic", kind = "wasapi_input_capture", enabled = true},
+			{name = "Display Capture", kind = "monitor_capture", enabled = false},
+		}
+		fake_obs.set_scene(&r.fake, "Empty", items)
+	}
 
 	watched := make([dynamic]string)
 	defer delete(watched)
@@ -248,6 +261,7 @@ rig_stop :: proc(t: ^testing.T, r: ^Rig) {
 	config.paths_destroy(&r.paths)
 	for text in r.notices {delete(text)}
 	delete(r.notices)
+	delete(r.scene_name)
 }
 
 // Takes every queued message, records what the tests look for, and frees them.
@@ -263,6 +277,11 @@ drain :: proc(t: ^testing.T, r: ^Rig) {
 			r.snapshots += 1
 			game_seen := strings.equal_fold(v.detected_game, r.exe)
 			if v.obs.connected && game_seen && v.auto.state == .Recording {r.recording_snapshot = true}
+			r.scene_check = v.scene_check
+			if v.scene_name != r.scene_name {
+				delete(r.scene_name)
+				r.scene_name = strings.clone(v.scene_name)
+			}
 		case recorder.Notice:
 			append(&r.notices, strings.clone(v.text))
 		case recorder.Cleared:
@@ -595,4 +614,53 @@ service_stops_an_adopted_user_recording_after_the_game_exits :: proc(t: ^testing
 	waited := time.tick_since(exited)
 	testing.expectf(t, waited >= 600 * time.Millisecond, "stopped after only %v", waited)
 	testing.expect_value(t, recorder.service_auto(&r.service).state, recorder.Auto_State.Idle)
+}
+
+@(private = "file")
+EMPTY_SCENE_NOTICE :: "OBS scene 'Empty' has no capture source"
+
+@(private = "file")
+scene_is_empty :: proc(t: ^testing.T, r: ^Rig) -> bool {
+	return r.scene_check == .Empty && has_notice(r, EMPTY_SCENE_NOTICE)
+}
+
+@(private = "file")
+scene_is_ok :: proc(t: ^testing.T, r: ^Rig) -> bool {
+	return r.scene_check == .Ok && r.scene_name == "Gameplay"
+}
+
+@(test)
+service_warns_once_about_an_empty_obs_scene :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, 60 * time.Second)
+	r: Rig
+	options := recorder.Options {
+		tick              = 50 * time.Millisecond,
+		split_every       = time.Hour,
+		scene_check_every = 100 * time.Millisecond,
+	}
+	if !rig_start(t, &r, options, empty_scene = true) {
+		rig_stop(t, &r)
+		return
+	}
+	defer rig_stop(t, &r)
+
+	if !testing.expect(t, wait_until(t, &r, scene_is_empty), "the empty scene was not reported") {return}
+	testing.expect_value(t, r.scene_name, "Empty")
+	// Later checks find the same empty scene and stay quiet.
+	time.sleep(500 * time.Millisecond)
+	drain(t, &r)
+	warnings := 0
+	for text in r.notices {
+		if text == EMPTY_SCENE_NOTICE {warnings += 1}
+	}
+	testing.expect_value(t, warnings, 1)
+	{
+		log := fake_obs.request_log(&r.fake, context.allocator)
+		defer fake_obs.log_destroy(log, context.allocator)
+		testing.expect(t, count_of(log, "GetSceneItemList") >= 2, "the scene was not checked again")
+	}
+
+	gameplay := []fake_obs.Scene_Item{{name = "Display Capture", kind = "monitor_capture", enabled = true}}
+	fake_obs.set_scene(&r.fake, "Gameplay", gameplay)
+	testing.expect(t, wait_until(t, &r, scene_is_ok), "the scene with a capture source was not seen")
 }

@@ -39,6 +39,7 @@ Settings_View :: struct {
 	open:             bool,
 	auto_record:      bool,
 	auto_launch_obs:  bool,
+	obs_profile:      bool,
 	watched_games:    Field,
 	games_menu:       Games_Menu,
 	auto_stop_delay:  Field,
@@ -75,6 +76,7 @@ settings_open :: proc(a: ^App) {
 	c := a.config
 	s.auto_record = c.auto_record
 	s.auto_launch_obs = c.auto_launch_obs
+	s.obs_profile = c.use_clipmos_obs_profile
 	field_set(&s.watched_games, strings.join(c.watched_games[:], ", ", context.temp_allocator))
 	field_set(&s.auto_stop_delay, fmt.tprintf("%d", c.auto_stop_delay_secs))
 	field_set(&s.multikill_window, fmt.tprintf("%d", c.multikill_window_secs))
@@ -135,7 +137,8 @@ settings_draw :: proc(a: ^App) {
 	}
 
 	width := min(dp(a, SETTINGS_WIDTH), math.round(f32(a.width) * SETTINGS_MAX_FRACTION))
-	body_h := 2 * dp(a, SETTINGS_CHECK_H) + 8 * settings_field_h(a) + 9 * dp(a, SETTINGS_GRID_GAP)
+	body_h := 3 * dp(a, SETTINGS_CHECK_H) + 8 * settings_field_h(a) + 11 * dp(a, SETTINGS_GRID_GAP)
+	body_h += dp(a, SETTINGS_CONTROL_H)
 	height := 2 * dp(a, SETTINGS_PAD_Y) + dp(a, SETTINGS_HEADER_H) + 2 * dp(a, SETTINGS_GAP) + body_h
 	height += dp(a, SETTINGS_FOOTER_MARGIN) + dp(a, SETTINGS_CONTROL_H)
 	panel := Rect {
@@ -172,6 +175,10 @@ settings_draw :: proc(a: ^App) {
 	row = cut_top(&content, check_h)
 	label_launch := "Auto-launch OBS minimized if not running"
 	_ = checkbox(a, id_of("settings.auto_launch_obs"), row, label_launch, &s.auto_launch_obs)
+	_ = cut_top(&content, grid_gap)
+	row = cut_top(&content, check_h)
+	label_profile := "Use a dedicated Clipmos OBS profile"
+	_ = checkbox(a, id_of("settings.obs_profile"), row, label_profile, &s.obs_profile)
 	_ = cut_top(&content, grid_gap)
 
 	row = cut_top(&content, field_h)
@@ -211,6 +218,15 @@ settings_draw :: proc(a: ^App) {
 	right = cut_right(&row, half)
 	label_limit := "Clipboard Copy Limit (MB, 0 = none)"
 	settings_field(a, "settings.copy_limit", right, label_limit, &s.copy_limit, "0–10000", &submit, true)
+	_ = cut_top(&content, grid_gap)
+
+	row = cut_top(&content, dp(a, SETTINGS_CONTROL_H))
+	setup_rect := cut_left(&row, button_width(a, "Set Up OBS"))
+	setup_tip := "Turns on OBS's WebSocket, and the Clipmos profile when ticked. Close OBS first."
+	setup_id := id_of("settings.setup_obs")
+	if button(a, setup_id, setup_rect, "Set Up OBS", enabled = !obs_setup_running(a), tooltip = setup_tip) {
+		obs_setup_run(a, s.obs_profile)
+	}
 	_ = cut_top(&content, grid_gap)
 
 	row = cut_top(&content, field_h)
@@ -367,6 +383,7 @@ settings_save :: proc(a: ^App) {
 	c := config.config_clone(a.config, context.temp_allocator)
 	c.auto_record = s.auto_record
 	c.auto_launch_obs = s.auto_launch_obs
+	c.use_clipmos_obs_profile = s.obs_profile
 	c.watched_games = make([dynamic]string, context.temp_allocator)
 	for name in strings.split(field_text(&s.watched_games), ",", context.temp_allocator) {
 		trimmed := strings.trim_space(name)

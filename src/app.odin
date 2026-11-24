@@ -92,6 +92,7 @@ App :: struct {
 	library:          [dynamic]audiolib.Item,
 	jobs:             Jobs,
 	services:         Services,
+	obs_setup:        Obs_Setup,
 	// The wall clock at the start of the frame, in Unix milliseconds.
 	now_ms:           i64,
 	// UI.

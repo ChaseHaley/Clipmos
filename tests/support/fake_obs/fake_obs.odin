@@ -2,9 +2,10 @@
 A fake obs-websocket v5 server for tests: it listens on a loopback port the system picks and serves one
 connection at a time on its own thread, accepting reconnections until stop. It speaks Hello (with an
 authentication challenge when a password is set, closing with 4009 on a wrong answer), Identified, and
-the five requests Clipmos uses, with OBS's recording rules: SetRecordDirectory is refused while
-recording, StopRecord answers with an outputPath, and any other request type fails. Every field is
-guarded by the mutex; tests use the procedures, never the fields.
+the requests Clipmos uses, with OBS's recording rules: SetRecordDirectory is refused while recording,
+StopRecord answers with an outputPath, and any other request type fails. GetCurrentProgramScene and
+GetSceneItemList describe one program scene, by default "Scene" holding an enabled Display Capture, which
+set_scene replaces. Every field is guarded by the mutex; tests use the procedures, never the fields.
 */
 package fake_obs
 
@@ -30,6 +31,7 @@ CODE_UNKNOWN_REQUEST_TYPE :: 204
 CODE_MISSING_REQUEST_FIELD :: 300
 CODE_OUTPUT_RUNNING :: 500
 CODE_OUTPUT_NOT_RUNNING :: 501
+CODE_RESOURCE_NOT_FOUND :: 600
 CODE_REQUEST_PROCESSING_FAILED :: 702
 
 // The comments that go with the failures tests are likely to check.
@@ -71,6 +73,16 @@ Server :: struct {
 	port:              int,
 	// How long request responses are held back, to make clients time out.
 	reply_delay:       time.Duration,
+	// The program scene and its items, owned.
+	scene_name:        string,
+	scene_items:       [dynamic]Scene_Item,
+}
+
+// One item of the fake's program scene: its source name, its input kind ("" for a source without one,
+// such as a nested scene) and whether it is shown.
+Scene_Item :: struct {
+	name, kind: string,
+	enabled:    bool,
 }
 
 @(private)
@@ -98,6 +110,27 @@ Stop_Record_Data :: struct {
 Response_Payload :: union {
 	Record_Status_Data,
 	Stop_Record_Data,
+	Program_Scene_Data,
+	Scene_Item_List_Data,
+}
+
+@(private)
+Program_Scene_Data :: struct {
+	sceneName:               string,
+	currentProgramSceneName: string,
+}
+
+@(private)
+Scene_Item_Data :: struct {
+	sceneItemId:      int,
+	sourceName:       string,
+	inputKind:        string `json:",omitempty"`,
+	sceneItemEnabled: bool,
+}
+
+@(private)
+Scene_Item_List_Data :: struct {
+	sceneItems: []Scene_Item_Data,
 }
 
 @(private)
@@ -134,6 +167,8 @@ start :: proc(s: ^Server, password: string) -> (port: int, ok: bool) {
 	s.password = strings.clone(password, s.allocator)
 	s.log = make([dynamic]string, s.allocator)
 	s.port = endpoint.port
+	s.scene_items = make([dynamic]Scene_Item, s.allocator)
+	set_scene(s, "Scene", {{name = "Display Capture", kind = "monitor_capture", enabled = true}})
 	s.thread = thread.create_and_start_with_poly_data(s, serve)
 	return endpoint.port, true
 }
@@ -151,6 +186,8 @@ stop :: proc(s: ^Server) {
 	}
 	delete(s.password, s.allocator)
 	delete(s.directory, s.allocator)
+	clear_scene(s)
+	delete(s.scene_items)
 	for entry in s.log {
 		delete(entry, s.allocator)
 	}
@@ -175,6 +212,35 @@ set_start_fails :: proc(s: ^Server, count: int) {
 set_reply_delay :: proc(s: ^Server, delay: time.Duration) {
 	sync.guard(&s.mutex)
 	s.reply_delay = delay
+}
+
+// Makes `name` the program scene, holding `items` (copied).
+set_scene :: proc(s: ^Server, name: string, items: []Scene_Item) {
+	sync.guard(&s.mutex)
+	clear_scene(s)
+	s.scene_name = strings.clone(name, s.allocator)
+	for item in items {
+		append(
+			&s.scene_items,
+			Scene_Item {
+				name = strings.clone(item.name, s.allocator),
+				kind = strings.clone(item.kind, s.allocator),
+				enabled = item.enabled,
+			},
+		)
+	}
+}
+
+// Frees the scene's strings and empties its item list; the caller holds the mutex.
+@(private)
+clear_scene :: proc(s: ^Server) {
+	delete(s.scene_name, s.allocator)
+	s.scene_name = ""
+	for item in s.scene_items {
+		delete(item.name, s.allocator)
+		delete(item.kind, s.allocator)
+	}
+	clear(&s.scene_items)
 }
 
 // Drops the current connection without a close handshake, as a crashing OBS would, and returns once
@@ -381,6 +447,8 @@ answer_request :: proc(s: ^Server, request_type, request_id: string, data: json.
 	}
 	output_path: string
 	defer delete(output_path)
+	items: []Scene_Item_Data
+	defer delete(items)
 	status := &response.d.requestStatus
 	switch request_type {
 	case "GetRecordStatus":
@@ -417,6 +485,30 @@ answer_request :: proc(s: ^Server, request_type, request_id: string, data: json.
 			s.files_written += 1
 			output_path = fmt.aprintf("%s\\clipmos_fake_%d.mkv", s.directory, s.files_written)
 			response.d.responseData = Stop_Record_Data{outputPath = output_path}
+		}
+	case "GetCurrentProgramScene":
+		response.d.responseData = Program_Scene_Data {
+			sceneName               = s.scene_name,
+			currentProgramSceneName = s.scene_name,
+		}
+	case "GetSceneItemList":
+		scene, has_scene := data["sceneName"].(json.String)
+		switch {
+		case !has_scene:
+			status^ = {false, CODE_MISSING_REQUEST_FIELD, "Your request is missing the `sceneName` field."}
+		case scene != s.scene_name:
+			status^ = {false, CODE_RESOURCE_NOT_FOUND, "No source was found by the name of `sceneName`."}
+		case:
+			items = make([]Scene_Item_Data, len(s.scene_items))
+			for item, i in s.scene_items {
+				items[i] = {
+					sceneItemId      = i + 1,
+					sourceName       = item.name,
+					inputKind        = item.kind,
+					sceneItemEnabled = item.enabled,
+				}
+			}
+			response.d.responseData = Scene_Item_List_Data{sceneItems = items}
 		}
 	case "SplitRecordFile":
 		switch {

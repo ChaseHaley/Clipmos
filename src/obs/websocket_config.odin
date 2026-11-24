@@ -1,9 +1,16 @@
 package obs
 
 import "base:runtime"
+import "core:crypto"
 import "core:encoding/json"
 import "core:os"
 import "core:strings"
+import "clipmos:fsx"
+
+// The port obs-websocket listens on unless its settings name another.
+DEFAULT_WEBSOCKET_PORT :: 4455
+// The length of the password enable_websocket sets when OBS has none.
+PASSWORD_LENGTH :: 24
 
 // The obs-websocket v5 server settings OBS 28+ keeps in its config.json, as far as Clipmos needs them
 // to connect. Fields missing from the file, or holding the wrong JSON type, keep their zero values.
@@ -21,18 +28,15 @@ Websocket_Config :: struct {
 // APPDATA is unset or empty. Nothing is created or checked on disk.
 websocket_config_path :: proc(allocator := context.allocator) -> (path: string, ok: bool) {
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD(ignore = allocator == context.temp_allocator)
-	app_data, found := os.lookup_env("APPDATA", context.temp_allocator)
-	if !found || app_data == "" {
-		return "", false
-	}
-	joined, join_err := os.join_path(
-		{app_data, "obs-studio", "plugin_config", "obs-websocket", "config.json"},
-		allocator,
-	)
-	if join_err != nil {
-		return "", false
-	}
-	return joined, true
+	root := config_root(context.temp_allocator) or_return
+	return websocket_config_file(root, allocator), true
+}
+
+// `<root>\plugin_config\obs-websocket\config.json` under OBS's settings folder `root`, allocated with
+// `allocator`.
+websocket_config_file :: proc(root: string, allocator := context.allocator) -> string {
+	path, _ := os.join_path({root, "plugin_config", "obs-websocket", "config.json"}, allocator)
+	return path
 }
 
 /*
@@ -82,4 +86,106 @@ read_websocket_config :: proc(
 websocket_config_destroy :: proc(cfg: ^Websocket_Config) {
 	delete(cfg.password)
 	cfg^ = {}
+}
+
+/*
+Turns on obs-websocket's server in its config.json under OBS's settings folder `root` (config_root in
+production, a temporary folder in tests). Refuses with .Obs_Running when `is_running` reports OBS, which
+rewrites the file when it exits. A missing file is created. When the server is off it is turned on with
+authentication, keeping server_port (4455 when absent or invalid) and a non-empty server_password, or
+else setting a new random one; every other key is kept, and the file is replaced atomically. A server
+already on is left alone (.Unchanged). `port` and `password` are what Clipmos connects with (the password
+is "" when authentication is off) and the password is allocated with `allocator`; `message` is a static
+sentence, set for .Obs_Running and .Failed.
+*/
+@(require_results)
+enable_websocket :: proc(
+	root: string,
+	is_running: Running_Check = obs_running,
+	allocator := context.allocator,
+) -> (
+	port: int,
+	password: string,
+	outcome: Setup_Outcome,
+	message: string,
+) {
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD(ignore = allocator == context.temp_allocator)
+	if is_running() {
+		return 0, "", .Obs_Running, OBS_RUNNING_TEXT
+	}
+	path := websocket_config_file(root, context.temp_allocator)
+	fields: json.Object
+	data, read_err := os.read_entire_file(path, context.temp_allocator)
+	if read_err == nil {
+		value, parse_err := json.parse(data, parse_integers = true, allocator = context.temp_allocator)
+		object, is_object := value.(json.Object)
+		if parse_err != .None || !is_object {
+			return 0, "", .Failed, "OBS's WebSocket settings file is not valid JSON."
+		}
+		fields = object
+	} else if os.exists(path) {
+		return 0, "", .Failed, "Could not read OBS's WebSocket settings."
+	} else {
+		fields = make(json.Object, context.temp_allocator)
+	}
+
+	port = DEFAULT_WEBSOCKET_PORT
+	if existing_port, is_integer := fields["server_port"].(json.Integer); is_integer {
+		if existing_port >= 1 && existing_port <= 65535 {port = int(existing_port)}
+	}
+	existing_password, _ := fields["server_password"].(json.String)
+	if enabled, _ := fields["server_enabled"].(json.Boolean); enabled {
+		auth, _ := fields["auth_required"].(json.Boolean)
+		return port, strings.clone(existing_password if auth else "", allocator), .Unchanged, ""
+	}
+
+	secret := existing_password
+	if secret == "" {
+		secret = generate_password(context.temp_allocator)
+	}
+	fields["server_enabled"] = json.Boolean(true)
+	fields["auth_required"] = json.Boolean(true)
+	fields["server_port"] = json.Integer(port)
+	fields["server_password"] = json.String(secret)
+	options := json.Marshal_Options {
+		pretty           = true,
+		use_spaces       = true,
+		spaces           = 4,
+		sort_maps_by_key = true,
+	}
+	text, marshal_err := json.marshal(fields, options, context.temp_allocator)
+	if marshal_err != nil {
+		return 0, "", .Failed, "Could not build OBS's WebSocket settings."
+	}
+	if written, _ := fsx.write_atomic(path, text); !written {
+		return 0, "", .Failed, "Could not write OBS's WebSocket settings."
+	}
+	return port, strings.clone(secret, allocator), .Changed, ""
+}
+
+// A random password of PASSWORD_LENGTH letters and digits from the system's cryptographic generator,
+// allocated with `allocator`.
+@(private = "file")
+generate_password :: proc(allocator: runtime.Allocator) -> string {
+	ALPHABET :: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+	// Bytes from here up are skipped so that every character is equally likely.
+	LIMIT :: 256 - 256 % len(ALPHABET)
+	alphabet := ALPHABET
+	out := make([]u8, PASSWORD_LENGTH, allocator)
+	filled := 0
+	for filled < PASSWORD_LENGTH {
+		random: [64]u8
+		crypto.rand_bytes(random[:])
+		for b in random {
+			if int(b) >= LIMIT {
+				continue
+			}
+			out[filled] = alphabet[int(b) % len(alphabet)]
+			filled += 1
+			if filled == PASSWORD_LENGTH {
+				break
+			}
+		}
+	}
+	return string(out)
 }

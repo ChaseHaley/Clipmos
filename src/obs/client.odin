@@ -28,6 +28,16 @@ Status :: struct {
 	last_error:       string,
 }
 
+// Whether the scene OBS outputs has something to record, as check_program_scene found it.
+Scene_Check :: enum {
+	// Not checked yet, or OBS is not connected.
+	Unknown,
+	// The scene holds at least one enabled video source.
+	Ok,
+	// The scene holds no enabled video source, so a recording would be black.
+	Empty,
+}
+
 Error :: enum {
 	None,
 	// No connection exists; connect first.
@@ -103,6 +113,26 @@ Identify :: struct {
 @(private)
 Set_Record_Directory :: struct {
 	recordDirectory: string,
+}
+
+@(private)
+Scene_Name :: struct {
+	sceneName: string,
+}
+
+// The input kinds of OBS's audio-only capture sources (Windows, macOS and Linux), which never show video.
+@(private)
+AUDIO_INPUT_KINDS :: [?]string {
+	"wasapi_input_capture",
+	"wasapi_output_capture",
+	"wasapi_process_output_capture",
+	"coreaudio_input_capture",
+	"coreaudio_output_capture",
+	"sck_audio_capture",
+	"pulse_input_capture",
+	"pulse_output_capture",
+	"alsa_input_capture",
+	"jack_output_capture",
 }
 
 /*
@@ -331,6 +361,64 @@ split_record_file :: proc(c: ^Client) -> Error {
 	data := request(c, "SplitRecordFile", "", REQUEST_TIMEOUT) or_return
 	json.destroy_value(data)
 	return .None
+}
+
+/*
+Asks OBS which scene it outputs (GetCurrentProgramScene) and what that scene holds (GetSceneItemList),
+and judges whether it can record anything: .Empty when no enabled item is a video source, where items of
+an audio capture kind do not count (an item without a kind, such as a nested scene, does). `scene_name` is
+allocated with `allocator`; on failure it is "" and `check` is .Unknown.
+*/
+@(require_results)
+check_program_scene :: proc(
+	c: ^Client,
+	allocator := context.allocator,
+) -> (
+	scene_name: string,
+	check: Scene_Check,
+	err: Error,
+) {
+	scene_data := request(c, "GetCurrentProgramScene", "", REQUEST_TIMEOUT) or_return
+	defer json.destroy_value(scene_data)
+	scene_fields, _ := scene_data.(json.Object)
+	// obs-websocket 5.5 added sceneName; older servers only send currentProgramSceneName.
+	name, has_name := scene_fields["sceneName"].(json.String)
+	if !has_name {
+		name, _ = scene_fields["currentProgramSceneName"].(json.String)
+	}
+	items_text, marshal_err := json.marshal(Scene_Name{sceneName = name}, {}, context.temp_allocator)
+	if marshal_err != nil {
+		return "", .Unknown, fail(c, .Request_Failed, "Could not build the OBS GetSceneItemList request")
+	}
+	items_data := request(c, "GetSceneItemList", string(items_text), REQUEST_TIMEOUT) or_return
+	defer json.destroy_value(items_data)
+	items_fields, _ := items_data.(json.Object)
+	items, _ := items_fields["sceneItems"].(json.Array)
+	check = .Empty
+	for item in items {
+		fields, _ := item.(json.Object)
+		if enabled, has_enabled := fields["sceneItemEnabled"].(json.Boolean); has_enabled && !enabled {
+			continue
+		}
+		kind, _ := fields["inputKind"].(json.String)
+		if is_audio_input_kind(kind) {
+			continue
+		}
+		check = .Ok
+		break
+	}
+	return strings.clone(name, allocator), check, .None
+}
+
+// Whether `kind` is one of OBS's audio-only capture input kinds, on any platform.
+@(private, require_results)
+is_audio_input_kind :: proc(kind: string) -> bool {
+	for audio in AUDIO_INPUT_KINDS {
+		if kind == audio {
+			return true
+		}
+	}
+	return false
 }
 
 /*

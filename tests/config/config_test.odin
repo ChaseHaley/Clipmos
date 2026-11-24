@@ -64,6 +64,7 @@ expect_same_config :: proc(t: ^testing.T, got, want: config.Config) {
 	testing.expect_value(t, got.gsi_port, want.gsi_port)
 	testing.expect_value(t, got.auto_record, want.auto_record)
 	testing.expect_value(t, got.auto_launch_obs, want.auto_launch_obs)
+	testing.expect_value(t, got.use_clipmos_obs_profile, want.use_clipmos_obs_profile)
 	testing.expect_value(t, got.auto_stop_delay_secs, want.auto_stop_delay_secs)
 	expect_games(t, got, want.watched_games[:])
 	testing.expect_value(t, got.multikill_window_secs, want.multikill_window_secs)
@@ -130,6 +131,7 @@ test_defaults_when_file_missing :: proc(t: ^testing.T) {
 	testing.expect_value(t, c.gsi_port, 3073)
 	testing.expect_value(t, c.auto_record, true)
 	testing.expect_value(t, c.auto_launch_obs, true)
+	testing.expect_value(t, c.use_clipmos_obs_profile, false)
 	testing.expect_value(t, c.auto_stop_delay_secs, 15)
 	expect_games(t, c, {"cs2.exe"})
 	testing.expect_value(t, c.multikill_window_secs, 12)
@@ -189,6 +191,7 @@ test_save_load_round_trip :: proc(t: ^testing.T) {
 	c.gsi_port = 3080
 	c.auto_record = false
 	c.auto_launch_obs = false
+	c.use_clipmos_obs_profile = true
 	c.auto_stop_delay_secs = 0
 	append(&c.watched_games, strings.clone("valorant.exe"))
 	c.multikill_window_secs = 20
@@ -538,6 +541,7 @@ test_saved_json_layout :: proc(t: ^testing.T) {
 			`  "gsi_port": 3073,`, "\n",
 			`  "auto_record": true,`, "\n",
 			`  "auto_launch_obs": true,`, "\n",
+			`  "use_clipmos_obs_profile": false,`, "\n",
 			`  "auto_stop_delay_secs": 15,`, "\n",
 			`  "watched_games": [`, "\n",
 			`    "cs2.exe",`, "\n",
