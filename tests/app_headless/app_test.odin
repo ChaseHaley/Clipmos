@@ -147,6 +147,7 @@ run_scenario :: proc(t: ^testing.T, root, media: string, scenario: Scenario) {
 		testing.expectf(t, logged, "%s: the error toast is not in the log:\n%s", name, text)
 	case .Settings:
 		app.settings_open(a)
+		settings_typing(t, a, name)
 	case .Confirm:
 		app.confirm_open(
 			a,
@@ -471,6 +472,51 @@ timeline_thumbnail :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	}
 	at, _ := app.viewer_current_ms(a)
 	testing.expectf(t, at == playhead, "%s: hovering moved the playhead from %d to %d", name, playhead, at)
+}
+
+// The settings form takes typing: a click focuses the port field, Ctrl+A selects it, and keys typed before
+// the next frame land in order, a Backspace among them. The form scrolls under the wheel while its Save
+// button stays inside the window; it is scrolled back to the top for the capture.
+@(private = "file")
+settings_typing :: proc(t: ^testing.T, a: ^app.App, name: string) {
+	pump(a, 3, nil)
+	region :: proc(a: ^app.App, key: string) -> (r: app.Rect, found: bool) {
+		for g in a.ui.regions {
+			if g.id == app.id_of(key) {return g.rect, true}
+		}
+		return
+	}
+	port, found := region(a, "settings.obs_port")
+	if !testing.expectf(t, found, "%s: the port field was not drawn", name) {return}
+	at := [2]i32{i32(port.x + port.width / 2), i32(port.y + port.height / 2)}
+	for pressed in ([2]bool{true, false}) {
+		click := input.Mouse_Button_Event{window = a.window, button = .Left, pressed = pressed, x = at.x, y = at.y}
+		app.app_event(a, click)
+		pump(a, 1, nil)
+	}
+	app.app_event(a, input.Key_Event{window = a.window, key = .A, modifiers = {.Control}, pressed = true})
+	keys := [?]struct {
+		key:  input.Key,
+		text: string,
+	}{{.Digit_4, "4"}, {.Digit_4, "4"}, {.Digit_5, "5"}, {.Digit_7, "7"}, {.Backspace, ""}, {.Digit_6, "6"}}
+	for k in keys {app.app_event(a, input.Key_Event{window = a.window, key = k.key, pressed = true, text = k.text})}
+	pump(a, 2, nil)
+	typed := app.field_text(&a.settings.obs_port)
+	testing.expectf(t, typed == "4456", "%s: the port field holds %q after typing 4456", name, typed)
+
+	s := &a.settings.scroll
+	testing.expectf(t, s.content > port.height * 10, "%s: the form is %.0f px tall", name, s.content)
+	wheel :: proc(a: ^app.App, at: [2]i32, notches: f32) {
+		app.app_event(a, input.Mouse_Wheel_Event{window = a.window, x = at.x, y = at.y, delta_y = notches})
+		pump(a, 2, nil)
+	}
+	wheel(a, at, -20)
+	testing.expectf(t, s.offset > 0, "%s: the wheel did not scroll the form", name)
+	save, shown := region(a, "settings.save")
+	inside := shown && save.y >= 0 && save.y + save.height <= f32(a.height)
+	testing.expectf(t, inside, "%s: Save Settings is at %v, outside the window", name, save)
+	wheel(a, at, 20)
+	testing.expectf(t, s.offset == 0, "%s: the form did not scroll back to the top", name)
 }
 
 // Gives the app `frames` turns of its loop, a frame each, stopping early once `done` holds; reports whether it

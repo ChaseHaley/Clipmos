@@ -310,10 +310,12 @@ Ui_Button :: struct {
 	taken:     bool,
 }
 
-// One key press queued for the next build. Its text is dropped: typing arrives as text events.
+// One key press queued for the next build, with the span of `key_text` holding what it types. The Windows
+// platform delivers typing on the key press itself; text events carry only text no key press made (an IME).
 @(private = "file")
 Ui_Key :: struct {
 	event: input.Key_Event,
+	text:  [2]int,
 	taken: bool,
 }
 
@@ -361,6 +363,9 @@ Ui :: struct {
 	// The keys held down now, from their press until their release (key_held).
 	keys_down:      [input.Key]bool,
 	typed:          strings.Builder,
+	// The text of this frame's key presses; each Ui_Key holds its span. The platform's own text lasts only
+	// until its next poll, which may come before the frame.
+	key_text:       strings.Builder,
 	wheel:          [2]f32,
 	wheel_pos:      [2]f32,
 	wheel_shift:    bool,
@@ -401,6 +406,7 @@ ui_init :: proc(a: ^App) {
 	u.regions_prev = make([dynamic]Ui_Region)
 	u.motions = make(map[Id]Ui_Motion)
 	strings.builder_init(&u.typed)
+	strings.builder_init(&u.key_text)
 	u.pointer = {-1, -1}
 	ui_styles_rebuild(a)
 }
@@ -413,6 +419,7 @@ ui_destroy :: proc(a: ^App) {
 	delete(u.regions_prev)
 	delete(u.motions)
 	strings.builder_destroy(&u.typed)
+	strings.builder_destroy(&u.key_text)
 }
 
 // Gathers one platform event's input for the next build.
@@ -441,7 +448,9 @@ ui_event :: proc(a: ^App, event: platform.Event) {
 		if !e.pressed {break}
 		key := e
 		key.text = ""
-		append(&u.keys, Ui_Key{event = key})
+		from := strings.builder_len(u.key_text)
+		strings.write_string(&u.key_text, e.text)
+		append(&u.keys, Ui_Key{event = key, text = {from, strings.builder_len(u.key_text)}})
 		host.blink_reset(&u.blink, host.clock_now(&a.clock))
 	case input.Text_Event:
 		strings.write_string(&u.typed, e.text)
@@ -502,6 +511,7 @@ ui_frame_end :: proc(a: ^App) {
 	clear(&u.buttons)
 	clear(&u.keys)
 	strings.builder_reset(&u.typed)
+	strings.builder_reset(&u.key_text)
 	u.wheel, u.wheel_taken = {}, false
 	u.mouse_pressed, u.mouse_released = {}, {}
 	if u.focus != 0 && !u.focus_seen {u.focus = 0}
@@ -1093,6 +1103,7 @@ field_keys :: proc(a: ^App, f: ^Field, password, digits_only: bool) -> (changed,
 	for &k in u.keys {
 		if k.taken {continue}
 		e := k.event
+		e.text = string(u.key_text.buf[k.text[0]:k.text[1]])
 		control := .Control in e.modifiers && .Alt not_in e.modifiers
 		k.taken = true
 		switch {
@@ -1196,14 +1207,16 @@ scroll_begin :: proc(a: ^App, id: Id, s: ^Scroll, r: Rect) -> (origin_y: f32) {
 	return math.round(r.y - s.offset)
 }
 
-// Ends the list scroll_begin started: the wheel over it scrolls it, and a thin scrollbar shows along its
-// right edge while the content is taller than `r`.
-scroll_end :: proc(a: ^App, id: Id, s: ^Scroll, r: Rect, content_height: f32) {
+// Ends the list scroll_begin started: the wheel over it scrolls it unless `wheel` is false (a popup over the
+// list has it), and a thin scrollbar shows along its right edge while the content is taller than `r`.
+scroll_end :: proc(a: ^App, id: Id, s: ^Scroll, r: Rect, content_height: f32, wheel := true) {
 	layer_pop(a)
 	s.content = content_height
 	room := max(0, content_height - r.height)
 	moved := false
-	if notches, _ := wheel_take(a, r); notches != 0 {
+	notches: f32
+	if wheel {notches, _ = wheel_take(a, r)}
+	if notches != 0 {
 		s.offset -= notches * SCROLL_NOTCH_DIPS * a.scale
 		moved = true
 	}

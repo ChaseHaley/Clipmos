@@ -10,20 +10,24 @@ import "clipmos:startup"
 import "cosmos:platform"
 import "cosmos:ui"
 
-// Settings panel metrics in DIPs (spec-buffer-ui 7).
-SETTINGS_WIDTH :: 520
-SETTINGS_MAX_FRACTION :: 0.92
-SETTINGS_PAD_X :: 20
-SETTINGS_PAD_Y :: 18
-SETTINGS_GAP :: 12
-SETTINGS_GRID_GAP :: 10
+// Settings panel metrics in DIPs (spec-buffer-ui 7). The panel keeps SETTINGS_MARGIN clear of the window's
+// edges; its header and footer rows stay put while the form between them scrolls.
+SETTINGS_WIDTH :: 600
+SETTINGS_MAX_HEIGHT :: 760
+SETTINGS_MARGIN :: 24
+SETTINGS_PAD_X :: 24
+SETTINGS_PAD_Y :: 20
+SETTINGS_HEADER_H :: 56
+SETTINGS_FOOTER_H :: 60
+SETTINGS_SECTION_H :: 18
+SETTINGS_SECTION_GAP :: 28
+SETTINGS_GRID_GAP :: 12
+SETTINGS_COLUMN_GAP :: 16
 SETTINGS_LABEL_H :: 16
 SETTINGS_LABEL_GAP :: 4
 SETTINGS_CONTROL_H :: 28
 SETTINGS_CHECK_H :: 22
-SETTINGS_HEADER_H :: 28
-SETTINGS_FOOTER_MARGIN :: 6
-SETTINGS_FOOTER_GAP :: 8
+SETTINGS_BUTTON_GAP :: 8
 
 // Which path field a running file dialog fills.
 Settings_Pick_Target :: enum {
@@ -64,6 +68,7 @@ Settings_View :: struct {
 	clips_dir:        Field,
 	pick:             ^platform.File_Pick,
 	pick_target:      Settings_Pick_Target,
+	scroll:           Scroll,
 }
 
 settings_init :: proc(a: ^App) {
@@ -103,6 +108,7 @@ settings_open :: proc(a: ^App) {
 	field_set(&s.obs_exe_path, c.obs_exe_path)
 	field_set(&s.buffer_dir, c.buffer_dir)
 	field_set(&s.clips_dir, c.clips_dir)
+	s.scroll = {}
 	s.open = true
 	focus_clear(a)
 	a.dirty = true
@@ -127,8 +133,10 @@ settings_poll :: proc(a: ^App) {
 }
 
 /*
-The modal panel over a scrim: two-column form, Cancel / Save Settings. Escape or a scrim click cancels;
-Enter in a text field saves. A failed save keeps the panel open with the draft.
+The modal panel over a scrim: a header row with the title, the form in sections, which scrolls when it is
+taller than the room, and a footer row with Cancel / Save Settings. The header and footer always show and
+cover the form scrolled under them. Escape or a scrim click cancels; Enter in a text field saves. A failed
+save keeps the panel open with the draft.
 */
 settings_draw :: proc(a: ^App) {
 	s := &a.settings
@@ -150,144 +158,166 @@ settings_draw :: proc(a: ^App) {
 		return
 	}
 
-	width := min(dp(a, SETTINGS_WIDTH), math.round(f32(a.width) * SETTINGS_MAX_FRACTION))
-	body_h := 5 * dp(a, SETTINGS_CHECK_H) + 8 * settings_field_h(a) + 13 * dp(a, SETTINGS_GRID_GAP)
-	body_h += dp(a, SETTINGS_CONTROL_H)
-	height := 2 * dp(a, SETTINGS_PAD_Y) + dp(a, SETTINGS_HEADER_H) + 2 * dp(a, SETTINGS_GAP) + body_h
-	height += dp(a, SETTINGS_FOOTER_MARGIN) + dp(a, SETTINGS_CONTROL_H)
-	panel := Rect {
-		math.round((window.width - width) / 2),
-		math.round(max(0, (window.height - height) / 2)),
-		width,
-		height,
-	}
-	fill(a, panel, pal.surface, ui.RADIUS_OVERLAY * a.scale)
-	stroke(a, panel, pal.border, ui.RADIUS_OVERLAY * a.scale)
+	margin := dp(a, SETTINGS_MARGIN)
+	width := max(0, min(dp(a, SETTINGS_WIDTH), window.width - 2 * margin))
+	height := max(0, min(dp(a, SETTINGS_MAX_HEIGHT), window.height - 2 * margin))
+	x := math.round((window.width - width) / 2)
+	panel := Rect{x, math.round((window.height - height) / 2), width, height}
+	radius := ui.RADIUS_OVERLAY * a.scale
+	fill(a, panel, pal.surface, radius)
 	// The panel swallows clicks on its background so they never reach the scrim.
 	_ = interact(a, id_of("settings.panel"), panel)
 
-	content := rect_inset(panel, dp(a, SETTINGS_PAD_X), dp(a, SETTINGS_PAD_Y))
-	header := cut_top(&content, dp(a, SETTINGS_HEADER_H))
-	close_rect := cut_right(&header, dp(a, SETTINGS_HEADER_H))
-	text(a, header, "Clipmos Settings", .Title, pal.text)
+	body := panel
+	header := cut_top(&body, dp(a, SETTINGS_HEADER_H))
+	footer := cut_bottom(&body, dp(a, SETTINGS_FOOTER_H))
+	submit := false
+	settings_form(a, body, &submit)
+
+	// Header and footer register after the form so fields scrolled under them cannot be hit.
+	_ = interact(a, id_of("settings.header"), header)
+	line_h(a, header.x, header.x + header.width, header.y + header.height - 1, pal.border)
+	title := rect_inset(header, dp(a, SETTINGS_PAD_X), 0)
+	control_h := dp(a, SETTINGS_CONTROL_H)
+	close_rect := cut_right(&title, control_h)
+	close_rect = {close_rect.x, header.y + math.round((header.height - control_h) / 2), control_h, control_h}
+	text(a, title, "Clipmos Settings", .Title, pal.text)
 	if icon_button(a, id_of("settings.close"), close_rect, .Close, "Close") {
 		settings_close(a)
 		return
 	}
-	_ = cut_top(&content, dp(a, SETTINGS_GAP))
 
-	submit := false
-	grid_gap := dp(a, SETTINGS_GRID_GAP)
-	half := (content.width - grid_gap) / 2
-	check_h := dp(a, SETTINGS_CHECK_H)
-	field_h := settings_field_h(a)
-
-	row := cut_top(&content, check_h)
-	label_auto := "Auto-record rolling buffer whenever a watched game is running"
-	_ = checkbox(a, id_of("settings.auto_record"), row, label_auto, &s.auto_record)
-	_ = cut_top(&content, grid_gap)
-	row = cut_top(&content, check_h)
-	label_launch := "Auto-launch OBS minimized if not running"
-	_ = checkbox(a, id_of("settings.auto_launch_obs"), row, label_launch, &s.auto_launch_obs)
-	_ = cut_top(&content, grid_gap)
-	row = cut_top(&content, check_h)
-	label_profile := "Use a dedicated Clipmos OBS profile"
-	_ = checkbox(a, id_of("settings.obs_profile"), row, label_profile, &s.obs_profile)
-	_ = cut_top(&content, grid_gap)
-	row = cut_top(&content, check_h)
-	_ = checkbox(a, id_of("settings.with_windows"), row, "Start Clipmos with Windows", &s.with_windows)
-	_ = cut_top(&content, grid_gap)
-	row = cut_top(&content, check_h)
-	label_tray := "Minimize to system tray when closed"
-	_ = checkbox(a, id_of("settings.to_tray"), row, label_tray, &s.to_tray)
-	_ = cut_top(&content, grid_gap)
-	row = cut_top(&content, check_h)
-	label_clip := "Set the clip range for me (clicked rounds, a default end after Start clip)"
-	_ = checkbox(a, id_of("settings.auto_clip"), row, label_clip, &s.auto_clip)
-	_ = cut_top(&content, grid_gap)
-
-	row = cut_top(&content, field_h)
-	settings_games_field(a, row, &submit)
-	_ = cut_top(&content, grid_gap)
-
-	row = cut_top(&content, field_h)
-	left := cut_left(&row, half)
-	label_delay := "Auto-Stop Delay After Game Exits (secs)"
-	settings_field(a, "settings.auto_stop", left, label_delay, &s.auto_stop_delay, "0–300", &submit, true)
-	right := cut_right(&row, half)
-	label_window := "Rapid Multikill Window (secs)"
-	settings_field(a, "settings.multikill", right, label_window, &s.multikill_window, "3–60", &submit, true)
-	_ = cut_top(&content, grid_gap)
-
-	row = cut_top(&content, field_h)
-	left = cut_left(&row, half)
-	label_rolling := "Rolling Buffer Length (minutes)"
-	settings_field(a, "settings.rolling", left, label_rolling, &s.rolling_minutes, "1–600", &submit, true)
-	right = cut_right(&row, half)
-	label_segment := "Segment Split Interval (seconds)"
-	settings_field(a, "settings.segment", right, label_segment, &s.segment_seconds, "15–600", &submit, true)
-	_ = cut_top(&content, grid_gap)
-
-	row = cut_top(&content, field_h)
-	left = cut_left(&row, half)
-	settings_field(a, "settings.obs_host", left, "OBS WebSocket Host", &s.obs_host, "127.0.0.1", &submit)
-	right = cut_right(&row, half)
-	settings_field(a, "settings.obs_port", right, "OBS WebSocket Port", &s.obs_port, "1–65535", &submit, true)
-	_ = cut_top(&content, grid_gap)
-
-	row = cut_top(&content, field_h)
-	left = cut_left(&row, half)
-	label_password := "OBS WebSocket Password"
-	secret := &s.obs_password
-	settings_field(a, "settings.obs_password", left, label_password, secret, "", &submit, password = true)
-	right = cut_right(&row, half)
-	label_limit := "Clipboard Copy Limit (MB, 0 = none)"
-	settings_field(a, "settings.copy_limit", right, label_limit, &s.copy_limit, "0–10000", &submit, true)
-	_ = cut_top(&content, grid_gap)
-
-	row = cut_top(&content, field_h)
-	left = cut_left(&row, half)
-	label_hold := "Hold , / . Playback Speed (%)"
-	settings_field(a, "settings.frame_hold", left, label_hold, &s.frame_hold, "10–100", &submit, true)
-	_ = cut_top(&content, grid_gap)
-
-	row = cut_top(&content, dp(a, SETTINGS_CONTROL_H))
-	setup_rect := cut_left(&row, button_width(a, "Set Up OBS"))
-	setup_tip := "Turns on OBS's WebSocket, and the Clipmos profile when ticked. Close OBS first."
-	setup_id := id_of("settings.setup_obs")
-	if button(a, setup_id, setup_rect, "Set Up OBS", enabled = !obs_setup_running(a), tooltip = setup_tip) {
-		obs_setup_run(a, s.obs_profile)
-	}
-	_ = cut_top(&content, grid_gap)
-
-	row = cut_top(&content, field_h)
-	settings_path_field(a, "settings.obs_exe_path", row, "OBS Executable", .Obs_Exe, &submit)
-	_ = cut_top(&content, grid_gap)
-
-	row = cut_top(&content, field_h)
-	settings_path_field(a, "settings.buffer_dir", row, "Rolling Buffer Folder", .Buffer_Dir, &submit)
-	_ = cut_top(&content, grid_gap)
-
-	row = cut_top(&content, field_h)
-	settings_path_field(a, "settings.clips_dir", row, "Saved Clips Folder", .Clips_Dir, &submit)
-
-	footer := Rect {
-		panel.x + dp(a, SETTINGS_PAD_X),
-		panel.y + panel.height - dp(a, SETTINGS_PAD_Y) - dp(a, SETTINGS_CONTROL_H),
-		panel.width - 2 * dp(a, SETTINGS_PAD_X),
-		dp(a, SETTINGS_CONTROL_H),
-	}
-	save_w := button_width(a, "Save Settings", .None, .Primary)
-	save_rect := cut_right(&footer, save_w)
-	_ = cut_right(&footer, dp(a, SETTINGS_FOOTER_GAP))
-	cancel_rect := cut_right(&footer, button_width(a, "Cancel"))
+	_ = interact(a, id_of("settings.footer"), footer)
+	// A solid band with the panel's bottom corners: rounded all round, its top corners squared off.
+	fill(a, footer, pal.surface_raised, radius)
+	fill(a, {footer.x, footer.y, footer.width, min(radius, footer.height)}, pal.surface_raised)
+	line_h(a, footer.x, footer.x + footer.width, footer.y, pal.border)
+	actions := rect_inset(footer, dp(a, SETTINGS_PAD_X), math.round((footer.height - control_h) / 2))
+	save_rect := cut_right(&actions, button_width(a, "Save Settings", .None, .Primary))
+	_ = cut_right(&actions, dp(a, SETTINGS_BUTTON_GAP))
+	cancel_rect := cut_right(&actions, button_width(a, "Cancel"))
 	if button(a, id_of("settings.cancel"), cancel_rect, "Cancel") {
 		settings_close(a)
 		return
 	}
 	if button(a, id_of("settings.save"), save_rect, "Save Settings", .Primary) {submit = true}
+	stroke(a, panel, pal.border, radius)
 	games_menu_draw(a)
 	if submit {settings_save(a)}
+}
+
+// Where the form places its next row: rows stack down from `y`, `gap` apart, `width` wide from `x`.
+@(private = "file")
+Settings_Form :: struct {
+	x, y, width, gap: f32,
+	sections:         int,
+}
+
+// Takes the form's next row, `h` tall.
+@(private = "file")
+settings_row :: proc(f: ^Settings_Form, h: f32) -> Rect {
+	r := Rect{f.x, f.y, f.width, h}
+	f.y += h + f.gap
+	return r
+}
+
+// Splits a row into two equal columns.
+@(private = "file")
+settings_columns :: proc(a: ^App, r: Rect) -> (left, right: Rect) {
+	r := r
+	half := math.round((r.width - dp(a, SETTINGS_COLUMN_GAP)) / 2)
+	left = cut_left(&r, half)
+	right = cut_right(&r, half)
+	return
+}
+
+// Starts a section: a hairline across the form after the first, then its caption.
+@(private = "file")
+settings_section :: proc(a: ^App, f: ^Settings_Form, title: string) {
+	pal := palette(a)
+	if f.sections > 0 {
+		section_gap := dp(a, SETTINGS_SECTION_GAP)
+		f.y += section_gap - f.gap
+		line_h(a, f.x, f.x + f.width, math.round(f.y - section_gap / 2), pal.border)
+	}
+	f.sections += 1
+	text(a, settings_row(f, dp(a, SETTINGS_SECTION_H)), title, .Caption, pal.muted)
+}
+
+// A checkbox row.
+@(private = "file")
+settings_check :: proc(a: ^App, f: ^Settings_Form, key, label: string, value: ^bool) {
+	_ = checkbox(a, id_of(key), settings_row(f, dp(a, SETTINGS_CHECK_H)), label, value)
+}
+
+// The form in `r`, scrolling when it is taller: Recording, Clips & Playback, OBS, Folders and Windows.
+@(private = "file")
+settings_form :: proc(a: ^App, r: Rect, submit: ^bool) {
+	s := &a.settings
+	scroll_id := id_of("settings.scroll")
+	pad_y := dp(a, SETTINGS_PAD_Y)
+	origin := scroll_begin(a, scroll_id, &s.scroll, r)
+	pad_x := dp(a, SETTINGS_PAD_X)
+	f := Settings_Form{r.x + pad_x, origin + pad_y, r.width - 2 * pad_x, dp(a, SETTINGS_GRID_GAP), 0}
+	field_h := settings_field_h(a)
+
+	settings_section(a, &f, "Recording")
+	label_auto := "Auto-record rolling buffer whenever a watched game is running"
+	settings_check(a, &f, "settings.auto_record", label_auto, &s.auto_record)
+	label_launch := "Auto-launch OBS minimized if not running"
+	settings_check(a, &f, "settings.auto_launch_obs", label_launch, &s.auto_launch_obs)
+	settings_games_field(a, settings_row(&f, field_h), submit)
+	left, right := settings_columns(a, settings_row(&f, field_h))
+	label_delay := "Auto-Stop Delay After Game Exits (secs)"
+	settings_field(a, "settings.auto_stop", left, label_delay, &s.auto_stop_delay, "0–300", submit, true)
+	label_window := "Rapid Multikill Window (secs)"
+	settings_field(a, "settings.multikill", right, label_window, &s.multikill_window, "3–60", submit, true)
+	left, right = settings_columns(a, settings_row(&f, field_h))
+	label_rolling := "Rolling Buffer Length (minutes)"
+	settings_field(a, "settings.rolling", left, label_rolling, &s.rolling_minutes, "1–600", submit, true)
+	label_segment := "Segment Split Interval (seconds)"
+	settings_field(a, "settings.segment", right, label_segment, &s.segment_seconds, "15–600", submit, true)
+
+	settings_section(a, &f, "Clips & Playback")
+	label_clip := "Set the clip range for me (clicked rounds, a default end after Start clip)"
+	settings_check(a, &f, "settings.auto_clip", label_clip, &s.auto_clip)
+	left, right = settings_columns(a, settings_row(&f, field_h))
+	label_limit := "Clipboard Copy Limit (MB, 0 = none)"
+	settings_field(a, "settings.copy_limit", left, label_limit, &s.copy_limit, "0–10000", submit, true)
+	label_hold := "Hold , / . Playback Speed (%)"
+	settings_field(a, "settings.frame_hold", right, label_hold, &s.frame_hold, "10–100", submit, true)
+
+	settings_section(a, &f, "OBS")
+	settings_check(a, &f, "settings.obs_profile", "Use a dedicated Clipmos OBS profile", &s.obs_profile)
+	left, right = settings_columns(a, settings_row(&f, field_h))
+	settings_field(a, "settings.obs_host", left, "WebSocket Host", &s.obs_host, "127.0.0.1", submit)
+	settings_field(a, "settings.obs_port", right, "WebSocket Port", &s.obs_port, "1–65535", submit, true)
+	left, right = settings_columns(a, settings_row(&f, field_h))
+	secret := &s.obs_password
+	settings_field(a, "settings.obs_password", left, "WebSocket Password", secret, "", submit, password = true)
+	text(a, cut_top(&right, dp(a, SETTINGS_LABEL_H)), "OBS Setup", .Small, palette(a).muted)
+	_ = cut_top(&right, dp(a, SETTINGS_LABEL_GAP))
+	setup_rect := cut_left(&right, button_width(a, "Set Up OBS"))
+	setup_tip := "Turns on OBS's WebSocket, and the Clipmos profile when ticked. Close OBS first."
+	setup_id := id_of("settings.setup_obs")
+	if button(a, setup_id, setup_rect, "Set Up OBS", enabled = !obs_setup_running(a), tooltip = setup_tip) {
+		obs_setup_run(a, s.obs_profile)
+	}
+	row := settings_row(&f, field_h)
+	settings_path_field(a, "settings.obs_exe_path", row, "OBS Executable", .Obs_Exe, submit)
+
+	settings_section(a, &f, "Folders")
+	row = settings_row(&f, field_h)
+	settings_path_field(a, "settings.buffer_dir", row, "Rolling Buffer", .Buffer_Dir, submit)
+	row = settings_row(&f, field_h)
+	settings_path_field(a, "settings.clips_dir", row, "Saved Clips", .Clips_Dir, submit)
+
+	settings_section(a, &f, "Windows")
+	settings_check(a, &f, "settings.with_windows", "Start Clipmos with Windows", &s.with_windows)
+	settings_check(a, &f, "settings.to_tray", "Minimize to system tray when closed", &s.to_tray)
+
+	// The picker open over the form has the wheel.
+	scroll_end(a, scroll_id, &s.scroll, r, f.y - f.gap + pad_y - origin, wheel = !s.games_menu.open)
 }
 
 // The height of a labelled field: label, gap, control.
@@ -327,7 +357,7 @@ settings_games_field :: proc(a: ^App, r: Rect, submit: ^bool) {
 	text(a, cut_top(&r, dp(a, SETTINGS_LABEL_H)), label, .Small, palette(a).muted)
 	_ = cut_top(&r, dp(a, SETTINGS_LABEL_GAP))
 	add_rect := cut_right(&r, button_width(a, "Add Running...", .Plus))
-	_ = cut_right(&r, dp(a, SETTINGS_FOOTER_GAP))
+	_ = cut_right(&r, dp(a, SETTINGS_BUTTON_GAP))
 	_, submitted := text_field(a, id_of("settings.watched_games"), r, &s.watched_games, "cs2.exe")
 	if submitted {submit^ = true}
 	s.games_menu.anchor = add_rect
@@ -356,7 +386,7 @@ settings_path_field :: proc(
 	text(a, label_rect, label, .Small, palette(a).muted)
 	_ = cut_top(&r, dp(a, SETTINGS_LABEL_GAP))
 	browse_rect := cut_right(&r, button_width(a, "Browse", .Folder))
-	_ = cut_right(&r, dp(a, SETTINGS_FOOTER_GAP))
+	_ = cut_right(&r, dp(a, SETTINGS_BUTTON_GAP))
 	_, submitted := text_field(a, id_of(key), r, f, "")
 	if submitted {submit^ = true}
 	if button(a, id_of(key, 1), browse_rect, "Browse", .Normal, .Folder, enabled = s.pick == nil) {
