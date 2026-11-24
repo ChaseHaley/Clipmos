@@ -13,6 +13,7 @@ import "clipmos:buffer"
 import "clipmos:config"
 import "clipmos:events"
 import "clipmos:montage"
+import "clipmos:timeline"
 import "cosmos:host"
 import "cosmos:input"
 import "cosmos:pixels"
@@ -260,6 +261,61 @@ frame_key_hold :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	pump(a, 30, nil)
 	after, _ := app.viewer_current_ms(a)
 	testing.expectf(t, after == stopped, "%s: still moving after release (%d -> %d)", name, stopped, after)
+
+	// Holding Space plays at 2x while held and pauses again on release; a tap toggles play.
+	space :: proc(a: ^app.App, pressed: bool) {
+		app.app_event(a, input.Key_Event{window = a.window, key = .Space, pressed = pressed})
+	}
+	space(a, true)
+	// mpv reports the new speed a poll or two after it is set.
+	fast :: proc(a: ^app.App) -> bool {return app.viewer_fast_playing(a) && a.viewer.player.state.speed == 2}
+	if !testing.expectf(t, pump(a, 100, fast), "%s: holding Space did not play at 2x", name) {return}
+	testing.expectf(t, app.viewer_playing(a), "%s: holding Space is not playing", name)
+	space(a, false)
+	pump(a, 20, nil)
+	testing.expectf(t, !app.viewer_playing(a), "%s: releasing Space did not pause again", name)
+	testing.expect_value(t, a.viewer.player.state.speed, 1)
+	space(a, true)
+	pump(a, 2, nil)
+	space(a, false)
+	pump(a, 2, nil)
+	testing.expectf(t, app.viewer_playing(a), "%s: tapping Space did not play", name)
+	app.viewer_set_playing(a, false)
+
+	// A click on the track clips the round it lands in; with automatic clip bounds off it only seeks.
+	round: events.Round_Block
+	for session in a.sessions {
+		if len(session.rounds) > 1 {round = session.rounds[1]}
+	}
+	if !testing.expectf(t, round.end_ms > round.start_ms, "%s: no second round", name) {return}
+	click_at :: proc(a: ^app.App, ms: i64) {
+		tl := a.timeline
+		sec := timeline.abs_to_pos_snapped(a.track, ms)
+		x := tl.track.x + timeline.view_x(tl.view, a.track.total_secs, tl.track.width, sec)
+		y := tl.track.y + tl.track.height * 0.15
+		for pressed in ([2]bool{true, false}) {
+			e := input.Mouse_Button_Event {
+				window  = a.window,
+				button  = .Left,
+				pressed = pressed,
+				x       = i32(x),
+				y       = i32(y),
+			}
+			app.app_event(a, e)
+			pump(a, 2, nil)
+		}
+	}
+	app.clear_range(a)
+	mid := (round.start_ms + round.end_ms) / 2
+	click_at(a, mid)
+	clipped := a.buf.has_in && a.buf.has_out && a.buf.in_ms == round.start_ms && a.buf.out_ms == round.end_ms
+	testing.expectf(t, clipped, "%s: a track click did not clip round %d", name, round.round_num)
+	app.clear_range(a)
+	a.config.auto_clip_bounds = false
+	click_at(a, mid)
+	unset := !a.buf.has_in && !a.buf.has_out
+	testing.expectf(t, unset, "%s: a track click set the clip with auto bounds off", name)
+	a.config.auto_clip_bounds = true
 }
 
 // Adds a run of ten events within 2.7 s beside the scene's isolated ones, then hovers the biggest marker group

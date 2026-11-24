@@ -43,7 +43,8 @@ EDITOR_VOLUME_MIN :: 0
 EDITOR_VOLUME_MAX :: 100
 COPY_LIMIT_MB_MIN :: 0
 COPY_LIMIT_MB_MAX :: 10_000
-FRAME_HOLD_SPEED_PCT_MIN :: 5
+// mpv plays no slower than 0.1x (mpv.player_set_speed clamps there).
+FRAME_HOLD_SPEED_PCT_MIN :: 10
 FRAME_HOLD_SPEED_PCT_MAX :: 100
 
 // The settings. Field order is the key order of config.json. Every string and watched_games are allocated
@@ -79,6 +80,9 @@ Config :: struct {
 	minimize_to_tray:        bool,
 	// The speed, in percent, that holding the previous/next frame key plays at, backward or forward.
 	frame_hold_speed_pct:    int,
+	// Whether Clipmos sets the clip range itself: to a round clicked in the rounds list or on the timeline,
+	// and a default end after a lone Start clip. Off, only the user's Start/End and handle drags set it.
+	auto_clip_bounds:        bool,
 }
 
 // The default settings; the buffer and clips folders sit under paths.videos_root.
@@ -106,6 +110,7 @@ config_default :: proc(paths: Paths, allocator := context.allocator) -> Config {
 		copy_limit_mb = DEFAULT_COPY_LIMIT_MB,
 		minimize_to_tray = true,
 		frame_hold_speed_pct = DEFAULT_FRAME_HOLD_SPEED_PCT,
+		auto_clip_bounds = true,
 	}
 	append(&c.watched_games, strings.clone(DEFAULT_WATCHED_GAME, allocator))
 	return c
@@ -300,6 +305,7 @@ decode :: proc(text: string, c: ^Config, allocator: runtime.Allocator) -> bool {
 	read_int(object, "copy_limit_mb", &c.copy_limit_mb, COUNT_FIELD_MAX) or_return
 	read_bool(object, "minimize_to_tray", &c.minimize_to_tray) or_return
 	read_int(object, "frame_hold_speed_pct", &c.frame_hold_speed_pct, COUNT_FIELD_MAX) or_return
+	read_bool(object, "auto_clip_bounds", &c.auto_clip_bounds) or_return
 	return true
 }
 
@@ -446,6 +452,8 @@ encode :: proc(c: Config, allocator: runtime.Allocator) -> string {
 	strings.write_string(&b, "true" if c.minimize_to_tray else "false")
 	write_key(&b, "frame_hold_speed_pct", first = false)
 	strings.write_int(&b, c.frame_hold_speed_pct)
+	write_key(&b, "auto_clip_bounds", first = false)
+	strings.write_string(&b, "true" if c.auto_clip_bounds else "false")
 	strings.write_string(&b, "\n}")
 	return strings.to_string(b)
 }

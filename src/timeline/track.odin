@@ -161,3 +161,22 @@ clamp_out_handle :: proc(target_ms: i64, in_ms: i64, has_in: bool) -> i64 {
 	}
 	return target_ms
 }
+
+/*
+drag_handle is where both bounds land when the Start (`start` set) or End handle of the range
+[in_ms, out_ms] is dragged to `target_ms`: that bound follows, kept MIN_CLIP_MS from the other, until the
+target passes the other bound; then the handles trade places, the other bound becomes the dragged one's,
+and the dragged handle carries on as the other kind (`start` comes back flipped).
+*/
+drag_handle :: proc(start: bool, target_ms, in_ms, out_ms: i64) -> (new_in, new_out: i64, now_start: bool) {
+	switch {
+	case start && target_ms > out_ms:
+		return out_ms, clamp_out_handle(target_ms, out_ms, true), false
+	case !start && target_ms < in_ms:
+		return clamp_in_handle(target_ms, in_ms, true), in_ms, true
+	case start:
+		return clamp_in_handle(target_ms, out_ms, true), out_ms, true
+	case:
+		return in_ms, clamp_out_handle(target_ms, in_ms, true), false
+	}
+}

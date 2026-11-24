@@ -352,12 +352,11 @@ left_rail_rounds :: proc(a: ^App, session: ^events.Session_Block, area: Rect, cl
 		interaction := interact(a, id_of("left_rail.round", int(round.start_ms)), visible)
 		active := a.buf.active_round == round.round_num && a.buf.has_in && a.buf.in_ms == round.start_ms
 		if interaction.clicked {
-			a.buf.active_round = round.round_num
-			a.buf.in_ms, a.buf.out_ms = round.start_ms, round.end_ms
-			a.buf.has_in, a.buf.has_out = true, true
 			viewer_seek_ms(a, round.start_ms)
-			notify(a, .Info, fmt.tprintf("Selected Round %d", round.round_num))
-			active = true
+			if clip_round(a, round) {
+				notify(a, .Info, fmt.tprintf("Selected Round %d", round.round_num))
+				active = true
+			}
 		}
 
 		// The 3K, 4K and ACE tiers take the colour of the matching multikill event, increasingly strong; the

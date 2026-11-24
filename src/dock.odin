@@ -7,6 +7,7 @@ package main
 import "core:fmt"
 import "core:math"
 import "cosmos:ui"
+import "clipmos:events"
 import "clipmos:montage"
 import "clipmos:timeline"
 
@@ -33,7 +34,7 @@ dock_draw :: proc(a: ^App, r: Rect) {
 
 // mark_in sets the clip start; a start at or past the end clears the end (4.8, E5). Starting a clip with no
 // range at all also ends it DOCK_DEFAULT_CLIP_MS later (at most at the buffer's end), unless that leaves less
-// than the minimum clip length.
+// than the minimum clip length or the user turned automatic clip bounds off.
 mark_in :: proc(a: ^App, ms: i64) {
 	b := &a.buf
 	fresh := !b.has_in && !b.has_out
@@ -42,11 +43,35 @@ mark_in :: proc(a: ^App, ms: i64) {
 	if b.has_out && b.out_ms <= ms {
 		b.has_out = false
 	}
-	if fresh && len(a.track.items) > 0 {
+	if fresh && a.config.auto_clip_bounds && len(a.track.items) > 0 {
 		buffer_end := a.track.items[len(a.track.items) - 1].end_ms
 		out := min(ms + DOCK_DEFAULT_CLIP_MS, buffer_end)
 		if out - ms >= timeline.MIN_CLIP_MS {
 			b.out_ms, b.has_out = out, true
+		}
+	}
+}
+
+// clip_round sets the clip range to `round` and highlights its tile, unless the user turned automatic clip
+// bounds off; reports whether it did.
+clip_round :: proc(a: ^App, round: events.Round_Block) -> bool {
+	if !a.config.auto_clip_bounds {return false}
+	b := &a.buf
+	b.active_round = round.round_num
+	b.in_ms, b.out_ms = round.start_ms, round.end_ms
+	b.has_in, b.has_out = true, true
+	return true
+}
+
+// clip_round_at sets the clip range to the round of any session that `ms` falls in (see clip_round).
+clip_round_at :: proc(a: ^App, ms: i64) {
+	for session in a.sessions {
+		if ms < session.start_ms || ms >= session.end_ms {continue}
+		for round in session.rounds {
+			if round.start_ms <= ms && ms < round.end_ms {
+				_ = clip_round(a, round)
+				return
+			}
 		}
 	}
 }

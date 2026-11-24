@@ -114,6 +114,57 @@ Viewer :: struct {
 	frame_key_dir:      int,
 	frame_key_since_ms: i64,
 	frame_key_playing:  bool,
+	// Space and a press on the video: held, they play at VIEWER_FAST_SPEED (viewer_fast_hold).
+	space_hold:         Viewer_Fast_Hold,
+	click_hold:         Viewer_Fast_Hold,
+}
+
+// A press that plays fast while held: whether it is down and since when, whether it has turned into fast
+// playback, and the play state to return to on release.
+Viewer_Fast_Hold :: struct {
+	down:        bool,
+	since_ms:    i64,
+	fast:        bool,
+	was_playing: bool,
+}
+
+// How long Space or a press on the video is held before it plays fast instead of toggling play, and how fast.
+VIEWER_FAST_HOLD_MS :: 300
+VIEWER_FAST_SPEED :: 2.0
+
+/*
+Runs one fast-play press each frame: `pressed` is a new press this frame (key repeats are ignored while
+down) and `held` whether it is still down. A short press reports `tapped` on release, for the caller to
+toggle play; held past VIEWER_FAST_HOLD_MS it plays at VIEWER_FAST_SPEED, and the release puts the speed and
+the play state from before back.
+*/
+viewer_fast_hold :: proc(a: ^App, h: ^Viewer_Fast_Hold, pressed, held: bool) -> (tapped: bool) {
+	v := &a.viewer
+	if pressed && !h.down {
+		h.down, h.since_ms = true, a.now_ms
+	}
+	if !h.down {return false}
+	if held {
+		if !h.fast && a.now_ms - h.since_ms >= VIEWER_FAST_HOLD_MS && v.player_ready && !v.suspended {
+			h.fast, h.was_playing = true, v.playing
+			viewer_set_playing(a, true)
+			mpv.player_set_speed(&v.player, VIEWER_FAST_SPEED)
+		}
+		// Frames keep coming until the hold turns into playback, which draws on its own.
+		if !h.fast {a.dirty = true}
+		return false
+	}
+	h.down = false
+	if !h.fast {return true}
+	h.fast = false
+	if v.player_ready {mpv.player_set_speed(&v.player, v.speed)}
+	if !h.was_playing {viewer_set_playing(a, false)}
+	return false
+}
+
+// viewer_fast_playing reports fast playback from a held Space or press on the video.
+viewer_fast_playing :: proc(a: ^App) -> bool {
+	return a.viewer.space_hold.fast || a.viewer.click_hold.fast
 }
 
 viewer_init :: proc(a: ^App) {
@@ -297,10 +348,11 @@ viewer_draw :: proc(a: ^App, slot: Rect) {
 		stroke(a, box, pal.border, radius, 1)
 	}
 	if media && !modal_open(a) {
-		// Like YouTube: a click toggles play, a double-click toggles fullscreen (its two clicks leave the
-		// play state where it was). The preview badge registers later, so its clicks stay its own.
+		// Like YouTube: a click toggles play, holding the press plays at 2x until release, and a
+		// double-click toggles fullscreen (its two clicks leave the play state where it was). The preview
+		// badge registers later, so its clicks stay its own.
 		hit := interact(a, id_of("viewer.video"), box)
-		if hit.clicked {
+		if viewer_fast_hold(a, &v.click_hold, hit.pressed, hit.dragging || hit.pressed) {
 			viewer_toggle_play(a)
 		}
 		if hit.double_clicked {
@@ -564,13 +616,15 @@ viewer_frame_key_start :: proc(a: ^App) {
 	v.step = 0
 	v.frame_key_playing = true
 	timeline_follow(a)
-	mpv.player_set_mute(p, true)
+	// No audio track rather than a muted one: with audio mpv first jumps the video a quarter second ahead to
+	// meet the audio clock, which showed as a skip of about 15 frames as the hold began.
+	mpv.player_set_audio(p, false)
 	mpv.player_set_speed(p, f64(a.config.frame_hold_speed_pct) / 100)
-	mpv.player_command(p, "set", "play-direction", "backward" if v.frame_key_dir < 0 else "forward")
+	mpv.player_set_backward(p, v.frame_key_dir < 0)
 	mpv.player_set_pause(p, false)
 }
 
-// Pauses on the frame reached and puts speed, direction and sound back.
+// Pauses on the frame reached and puts speed, direction and the audio track back.
 @(private = "file")
 viewer_frame_key_stop :: proc(a: ^App) {
 	v := &a.viewer
@@ -578,8 +632,12 @@ viewer_frame_key_stop :: proc(a: ^App) {
 	if !v.player_ready {return}
 	p := &v.player
 	mpv.player_set_pause(p, true)
-	mpv.player_command(p, "set", "play-direction", "forward")
+	mpv.player_set_backward(p, false)
 	mpv.player_set_speed(p, v.speed)
+	// Turning the audio track back on moves the video to where the audio stopped; an exact seek to the
+	// frame reached, with the viewer's own bookkeeping, keeps it there.
+	mpv.player_set_audio(p, true)
+	viewer_seek_ms(a, v.position_ms, true)
 	viewer_apply_volume(a)
 }
 

@@ -199,6 +199,36 @@ handles_keep_minimum_clip_length :: proc(t: ^testing.T) {
 	testing.expect_value(t, timeline.clamp_out_handle(1_000, 0, false), i64(1_000))
 }
 
+// Dragging a handle past the other bound swaps them: Start dragged beyond End becomes End, and the other way.
+@(test)
+handles_trade_places_when_crossed :: proc(t: ^testing.T) {
+	Case :: struct {
+		start:            bool,
+		target:           i64,
+		in_ms, out_ms:    i64,
+		now_start:        bool,
+	}
+	cases := [?]Case {
+		// Up to the End bound Start stays Start, MIN_CLIP_MS short of it.
+		{true, 9_900, 9_750, 10_000, true},
+		// Past it: the old End is the new Start, the dragged handle is End at the pointer.
+		{true, 12_000, 10_000, 12_000, false},
+		// Just past it: End keeps the minimum length.
+		{true, 10_100, 10_000, 10_250, false},
+		{false, 3_000, 3_000, 5_000, true},
+		{false, 5_100, 5_000, 5_250, false},
+	}
+	for c in cases {
+		new_in, new_out, now_start := timeline.drag_handle(c.start, c.target, 5_000, 10_000)
+		testing.expectf(
+			t,
+			new_in == c.in_ms && new_out == c.out_ms && now_start == c.now_start,
+			"drag %v to %d: got [%d, %d] start=%v, want [%d, %d] start=%v",
+			c.start, c.target, new_in, new_out, now_start, c.in_ms, c.out_ms, c.now_start,
+		)
+	}
+}
+
 @(test)
 view_x_and_view_sec_are_inverse :: proc(t: ^testing.T) {
 	total := 600.0

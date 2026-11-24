@@ -371,6 +371,24 @@ player_set_double :: proc(p: ^Player, name: cstring, value: f64) {
 	}
 }
 
+// Turns the audio track off, or back to mpv's choice. Synchronous, so a seek queued right after it lands
+// after the track switch (turning audio back on otherwise moves the video to where the audio stopped).
+player_set_audio :: proc(p: ^Player, on: bool) {
+	if p.handle == nil {return}
+	if err := Mpv_Error(lib.set_property_string(p.handle, "aid", "auto" if on else "no")); err != .Success {
+		log.warnf("setting mpv's aid failed: %s", error_text(err))
+	}
+}
+
+// Plays forward or backward from now on (mpv's play-direction).
+player_set_backward :: proc(p: ^Player, backward: bool) {
+	if p.handle == nil {return}
+	value: cstring = "backward" if backward else "forward"
+	if err := Mpv_Error(lib.set_property_string(p.handle, "play-direction", value)); err != .Success {
+		log.warnf("setting mpv's play-direction failed: %s", error_text(err))
+	}
+}
+
 // Records an observed property's new value; an unavailable property reads as zero, false or empty.
 @(private)
 player_property :: proc(p: ^Player, which: Observed, property: ^Mpv_Event_Property) {

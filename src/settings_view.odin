@@ -47,6 +47,7 @@ Settings_View :: struct {
 	with_windows:     bool,
 	with_windows_was: bool,
 	to_tray:          bool,
+	auto_clip:        bool,
 	watched_games:    Field,
 	games_menu:       Games_Menu,
 	auto_stop_delay:  Field,
@@ -88,6 +89,7 @@ settings_open :: proc(a: ^App) {
 	s.with_windows = settings_with_windows()
 	s.with_windows_was = s.with_windows
 	s.to_tray = c.minimize_to_tray
+	s.auto_clip = c.auto_clip_bounds
 	field_set(&s.watched_games, strings.join(c.watched_games[:], ", ", context.temp_allocator))
 	field_set(&s.auto_stop_delay, fmt.tprintf("%d", c.auto_stop_delay_secs))
 	field_set(&s.multikill_window, fmt.tprintf("%d", c.multikill_window_secs))
@@ -199,6 +201,10 @@ settings_draw :: proc(a: ^App) {
 	label_tray := "Minimize to system tray when closed"
 	_ = checkbox(a, id_of("settings.to_tray"), row, label_tray, &s.to_tray)
 	_ = cut_top(&content, grid_gap)
+	row = cut_top(&content, check_h)
+	label_clip := "Set the clip range for me (clicked rounds, a default end after Start clip)"
+	_ = checkbox(a, id_of("settings.auto_clip"), row, label_clip, &s.auto_clip)
+	_ = cut_top(&content, grid_gap)
 
 	row = cut_top(&content, field_h)
 	settings_games_field(a, row, &submit)
@@ -242,7 +248,7 @@ settings_draw :: proc(a: ^App) {
 	row = cut_top(&content, field_h)
 	left = cut_left(&row, half)
 	label_hold := "Hold , / . Playback Speed (%)"
-	settings_field(a, "settings.frame_hold", left, label_hold, &s.frame_hold, "5–100", &submit, true)
+	settings_field(a, "settings.frame_hold", left, label_hold, &s.frame_hold, "10–100", &submit, true)
 	_ = cut_top(&content, grid_gap)
 
 	row = cut_top(&content, dp(a, SETTINGS_CONTROL_H))
@@ -417,6 +423,7 @@ settings_save :: proc(a: ^App) {
 	c.auto_launch_obs = s.auto_launch_obs
 	c.use_clipmos_obs_profile = s.obs_profile
 	c.minimize_to_tray = s.to_tray
+	c.auto_clip_bounds = s.auto_clip
 	c.watched_games = make([dynamic]string, context.temp_allocator)
 	for name in strings.split(field_text(&s.watched_games), ",", context.temp_allocator) {
 		trimmed := strings.trim_space(name)

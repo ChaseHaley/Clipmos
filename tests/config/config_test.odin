@@ -560,7 +560,8 @@ test_saved_json_layout :: proc(t: ^testing.T) {
 			`  "editor_muted": false,`, "\n",
 			`  "copy_limit_mb": 500,`, "\n",
 			`  "minimize_to_tray": true,`, "\n",
-			`  "frame_hold_speed_pct": 25`, "\n",
+			`  "frame_hold_speed_pct": 25,`, "\n",
+			`  "auto_clip_bounds": true`, "\n",
 			"}",
 		},
 	)

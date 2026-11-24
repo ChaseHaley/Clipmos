@@ -84,7 +84,7 @@ run :: proc(t: ^testing.T, root, media: string) {
 	check_volume(t, a)
 	check_track_click(t, a)
 	check_group_popover(t, a)
-	check_group_zoom(t, a)
+	check_group_click(t, a)
 	check_wheel(t, a)
 	check_pan_while_playing(t, a)
 	check_reload_cadence(t, a)
@@ -326,29 +326,24 @@ check_group_popover :: proc(t: ^testing.T, a: ^app.App) {
 	testing.expectf(t, abs(got - (row.ms - 5000)) <= 34, "the row seeked to %v, not %v", got, row.ms - 5000)
 }
 
-// Clicking the group pill zooms so the group spans more of the viewport.
+// Clicking the group pill seeks five seconds before its first event, as a single marker does, and leaves
+// the zoom alone.
 @(private = "file")
-check_group_zoom :: proc(t: ^testing.T, a: ^app.App) {
+check_group_click :: proc(t: ^testing.T, a: ^app.App) {
 	app.timeline_fit(a)
 	pump(a, 5, nil)
 	group, ok := largest_group(a)
 	if !testing.expect(t, ok, "no group to click") {return}
-	share :: proc(a: ^app.App, g: app.Timeline_Group) -> f64 {
-		visible := timeline.view_visible_secs(a.timeline.view, a.track.total_secs)
-		return f64(g.last_ms - g.first_ms) / 1000 / visible
-	}
-	before := share(a, group)
 	zoom := a.timeline.view.zoom
 	pill := group.pill
 	at := [2]f32{pill.x + pill.width / 2, pill.y + pill.height / 2}
 	move(a, at)
 	click(a, at, 17_000_000_000)
 	pump(a, 3, nil)
-	testing.expectf(t, a.timeline.view.zoom > zoom, "the zoom stayed at %v", a.timeline.view.zoom)
-	after := share(a, group)
-	testing.expectf(t, after > before && after > 0.3, "the group fills %.2f of the viewport", after)
-	app.timeline_fit(a)
-	pump(a, 3, nil)
+	testing.expect_value(t, a.timeline.view.zoom, zoom)
+	want := max(group.first_ms - 5000, a.track.items[0].start_ms)
+	got, _ := app.viewer_current_ms(a)
+	testing.expectf(t, abs(got - want) <= 34, "the group click seeked to %v, not %v", got, want)
 }
 
 // The plain wheel over the timeline pans without zooming (down = later, a tenth of the visible span a notch);
