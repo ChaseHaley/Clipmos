@@ -602,8 +602,9 @@ viewer_ensure_player :: proc(a: ^App) -> bool {
 	}
 	native, _ := render.device_native_handles(a.device)
 	options := mpv.Player_Options {
-		hwdec = "d3d11va",
-		ao    = "null" if platform.HEADLESS else "",
+		hwdec            = "d3d11va",
+		ao               = "null" if platform.HEADLESS else "",
+		shader_cache_dir = a.paths.shader_cache_dir,
 	}
 	if a.driver == .Warp || render.device_driver(a.device) == .Warp || .Video not_in a.device_options {
 		options.hwdec = "no"

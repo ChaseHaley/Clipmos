@@ -484,7 +484,9 @@ editor_player_ensure :: proc(a: ^App) {
 
 @(private = "file")
 editor_player_options :: proc(a: ^App) -> mpv.Player_Options {
-	options: mpv.Player_Options
+	options := mpv.Player_Options {
+		shader_cache_dir = a.paths.shader_cache_dir,
+	}
 	video_decode := a.device != nil && .Video in a.device_options && render.device_driver(a.device) != .Warp
 	options.hwdec = "d3d11va" if video_decode else "no"
 	when platform.HEADLESS {options.ao = "null"}

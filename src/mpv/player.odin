@@ -8,13 +8,16 @@ import "core:strings"
 import win "core:sys/windows"
 import "cosmos:host"
 
-// How a player decodes and where its sound goes.
+// How a player decodes, where its sound goes and where it keeps compiled shaders.
 Player_Options :: struct {
 	// mpv's hwdec: "d3d11va" decodes on the render device, which then needs render's Video option; "no"
 	// decodes in software, as WARP needs. Empty keeps mpv's default.
-	hwdec: string,
+	hwdec:            string,
 	// mpv's ao, such as "wasapi", or "null" for silence, as tests use. Empty keeps mpv's default.
-	ao:    string,
+	ao:               string,
+	// The folder mpv keeps the shaders it compiles in. A player's first frame compiles them, which took
+	// over 100 ms of the UI thread; from the cache it takes about 14. Empty keeps mpv's default.
+	shader_cache_dir: string,
 }
 
 Error :: enum {
@@ -135,12 +138,22 @@ player_create :: proc(
 
 	// libmpv draws only through the render API, never opens a window or reads keys, prints nothing and
 	// holds the last frame at the end. video-timing-offset=0 keeps rendering from blocking the UI thread
-	// until a frame's display time. An audio-only player selects no video track at all.
+	// until a frame's display time. An audio-only player selects no video track at all. Unless told which,
+	// the renderer loads every hardware decoding interop mpv has when it starts, CUDA's among them, which
+	// took 70 to 140 ms of the UI thread per player; d3d11va needs only its own and software decoding none.
 	video := d3d_device != nil
+	interop := ""
+	switch options.hwdec {
+	case "d3d11va":
+		interop = "d3d11va"
+	case "no":
+		interop = "no"
+	}
 	settings := [?][2]string {
 		{"vo", "libmpv" if video else "null"},
 		{"vid", "" if video else "no"},
 		{"hwdec", options.hwdec},
+		{"gpu-hwdec-interop", interop},
 		{"ao", options.ao},
 		{"keep-open", "yes"},
 		{"hr-seek", "yes"},
@@ -152,6 +165,7 @@ player_create :: proc(
 		{"video-timing-offset", "0"},
 		// Clips in a montage play at up to 150% volume.
 		{"volume-max", "150"},
+		{"gpu-shader-cache-dir", options.shader_cache_dir},
 	}
 	for setting in settings {
 		if setting[1] == "" {continue}

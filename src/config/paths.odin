@@ -19,6 +19,7 @@ Paths :: struct {
 	montage_file:     string, // <data>\montage.json
 	audio_cache_dir:  string, // <data>\audio_cache
 	clipboard_dir:    string, // <data>\clipboard: copies put on the clipboard, deleted on the next start
+	shader_cache_dir: string, // <data>\shader_cache: mpv's compiled shaders, so a player's first frame is quick
 	videos_root:      string, // Known Folder Videos (fallback %USERPROFILE%, then ".") + \Clipmos
 	// The allocator every string above was allocated with, kept so paths_destroy can free them.
 	allocator:        runtime.Allocator,
@@ -50,6 +51,7 @@ paths_at :: proc(data_dir, videos_root: string, allocator := context.allocator) 
 		montage_file = join_path(data_dir, "montage.json", allocator),
 		audio_cache_dir = join_path(data_dir, "audio_cache", allocator),
 		clipboard_dir = join_path(data_dir, "clipboard", allocator),
+		shader_cache_dir = join_path(data_dir, "shader_cache", allocator),
 		videos_root = strings.clone(videos_root, allocator),
 		allocator = allocator,
 	}
@@ -65,6 +67,7 @@ paths_destroy :: proc(p: ^Paths) {
 		delete(p.montage_file, p.allocator)
 		delete(p.audio_cache_dir, p.allocator)
 		delete(p.clipboard_dir, p.allocator)
+		delete(p.shader_cache_dir, p.allocator)
 		delete(p.videos_root, p.allocator)
 	}
 	p^ = {}
