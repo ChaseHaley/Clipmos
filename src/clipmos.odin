@@ -116,6 +116,7 @@ app_init :: proc(a: ^App, driver: render.Driver, options: App_Options) -> bool {
 	montage.montage_load(&a.montage, a.paths.montage_file)
 	a.loaded = true
 	a.buf.active_round = -1
+	event_filter_load(a)
 
 	overlays_init(a)
 	jobs_init(a)

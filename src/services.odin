@@ -235,8 +235,8 @@ montage_changed :: proc(a: ^App) {
 	a.services.montage_save_at = services_now_ms(a) + SERVICES_SAVE_DEBOUNCE_MS
 }
 
-// Called after a config field that only the UI uses changes (the Buffer view's volume and mute):
-// config.json is written silently once changes stop for a second.
+// Called after a config field that only the UI uses changes (the Buffer view's volume and mute, the event
+// filter): config.json is written silently once changes stop for a second.
 services_config_changed :: proc(a: ^App) {
 	a.services.config_pending = true
 	a.services.config_save_at = services_now_ms(a) + SERVICES_SAVE_DEBOUNCE_MS

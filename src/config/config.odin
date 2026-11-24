@@ -47,8 +47,8 @@ COPY_LIMIT_MB_MAX :: 10_000
 FRAME_HOLD_SPEED_PCT_MIN :: 10
 FRAME_HOLD_SPEED_PCT_MAX :: 100
 
-// The settings. Field order is the key order of config.json. Every string and watched_games are allocated
-// with the allocator watched_games carries, which config_destroy frees them with.
+// The settings. Field order is the key order of config.json. Every string and both lists are allocated with
+// the allocator watched_games carries, which config_destroy frees them with.
 Config :: struct {
 	obs_host:                string,
 	obs_port:                int,
@@ -83,6 +83,9 @@ Config :: struct {
 	// Whether Clipmos sets the clip range itself: to a round clicked in the rounds list or on the timeline,
 	// and a default end after a lone Start clip. Off, only the user's Start/End and handle drags set it.
 	auto_clip_bounds:        bool,
+	// The event categories the timeline and the Events list hide, by events.CATEGORY_NAMES, kept between
+	// runs. Names this build does not know are ignored.
+	hidden_event_categories: [dynamic]string,
 }
 
 // The default settings; the buffer and clips folders sit under paths.videos_root.
@@ -111,6 +114,7 @@ config_default :: proc(paths: Paths, allocator := context.allocator) -> Config {
 		minimize_to_tray = true,
 		frame_hold_speed_pct = DEFAULT_FRAME_HOLD_SPEED_PCT,
 		auto_clip_bounds = true,
+		hidden_event_categories = make([dynamic]string, allocator),
 	}
 	append(&c.watched_games, strings.clone(DEFAULT_WATCHED_GAME, allocator))
 	return c
@@ -234,10 +238,14 @@ config_clone :: proc(c: Config, allocator := context.allocator) -> Config {
 	for name in c.watched_games {
 		append(&copied.watched_games, strings.clone(name, allocator))
 	}
+	copied.hidden_event_categories = make([dynamic]string, 0, len(c.hidden_event_categories), allocator)
+	for name in c.hidden_event_categories {
+		append(&copied.hidden_event_categories, strings.clone(name, allocator))
+	}
 	return copied
 }
 
-// Frees every string of c and watched_games, with the allocator watched_games carries, and clears c.
+// Frees every string of c and both lists, with the allocator watched_games carries, and clears c.
 config_destroy :: proc(c: ^Config) {
 	allocator := c.watched_games.allocator
 	if allocator.procedure != nil {
@@ -250,6 +258,10 @@ config_destroy :: proc(c: ^Config) {
 			delete(name, allocator)
 		}
 		delete(c.watched_games)
+		for name in c.hidden_event_categories {
+			delete(name, allocator)
+		}
+		delete(c.hidden_event_categories)
 	}
 	c^ = {}
 }
@@ -306,6 +318,7 @@ decode :: proc(text: string, c: ^Config, allocator: runtime.Allocator) -> bool {
 	read_bool(object, "minimize_to_tray", &c.minimize_to_tray) or_return
 	read_int(object, "frame_hold_speed_pct", &c.frame_hold_speed_pct, COUNT_FIELD_MAX) or_return
 	read_bool(object, "auto_clip_bounds", &c.auto_clip_bounds) or_return
+	read_string_list(object, "hidden_event_categories", &c.hidden_event_categories, allocator) or_return
 	return true
 }
 
@@ -423,19 +436,7 @@ encode :: proc(c: Config, allocator: runtime.Allocator) -> string {
 	write_key(&b, "auto_stop_delay_secs", first = false)
 	strings.write_int(&b, c.auto_stop_delay_secs)
 	write_key(&b, "watched_games", first = false)
-	if len(c.watched_games) == 0 {
-		strings.write_string(&b, "[]")
-	} else {
-		strings.write_string(&b, "[\n")
-		for name, i in c.watched_games {
-			if i > 0 {
-				strings.write_string(&b, ",\n")
-			}
-			strings.write_string(&b, "    ")
-			write_json_string(&b, name)
-		}
-		strings.write_string(&b, "\n  ]")
-	}
+	write_string_list(&b, c.watched_games[:])
 	write_key(&b, "multikill_window_secs", first = false)
 	strings.write_int(&b, c.multikill_window_secs)
 	write_key(&b, "buffer_volume", first = false)
@@ -454,8 +455,28 @@ encode :: proc(c: Config, allocator: runtime.Allocator) -> string {
 	strings.write_int(&b, c.frame_hold_speed_pct)
 	write_key(&b, "auto_clip_bounds", first = false)
 	strings.write_string(&b, "true" if c.auto_clip_bounds else "false")
+	write_key(&b, "hidden_event_categories", first = false)
+	write_string_list(&b, c.hidden_event_categories[:])
 	strings.write_string(&b, "\n}")
 	return strings.to_string(b)
+}
+
+// Writes `names` as a JSON array, one indented string per line, or `[]` when empty.
+@(private)
+write_string_list :: proc(b: ^strings.Builder, names: []string) {
+	if len(names) == 0 {
+		strings.write_string(b, "[]")
+		return
+	}
+	strings.write_string(b, "[\n")
+	for name, i in names {
+		if i > 0 {
+			strings.write_string(b, ",\n")
+		}
+		strings.write_string(b, "    ")
+		write_json_string(b, name)
+	}
+	strings.write_string(b, "\n  ]")
 }
 
 // Ends the previous member unless this is the first, then writes the indented key and its separator.

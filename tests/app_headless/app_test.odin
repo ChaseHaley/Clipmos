@@ -211,6 +211,51 @@ run_scenario :: proc(t: ^testing.T, root, media: string, scenario: Scenario) {
 	capture(t, a, name)
 }
 
+// The event filter survives a restart: what was hidden at exit is hidden at the next start, and showing
+// everything again is kept too.
+@(test)
+event_filter_survives_restart :: proc(t: ^testing.T) {
+	root, temp_error := os.make_directory_temp("", "clipmos-filter-*", context.allocator)
+	if !testing.expect_value(t, temp_error, nil) {return}
+	defer delete(root)
+	defer {_ = os.remove_all(root)}
+	// mpv and Direct3D setup may throw and catch C++ exceptions, so the app runs on a thread of its own.
+	worker := thread.create_and_start_with_poly_data2(t, root, filter_restarts, context)
+	thread.join(worker)
+	thread.destroy(worker)
+}
+
+@(private = "file")
+filter_restarts :: proc(t: ^testing.T, root: string) {
+	data, _ := os.join_path({root, "data"}, context.allocator)
+	defer delete(data)
+	videos, _ := os.join_path({root, "videos"}, context.allocator)
+	defer delete(videos)
+	// Each run starts Clipmos on the same folders, expects `want` hidden, changes the filter and exits.
+	Run :: struct {
+		want:   events.Hidden,
+		change: proc(a: ^app.App),
+	}
+	runs := [?]Run {
+		{{}, proc(a: ^app.App) {app.event_filter_chip_click(a, .Kills)}},
+		{events.HIDE_ALL &~ {.Kills}, proc(a: ^app.App) {app.event_filter_toggle(a, .Rounds)}},
+		{events.HIDE_ALL &~ {.Kills, .Rounds}, proc(a: ^app.App) {app.event_filter_toggle_all(a)}},
+		{{}, nil},
+	}
+	for run, i in runs {
+		a := new(app.App)
+		started := app.app_init(a, .Warp, {paths = config.paths_at(data, videos), services = false})
+		if testing.expectf(t, started, "run %d: Clipmos did not start", i) {
+			hidden := a.buf.hidden_events
+			testing.expectf(t, hidden == run.want, "run %d: hidden %v, want %v", i, hidden, run.want)
+			if run.change != nil {run.change(a)}
+		}
+		app.app_destroy(a)
+		free(a)
+		free_all(context.temp_allocator)
+	}
+}
+
 // Ends the de_dust2 session at a menu marker 8 s in and fits the timeline to it, as clicking its card does:
 // the dock offers Session and the card shows the playhead is in it.
 @(private = "file")

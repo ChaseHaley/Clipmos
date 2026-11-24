@@ -74,16 +74,22 @@ expect_same_config :: proc(t: ^testing.T, got, want: config.Config) {
 	testing.expect_value(t, got.editor_muted, want.editor_muted)
 	testing.expect_value(t, got.copy_limit_mb, want.copy_limit_mb)
 	testing.expect_value(t, got.minimize_to_tray, want.minimize_to_tray)
+	testing.expect_value(t, got.auto_clip_bounds, want.auto_clip_bounds)
+	expect_names(t, "hidden_event_categories", got.hidden_event_categories[:], want.hidden_event_categories[:])
 }
 
 @(private = "file")
 expect_games :: proc(t: ^testing.T, c: config.Config, want: []string) {
-	same_length := len(c.watched_games) == len(want)
-	if !testing.expectf(t, same_length, "watched_games %v, want %v", c.watched_games, want) {
+	expect_names(t, "watched_games", c.watched_games[:], want)
+}
+
+@(private = "file")
+expect_names :: proc(t: ^testing.T, key: string, got, want: []string) {
+	if !testing.expectf(t, len(got) == len(want), "%s %v, want %v", key, got, want) {
 		return
 	}
 	for name, i in want {
-		testing.expect_value(t, c.watched_games[i], name)
+		testing.expect_value(t, got[i], name)
 	}
 }
 
@@ -203,6 +209,7 @@ test_save_load_round_trip :: proc(t: ^testing.T) {
 	c.editor_muted = true
 	c.copy_limit_mb = 20
 	c.minimize_to_tray = false
+	append(&c.hidden_event_categories, strings.clone("deaths"), strings.clone("rounds"))
 
 	message, saved := config.config_save(c, f.paths)
 	if !testing.expectf(t, saved, "save failed: %s", message) {
@@ -561,7 +568,8 @@ test_saved_json_layout :: proc(t: ^testing.T) {
 			`  "copy_limit_mb": 500,`, "\n",
 			`  "minimize_to_tray": true,`, "\n",
 			`  "frame_hold_speed_pct": 25,`, "\n",
-			`  "auto_clip_bounds": true`, "\n",
+			`  "auto_clip_bounds": true,`, "\n",
+			`  "hidden_event_categories": []`, "\n",
 			"}",
 		},
 	)

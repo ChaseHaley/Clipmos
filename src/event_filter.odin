@@ -1,10 +1,12 @@
 package main
 
 // The event filter: the categories hidden in a.buf.hidden_events, shared by the timeline markers and the
-// Events list. The right rail's chips and the timeline's Filter popup show and change the same set.
+// Events list. The right rail's chips and the timeline's Filter popup show and change the same set, which
+// config.json keeps between runs.
 
 import "core:fmt"
 import "core:math"
+import "core:strings"
 import "clipmos:events"
 import "cosmos:ui"
 
@@ -19,6 +21,30 @@ EVENT_CATEGORY_LABELS :: [events.Category]string {
 	.Bookmarks  = "Bookmarks",
 }
 
+// event_filter_load takes the hidden categories from the config, at start.
+event_filter_load :: proc(a: ^App) {
+	a.buf.hidden_events = events.hidden_from_names(a.config.hidden_event_categories[:])
+}
+
+// event_filter_set hides exactly `hidden` and saves it in the config shortly after.
+event_filter_set :: proc(a: ^App, hidden: events.Hidden) {
+	if hidden == a.buf.hidden_events {
+		return
+	}
+	a.buf.hidden_events = hidden
+	names := &a.config.hidden_event_categories
+	allocator := a.config.watched_games.allocator
+	for name in names {
+		delete(name, allocator)
+	}
+	clear(names)
+	category_names := events.CATEGORY_NAMES
+	for c in hidden {
+		append(names, strings.clone(category_names[c], allocator))
+	}
+	services_config_changed(a)
+}
+
 // event_filter_shows_all reports whether no category is hidden.
 event_filter_shows_all :: proc(a: ^App) -> bool {
 	return a.buf.hidden_events == {}
@@ -26,19 +52,19 @@ event_filter_shows_all :: proc(a: ^App) -> bool {
 
 // event_filter_toggle_all hides every category when all show, and otherwise shows them all.
 event_filter_toggle_all :: proc(a: ^App) {
-	a.buf.hidden_events = events.HIDE_ALL if event_filter_shows_all(a) else {}
+	event_filter_set(a, events.HIDE_ALL if event_filter_shows_all(a) else {})
 }
 
 // event_filter_toggle shows or hides category c.
 event_filter_toggle :: proc(a: ^App, c: events.Category) {
-	a.buf.hidden_events ~= {c}
+	event_filter_set(a, a.buf.hidden_events ~ {c})
 }
 
 // event_filter_chip_click is a category chip's click: with everything shown it shows only `c`, as the
 // single-choice chips did; after that each click adds or removes a category.
 event_filter_chip_click :: proc(a: ^App, c: events.Category) {
 	if event_filter_shows_all(a) {
-		a.buf.hidden_events = events.HIDE_ALL &~ {c}
+		event_filter_set(a, events.HIDE_ALL &~ {c})
 		return
 	}
 	event_filter_toggle(a, c)

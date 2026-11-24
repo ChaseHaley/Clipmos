@@ -167,6 +167,30 @@ Hidden :: bit_set[Category]
 // Every category hidden; `HIDE_ALL &~ {c}` shows only c.
 HIDE_ALL :: Hidden{.Multikills, .Kills, .Highlights, .Deaths, .Rounds, .Bomb, .Bookmarks}
 
+// The stable names config.json keeps hidden categories under.
+CATEGORY_NAMES :: [Category]string {
+	.Multikills = "multikills",
+	.Kills      = "kills",
+	.Highlights = "highlights",
+	.Deaths     = "deaths",
+	.Rounds     = "rounds",
+	.Bomb       = "bomb",
+	.Bookmarks  = "bookmarks",
+}
+
+// hidden_from_names is the set of categories named in `names`; unknown names are ignored.
+hidden_from_names :: proc(names: []string) -> Hidden {
+	hidden: Hidden
+	for name in names {
+		for known, c in CATEGORY_NAMES {
+			if name == known {
+				hidden += {c}
+			}
+		}
+	}
+	return hidden
+}
+
 // The kinds of the kill categories; KILL_KINDS also marks kills with a tick on the timeline.
 MULTIKILL_KINDS :: bit_set[Kind]{.Multikill_5k, .Multikill_4k, .Multikill_3k, .Multikill_2k}
 SINGLE_KILL_KINDS :: bit_set[Kind]{.Knife_Kill, .Zeus_Kill, .Blind_Kill, .Smoke_Kill, .Headshot, .Kill}
