@@ -13,6 +13,7 @@ import "clipmos:config"
 import "clipmos:events"
 import "clipmos:montage"
 import "clipmos:mpv"
+import "clipmos:process"
 import "clipmos:startup"
 import "clipmos:timeline"
 import "cosmos:font"
@@ -59,6 +60,10 @@ main :: proc() {
 		log.error("--data-dir and --videos-dir must be given together")
 		return
 	}
+	// Declared before the app, so it runs after app_destroy has let go of the single-instance mutex the new
+	// Clipmos takes.
+	restart := false
+	defer if restart {app_relaunch(args)}
 	a: App
 	options := App_Options {
 		services  = true,
@@ -72,6 +77,24 @@ main :: proc() {
 		app_wait(&a)
 		app_tick(&a)
 		free_all(context.temp_allocator)
+	}
+	restart = a.run == .Restart
+}
+
+/*
+Starts this executable again as it was started, for Restart. An update moves the running executable aside,
+but the path Windows reports for it stays the installed one, which now holds the new build.
+*/
+@(private = "file")
+app_relaunch :: proc(args: startup.Args) {
+	exe, err := os.get_executable_path(context.temp_allocator)
+	if err != nil {
+		log.errorf("restarting Clipmos failed: %v", err)
+		return
+	}
+	argv := startup.restart_argv(exe, args, context.temp_allocator)
+	if start_err := process.start_detached(argv, "", .Normal); start_err != .None {
+		log.errorf("restarting Clipmos failed: %v", start_err)
 	}
 }
 
@@ -553,6 +576,7 @@ app_build :: proc(a: ^App) {
 	thumbnail_draw(a)
 	timeline_menu_draw(a)
 	export_quality_popup_draw(a)
+	topbar_menu_draw(a)
 	layer_pop(a)
 	a.ui.in_modal = true
 	settings_draw(a)

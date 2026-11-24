@@ -94,3 +94,21 @@ parse_args :: proc(args: []string) -> (parsed: Args, ok: bool) {
 	}
 	return parsed, (parsed.data_dir == "") == (parsed.videos_dir == "")
 }
+
+/*
+The arguments that start `exe` again as Clipmos was started with `args`: its folders kept, so a development
+run stays on its own data, and without the minimized flag, since a restart is asked for from the window.
+The slice and the flags are allocated with `allocator`; `exe` is borrowed.
+*/
+restart_argv :: proc(exe: string, args: Args, allocator := context.allocator) -> []string {
+	argv := make([dynamic]string, 0, 3, allocator)
+	append(&argv, exe)
+	if args.data_dir != "" {
+		append(
+			&argv,
+			strings.concatenate({"--data-dir=", args.data_dir}, allocator),
+			strings.concatenate({"--videos-dir=", args.videos_dir}, allocator),
+		)
+	}
+	return argv[:]
+}

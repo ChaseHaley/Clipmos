@@ -702,12 +702,31 @@ button :: proc(
 	selected := false,
 	tooltip := "",
 ) -> bool {
+	clicked, face, ink := button_face(a, id, r, kind, enabled, selected, tooltip)
+	button_content(a, face, label, glyph, button_text_kind(kind), ink)
+	return clicked
+}
+
+// A button's surface without content, for a caller that draws its own in `face` with `ink`; `clicked` as
+// button reports it.
+button_face :: proc(
+	a: ^App,
+	id: Id,
+	r: Rect,
+	kind: Button_Kind = .Normal,
+	enabled := true,
+	selected := false,
+	tooltip := "",
+) -> (
+	clicked: bool,
+	face: Rect,
+	ink: [4]f32,
+) {
 	it := interact(a, id, r)
 	h, p := ui_motion(a, id, enabled && (it.hovered || it.dragging), enabled && it.dragging && it.hovered)
 	if tooltip != "" && it.hovered {tooltip_offer(a, id, tooltip)}
-	face, ink := button_surface(a, r, kind, h, p, enabled, selected)
-	button_content(a, face, label, glyph, button_text_kind(kind), ink)
-	return enabled && it.clicked
+	face, ink = button_surface(a, r, kind, h, p, enabled, selected)
+	return enabled && it.clicked, face, ink
 }
 
 // A button showing only `glyph`, with its tooltip.

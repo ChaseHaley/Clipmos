@@ -108,3 +108,18 @@ parse_args_reads_minimized_and_the_folders :: proc(t: ^testing.T) {
 	testing.expect(t, ok)
 	testing.expect_value(t, args.minimized, false)
 }
+
+@(test)
+restart_argv_keeps_the_folders_and_drops_minimized :: proc(t: ^testing.T) {
+	plain := startup.restart_argv(EXE, startup.Args{minimized = true}, context.temp_allocator)
+	testing.expect_value(t, len(plain), 1)
+	testing.expect_value(t, plain[0], EXE)
+
+	started := startup.Args{data_dir = `C:\dev data`, videos_dir = `C:\dev videos`, minimized = true}
+	argv := startup.restart_argv(EXE, started, context.temp_allocator)
+	if !testing.expect_value(t, len(argv), 3) {return}
+	testing.expect_value(t, argv[0], EXE)
+	again, ok := startup.parse_args(argv[1:])
+	testing.expect(t, ok)
+	testing.expect_value(t, again, startup.Args{data_dir = started.data_dir, videos_dir = started.videos_dir})
+}

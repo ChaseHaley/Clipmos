@@ -1,7 +1,12 @@
 package main
 
 import "core:fmt"
+import "core:log"
+import "core:math"
+import "clipmos:appicon"
 import "clipmos:timeline"
+import "cosmos:host"
+import "cosmos:render"
 import "cosmos:ui"
 
 // Topbar metrics in DIPs (spec-buffer-ui 1).
@@ -12,20 +17,42 @@ TOPBAR_CONTROL :: 26
 TOPBAR_SEGMENT_PAD :: 2
 TOPBAR_BRAND_ICON :: 16
 TOPBAR_BRAND_GAP :: 6
+// The brand button's padding around the icon and name.
+TOPBAR_BRAND_INSET :: 6
 // The GSI pill shows ok only while packets keep arriving (spec-buffer-ui 10.6).
 TOPBAR_GSI_FRESH_MS :: 30_000
+// The app icon at every size tools/make_icon.ps1 renders, one PNG each.
+@(private = "file")
+TOPBAR_ICON_FILE :: #load("../assets/clipmos.ico")
+// The texture keys of the app icon, one per size by its side in pixels; image_upload keys keep the top two
+// bits clear.
+@(private = "file")
+TOPBAR_ICON_KEY :: u64(0x0042_5241_4e44_0000)
 
-// The topbar keeps no state of its own: everything it shows comes from the config, snapshot and GSI status.
-Topbar :: struct {}
+// The brand menu: open under `anchor`, the brand button, which the topbar reports every frame it draws it
+// (`seen`); a topbar no longer drawn, as in fullscreen, closes it. `icon_failed` stops retrying an icon that
+// would not decode. Everything else the topbar shows comes from the config, snapshot and GSI status.
+Topbar :: struct {
+	menu_open:   bool,
+	menu_anchor: Rect,
+	menu_seen:   bool,
+	icon_failed: bool,
+}
+
+@(private = "file")
+Topbar_Menu_Item :: enum {
+	Restart,
+	Quit,
+}
 
 topbar_init :: proc(a: ^App) {}
 
 topbar_destroy :: proc(a: ^App) {}
 
 /*
-The window chrome row: brand, Buffer/Editor switch, Auto-Record toggle, OBS status, Connect and Record
-on the left; buffer stats, CS2 GSI status, the GSI installer and the settings gear on the right. While a
-modal is open its controls still draw but do not act.
+The window chrome row: the brand, which opens the app menu, Buffer/Editor switch, Auto-Record toggle, OBS
+status, Connect and Record on the left; buffer stats, CS2 GSI status, the GSI installer and the settings gear
+on the right. While a modal is open its controls still draw but do not act.
 */
 topbar_draw :: proc(a: ^App, r: Rect) {
 	pal := palette(a)
@@ -37,13 +64,23 @@ topbar_draw :: proc(a: ^App, r: Rect) {
 	gap := dp(a, TOPBAR_GAP)
 	x := r.x + dp(a, TOPBAR_PAD)
 
-	// Brand.
+	// Brand: the app icon and name, one button that opens the app menu.
+	tb := &a.topbar
 	icon := dp(a, TOPBAR_BRAND_ICON)
-	glyph_draw(a, .Scissors, {x, r.y + (r.height - icon) / 2, icon, icon}, pal.accent)
-	x += icon + dp(a, TOPBAR_BRAND_GAP)
+	icon_gap, inset := dp(a, TOPBAR_BRAND_GAP), dp(a, TOPBAR_BRAND_INSET)
 	brand_w := text_width(a, "Clipmos", .Strong)
-	text(a, {x, r.y, brand_w, r.height}, "Clipmos", .Strong, pal.text)
-	x += brand_w + gap
+	brand := Rect{x - inset, y, inset + icon + icon_gap + brand_w + inset, h}
+	brand_clicked, face, _ := button_face(a, id_of("topbar.brand"), brand, .Ghost, selected = tb.menu_open)
+	if brand_clicked && live {
+		open := !tb.menu_open
+		timeline_menu_close(a)
+		a.export_quality.open = false
+		tb.menu_open = open
+	}
+	tb.menu_anchor, tb.menu_seen = brand, true
+	topbar_icon_draw(a, {face.x + inset, math.round(face.y + (face.height - icon) / 2), icon, icon})
+	text(a, {face.x + inset + icon + icon_gap, face.y, brand_w, face.height}, "Clipmos", .Strong, pal.text)
+	x = brand.x + brand.width + gap
 
 	// Buffer | Editor (N).
 	pad := dp(a, TOPBAR_SEGMENT_PAD)
@@ -155,6 +192,84 @@ topbar_draw :: proc(a: ^App, r: Rect) {
 	stats_w := pill_width(a, stats, .None, .Film)
 	rx -= right_gap + stats_w
 	pill(a, {rx, y, stats_w, h}, stats, .None, "", .Film)
+}
+
+// Draws the app icon in `r`, from the size that fits its pixel width, uploaded the first time it shows.
+@(private = "file")
+topbar_icon_draw :: proc(a: ^App, r: Rect) {
+	tb := &a.topbar
+	if tb.icon_failed {return}
+	entry, ok := appicon.pick(TOPBAR_ICON_FILE, int(r.width))
+	key := TOPBAR_ICON_KEY | u64(entry.side)
+	if ok && !render.image_known(a.device, key) {
+		pixels: []u8
+		pixels, ok = appicon.decode(entry, context.temp_allocator)
+		if ok {render.image_upload(a.device, key, entry.side, entry.side, pixels)}
+	}
+	if !ok {
+		log.error("the app icon in assets/clipmos.ico does not decode")
+		tb.icon_failed = true
+		return
+	}
+	_ = render.push_image(&a.list, {rect = r, uv = {0, 0, 1, 1}, key = key})
+}
+
+/*
+Draws the open app menu under the brand button: Restart, which quits and starts the installed Clipmos
+again, and Quit. A click chooses and closes; a press outside it (other than on the button, which toggles),
+Escape, a modal or the topbar going away closes it.
+*/
+topbar_menu_draw :: proc(a: ^App) {
+	tb := &a.topbar
+	seen := tb.menu_seen
+	tb.menu_seen = false
+	if !tb.menu_open {return}
+	if !seen || modal_open(a) || key_pressed(a, .Escape) {
+		tb.menu_open = false
+		return
+	}
+	pal := palette(a)
+	labels := [Topbar_Menu_Item]string {
+		.Restart = "Restart",
+		.Quit    = "Quit",
+	}
+	pad, row_h, inset := dp(a, 5), dp(a, 26), dp(a, 10)
+	width := max(tb.menu_anchor.width, dp(a, 120))
+	for label in labels {width = max(width, pad * 2 + inset * 2 + text_width(a, label, .Body))}
+	height := pad * 2 + f32(len(labels)) * row_h
+	anchor := tb.menu_anchor
+	panel := Rect{anchor.x, math.round(anchor.y + anchor.height + dp(a, 4)), width, height}
+
+	layer_push(a, Rect{0, 0, f32(a.width), f32(a.height)})
+	defer layer_pop(a)
+	radius := ui.RADIUS_OVERLAY * a.scale
+	glow(a, panel, pal.scrim, radius, dp(a, 12))
+	fill(a, panel, pal.surface_raised, radius)
+	stroke(a, panel, pal.border, radius, 1)
+	_ = interact(a, id_of("topbar.menu.panel"), panel)
+	body := rect_inset(panel, pad, pad)
+	for label, item in labels {
+		row := cut_top(&body, row_h)
+		hit := interact(a, id_of("topbar.menu.item", int(item)), row, .Hand)
+		if hit.hovered {
+			fill(a, row, pal.selection, ui.RADIUS_CONTROL * a.scale)
+		}
+		text(a, rect_inset(row, inset, 0), label, .Body, pal.text)
+		if hit.clicked {
+			tb.menu_open = false
+			switch item {
+			case .Restart:
+				host.restart(&a.run)
+			case .Quit:
+				host.quit(&a.run)
+			}
+			return
+		}
+	}
+	pressed := a.ui.mouse_pressed != {}
+	if pressed && !rect_contains(panel, a.ui.pointer) && !rect_contains(anchor, a.ui.pointer) {
+		tb.menu_open = false
+	}
 }
 
 // Bytes as the prototype showed them: whole KB below 1 MB, one decimal MB below 1 GB, else two decimal GB.
