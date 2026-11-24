@@ -303,8 +303,9 @@ command_destroy :: proc(cmd: ^Command) {
 
 /*
 The service thread: waits for a command or the next tick, runs queued commands (each followed by a
-snapshot when no tick is due), and runs a tick when one is due. The first tick comes one period after
-the start, as in the prototype.
+snapshot when no tick is due), and runs a tick when one is due. It starts with a snapshot of the buffer
+that waits for neither OBS nor ffprobe, and the first tick straight after, so the app shows the buffer and
+OBS's state as soon as it opens rather than a period later.
 */
 @(private)
 service_run :: proc(s: ^Service) {
@@ -316,7 +317,10 @@ service_run :: proc(s: ^Service) {
 
 	batch := make([dynamic]Command)
 	defer delete(batch)
+	post_snapshot(s, probe = false)
 	last_tick := time.tick_now()
+	service_tick(s, 0)
+	free_all(context.temp_allocator)
 	for !take_commands(s, &batch, last_tick) {
 		for &cmd in batch {
 			run_command(s, &cmd)
@@ -624,9 +628,9 @@ split_recording :: proc(s: ^Service) {
 }
 
 // Scans the buffer with the cached recording flag, saves the probe cache if the scan changed it, and
-// posts the snapshot.
+// posts the snapshot. Without `probe`, files the cache lacks are not probed (see buffer.scan).
 @(private)
-post_snapshot :: proc(s: ^Service) {
+post_snapshot :: proc(s: ^Service, probe := true) {
 	now := now_ms()
 	// A lost connection forgets the scene check, so reconnecting to an empty scene warns again.
 	if !obs.client_connected(&s.client) {s.scene_check = .Unknown}
@@ -640,7 +644,7 @@ post_snapshot :: proc(s: ^Service) {
 		obs_process_running = s.obs_process_running,
 		scene_check         = s.scene_check,
 		scene_name          = strings.clone(s.scene_name, s.allocator),
-		buffer              = buffer.scan(s.cfg.buffer_dir, &s.cache, status.recording, now, s.allocator),
+		buffer              = buffer.scan(s.cfg.buffer_dir, &s.cache, status.recording, now, s.allocator, probe),
 		scanned_ms          = now,
 	}
 	buffer.cache_save(&s.cache, s.cache_path)

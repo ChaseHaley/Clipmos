@@ -49,10 +49,11 @@ video_extensions := [?]string{"mp4", "mkv", "ts", "mov", "webm"}
 /*
 Lists the buffer folder (creating it when missing) and works out every segment's duration and times.
 Only direct children count: regular video files of at least MIN_SEGMENT_BYTES. The newest file is
-active while OBS records and wrote it within ACTIVE_WINDOW_MS of now_ms; it is probed on every scan,
-without the cache, and its duration grows with the wall clock. Other files take their duration from the
-probe cache (probing and caching on a miss) or, when the probe failed, from their modified minus created
-time. The cache remembers `dir` so cache_save can drop entries whose file is gone.
+active while OBS records and wrote it within ACTIVE_WINDOW_MS of now_ms; its duration is the wall clock
+since its creation, never probed. Other files take their duration from the probe cache, probing and
+caching a miss when `probe` is set, or else from their modified minus created time: a miss without
+`probe`, or a failed probe. Each probe runs ffprobe, which took about a second per file on the owner's
+machine. The cache remembers `dir` so cache_save can drop entries whose file is gone.
 
 The summary is allocated with `allocator`, which also serves the scratch freed before it returns; free
 the summary with summary_destroy.
@@ -63,6 +64,7 @@ scan :: proc(
 	obs_recording: bool,
 	now_ms: i64,
 	allocator := context.allocator,
+	probe := true,
 ) -> Summary {
 	summary := Summary {
 		segments = make([dynamic]Segment, allocator),
@@ -107,12 +109,13 @@ scan :: proc(
 		segment.is_active =
 			obs_recording && i == count - 1 && now_ms - segment.modified_ms < ACTIVE_WINDOW_MS
 		if segment.is_active {
-			// A growing MP4 usually has no duration yet, so the wall clock keeps the live timeline moving.
-			probed, _ := probe_duration(segment.path)
-			wall := f64(max(now_ms - segment.created_ms, MIN_DURATION_MS)) / 1000
-			segment.duration_secs = max(probed, wall)
+			// The file OBS is writing holds no more footage than the time since it was created, and a growing
+			// MP4 usually has no duration to read yet, so its length is the wall clock: probing it started
+			// ffprobe on every tick while the game ran.
+			segment.duration_secs = f64(max(now_ms - segment.created_ms, MIN_DURATION_MS)) / 1000
 		} else {
-			probed := cache_get_or_probe(cache, segment)
+			probed, cached := cache_get(cache, segment.filename, segment.size, segment.modified_ms)
+			if !cached && probe {probed = cache_probe(cache, segment)}
 			if probed > 0 {
 				segment.duration_secs = probed
 			} else {

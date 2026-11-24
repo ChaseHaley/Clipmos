@@ -179,11 +179,9 @@ probe_duration :: proc(path: string) -> (secs: f64, ok: bool) {
 	return secs, true
 }
 
-// A finished segment's duration from the cache, probing and caching it on a miss; 0 when the probe
-// failed.
+// Probes a finished segment the cache lacks and caches the result; 0 when the probe failed.
 @(private)
-cache_get_or_probe :: proc(c: ^Probe_Cache, segment: Segment) -> f64 {
-	if secs, ok := cache_get(c, segment.filename, segment.size, segment.modified_ms); ok {return secs}
+cache_probe :: proc(c: ^Probe_Cache, segment: Segment) -> f64 {
 	secs, _ := probe_duration(segment.path)
 	cache_put(c, segment.filename, segment.size, segment.modified_ms, secs)
 	return secs

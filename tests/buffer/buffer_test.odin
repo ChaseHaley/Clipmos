@@ -238,6 +238,23 @@ failed_probes_are_cached_until_the_file_changes :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(f.cache.entries), 1)
 }
 
+// The recorder's first snapshot must not wait for ffprobe: a file the cache lacks takes its file times.
+@(test)
+a_scan_without_probing_leaves_misses_to_the_next_scan :: proc(t: ^testing.T) {
+	f, ok := fixture_make(t)
+	if !ok {return}
+	defer fixture_destroy(&f)
+	if !make_media(t, f.dir, "clip.mp4", T, T + 9000) {return}
+
+	summary := buffer.scan(f.dir, &f.cache, false, T + 100_000, probe = false)
+	defer buffer.summary_destroy(&summary)
+	if testing.expect_value(t, len(summary.segments), 1) {
+		testing.expect_value(t, summary.segments[0].duration_secs, 9.0)
+	}
+	testing.expect_value(t, len(f.cache.entries), 0)
+	testing.expect(t, !f.cache.changed, "a scan without probing must not change the cache")
+}
+
 @(test)
 finished_segments_are_probed_once :: proc(t: ^testing.T) {
 	f, ok := fixture_make(t)
@@ -295,7 +312,7 @@ the_active_segment_grows_with_the_wall_clock :: proc(t: ^testing.T) {
 	if !ok {return}
 
 	{
-		// Recording, and written a second ago: active, and 30 s of wall clock beat the 2 s probe.
+		// Recording, and written a second ago: active, and 30 s long by the wall clock, not the 2 s on disk.
 		summary := buffer.scan(f.dir, &f.cache, true, now)
 		defer buffer.summary_destroy(&summary)
 		if !testing.expect_value(t, len(summary.segments), 2) {return}
@@ -309,12 +326,12 @@ the_active_segment_grows_with_the_wall_clock :: proc(t: ^testing.T) {
 		testing.expect(t, !cached, "the active segment must not be cached")
 	}
 	{
-		// Half a second after creation the wall clock gives the 1 s minimum, so the probe wins.
+		// Half a second after creation the wall clock gives the 1 s minimum; the file is never probed.
 		summary := buffer.scan(f.dir, &f.cache, true, now - 29_500)
 		defer buffer.summary_destroy(&summary)
 		if !testing.expect_value(t, len(summary.segments), 2) {return}
 		testing.expect(t, summary.segments[1].is_active, "the newest segment is active")
-		expect_near(t, summary.segments[1].duration_secs, MEDIA_SECS, 0.2)
+		testing.expect_value(t, summary.segments[1].duration_secs, 1.0)
 	}
 	{
 		// Not written for 10 s: OBS records somewhere else, so the file is finished.
