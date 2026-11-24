@@ -567,7 +567,7 @@ services_scoped_events :: proc(a: ^App, allocator := context.temp_allocator) -> 
 	session := services_active_session(a)
 	scoped := make([dynamic]events.Event, 0, len(a.event_store.events), allocator)
 	for e in a.event_store.events {
-		if !events.filter_match(e.kind, a.buf.event_filter) {continue}
+		if !events.filter_match(e.kind, a.buf.hidden_events) {continue}
 		if !events.event_visible(e, oldest, newest, has_buffer) {continue}
 		if session != nil {
 			if e.timestamp_ms < session.start_ms - SERVICES_SESSION_SCOPE_MS {continue}

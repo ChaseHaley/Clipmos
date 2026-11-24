@@ -32,13 +32,8 @@ RIGHT_RAIL_EVENT_PREROLL_MS :: 5000
 // The per-part speed chips, matching montage.SPEEDS.
 RIGHT_RAIL_SPEED_LABELS :: [len(montage.SPEEDS)]string{"0.5x", "1x", "2x", "4x", "8x"}
 
-// The event filter chips.
-RIGHT_RAIL_FILTER_LABELS :: [events.Filter]string {
-	.All        = "All",
-	.Multikills = "2K–5K",
-	.Kills      = "Kills",
-	.Bomb       = "Bomb",
-}
+// The filter chip count: "All", then one per event category (EVENT_CATEGORY_LABELS).
+RIGHT_RAIL_CHIPS :: len(events.Category) + 1
 
 // Draws the Buffer view's right rail: the Montage & Speed queue on top, then the Events / Clips lists with
 // the Open Clips Folder footer.
@@ -305,7 +300,7 @@ right_rail_lists :: proc(a: ^App, r: Rect) {
 	pal := palette(a)
 	area := r
 	tabs := cut_top(&area, dp(a, RIGHT_RAIL_TAB_HEIGHT))
-	filter_rects: [events.Filter]Rect
+	filter_rects: [RIGHT_RAIL_CHIPS]Rect
 	filter: Rect
 	if a.buf.sidebar_tab == .Events {
 		height := right_rail_filter_layout(a, area, &filter_rects)
@@ -346,12 +341,17 @@ right_rail_lists :: proc(a: ^App, r: Rect) {
 
 	if a.buf.sidebar_tab == .Events {
 		_ = interact(a, id_of("right_rail.filter"), filter)
-		filter_labels := RIGHT_RAIL_FILTER_LABELS
-		for f in events.Filter {
-			selected := a.buf.event_filter == f
-			if button(a, id_of("right_rail.filter_chip", int(f)), filter_rects[f], filter_labels[f], .Chip,
-				selected = selected) {
-				a.buf.event_filter = f
+		if button(a, id_of("right_rail.filter_chip", 0), filter_rects[0], "All", .Chip,
+			selected = event_filter_shows_all(a)) {
+			event_filter_show_all(a)
+		}
+		labels := EVENT_CATEGORY_LABELS
+		for c in events.Category {
+			// With everything shown only All is lit; after that the shown categories are.
+			selected := !event_filter_shows_all(a) && c not_in a.buf.hidden_events
+			chip := filter_rects[int(c) + 1]
+			if button(a, id_of("right_rail.filter_chip", int(c) + 1), chip, labels[c], .Chip, selected = selected) {
+				event_filter_chip_click(a, c)
 			}
 		}
 	}
@@ -364,10 +364,10 @@ right_rail_lists :: proc(a: ^App, r: Rect) {
 	}
 }
 
-// Lays the filter chips out left to right inside the bar at the top of area, wrapping to a new line when a
-// chip does not fit, and returns the bar's height.
+// Lays the filter chips (All, then each category) out left to right inside the bar at the top of area,
+// wrapping to a new line when a chip does not fit, and returns the bar's height.
 @(private = "file")
-right_rail_filter_layout :: proc(a: ^App, area: Rect, rects: ^[events.Filter]Rect) -> f32 {
+right_rail_filter_layout :: proc(a: ^App, area: Rect, rects: ^[RIGHT_RAIL_CHIPS]Rect) -> f32 {
 	side := dp(a, RIGHT_RAIL_FILTER_SIDE)
 	gap := dp(a, RIGHT_RAIL_FILTER_GAP)
 	chip_h := dp(a, RIGHT_RAIL_CHIP_HEIGHT)
@@ -375,14 +375,15 @@ right_rail_filter_layout :: proc(a: ^App, area: Rect, rects: ^[events.Filter]Rec
 	right := area.x + area.width - side
 	x := left
 	y := area.y + dp(a, RIGHT_RAIL_FILTER_TOP)
-	labels := RIGHT_RAIL_FILTER_LABELS
-	for f in events.Filter {
-		w := button_width(a, labels[f], .None, .Chip)
+	labels := EVENT_CATEGORY_LABELS
+	for i in 0 ..< RIGHT_RAIL_CHIPS {
+		label := "All" if i == 0 else labels[events.Category(i - 1)]
+		w := button_width(a, label, .None, .Chip)
 		if x > left && x + w > right {
 			x = left
 			y += chip_h + gap
 		}
-		rects[f] = Rect{x, y, w, chip_h}
+		rects[i] = Rect{x, y, w, chip_h}
 		x += w + gap
 	}
 	return y + chip_h + dp(a, RIGHT_RAIL_FILTER_BOTTOM) - area.y

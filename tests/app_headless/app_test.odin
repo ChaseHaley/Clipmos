@@ -53,6 +53,7 @@ Scenario :: enum {
 	Fullscreen,
 	Timeline_Dense,
 	Session_Zoom,
+	Event_Filter,
 }
 
 @(private = "file")
@@ -67,6 +68,7 @@ SCENARIO_NAMES := [Scenario]string {
 	.Fullscreen    = "fullscreen",
 	.Timeline_Dense = "timeline_dense",
 	.Session_Zoom  = "session_zoom",
+	.Event_Filter  = "event_filter",
 }
 
 // Every view renders and changes pixels; the captures are left for review.
@@ -129,7 +131,7 @@ run_scenario :: proc(t: ^testing.T, root, media: string, scenario: Scenario) {
 			"Clear Buffer",
 			app.Confirm_Clear_Buffer{},
 		)
-	case .Buffer_Loaded, .Timeline_Menu, .Zoomed, .Fullscreen, .Timeline_Dense, .Session_Zoom:
+	case .Buffer_Loaded, .Timeline_Menu, .Zoomed, .Fullscreen, .Timeline_Dense, .Session_Zoom, .Event_Filter:
 		if !load_scene(t, a, media) {return}
 		// A frame lays the snapshot's segments out on the track, which seeks resolve against.
 		pump(a, 2, nil)
@@ -167,6 +169,15 @@ run_scenario :: proc(t: ^testing.T, root, media: string, scenario: Scenario) {
 			dense_hover(t, a, name)
 		case .Session_Zoom:
 			session_zoom(t, a, name)
+		case .Event_Filter:
+			// Rounds hidden from both the timeline and the Events list, with the timeline's popup open.
+			app.event_filter_toggle(a, .Rounds)
+			a.menu.filter_open = true
+			pump(a, 3, nil)
+			testing.expectf(t, a.menu.filter_open, "%s: the filter popup closed", name)
+			for e in app.services_scoped_events(a) {
+				testing.expectf(t, e.kind != .Round_Start && e.kind != .Round_End, "%s: a round event shows", name)
+			}
 		case .Buffer_Empty, .Settings, .Confirm, .Editor:
 		}
 	case .Editor:

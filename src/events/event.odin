@@ -145,34 +145,53 @@ kind_tier :: proc(k: Kind) -> Tier {
 	return .Normal
 }
 
-// The event list's filter chips: "All", "2K–5K", "Kills" and "Bomb".
-Filter :: enum {
-	All,
+// The groups of events the filter shows or hides, on the timeline and in the Events list alike.
+Category :: enum {
 	Multikills,
 	Kills,
+	Highlights,
+	Deaths,
+	Rounds,
 	Bomb,
+	Bookmarks,
 }
 
-// The kinds each filter chip shows besides "All".
+// The categories the user hid; the empty set (the zero value) shows everything.
+Hidden :: bit_set[Category]
+// Every category hidden; `HIDE_ALL &~ {c}` shows only c.
+HIDE_ALL :: Hidden{.Multikills, .Kills, .Highlights, .Deaths, .Rounds, .Bomb, .Bookmarks}
+
+// The kinds of the kill categories; KILL_KINDS also marks kills with a tick on the timeline.
 MULTIKILL_KINDS :: bit_set[Kind]{.Multikill_5k, .Multikill_4k, .Multikill_3k, .Multikill_2k}
 SINGLE_KILL_KINDS :: bit_set[Kind]{.Knife_Kill, .Zeus_Kill, .Blind_Kill, .Smoke_Kill, .Headshot, .Kill}
 KILL_KINDS :: MULTIKILL_KINDS | SINGLE_KILL_KINDS
-BOMB_KINDS :: bit_set[Kind]{.Bomb_Planted, .Bomb_Defused, .Bomb_Exploded}
 
-// Whether an event of kind k shows under filter f. Session markers never show; they only delimit
-// session blocks.
-filter_match :: proc(k: Kind, f: Filter) -> bool {
-	switch f {
-	case .All:
-		return k != .Session_Change
-	case .Multikills:
-		return k in MULTIKILL_KINDS
-	case .Kills:
-		return k in KILL_KINDS
-	case .Bomb:
-		return k in BOMB_KINDS
+// The category of kind k; session markers have none, as they only delimit session blocks.
+kind_category :: proc(k: Kind) -> (c: Category, ok: bool) {
+	switch k {
+	case .Multikill_5k, .Multikill_4k, .Multikill_3k, .Multikill_2k:
+		return .Multikills, true
+	case .Knife_Kill, .Zeus_Kill, .Blind_Kill, .Smoke_Kill, .Headshot, .Kill:
+		return .Kills, true
+	case .Mvp, .Low_Hp_Clutch, .High_Dmg:
+		return .Highlights, true
+	case .Death:
+		return .Deaths, true
+	case .Round_Start, .Round_End:
+		return .Rounds, true
+	case .Bomb_Planted, .Bomb_Defused, .Bomb_Exploded:
+		return .Bomb, true
+	case .Bookmark:
+		return .Bookmarks, true
+	case .Session_Change:
 	}
-	return false
+	return {}, false
+}
+
+// Whether an event of kind k shows while the categories in `hidden` are hidden. Session markers never show.
+filter_match :: proc(k: Kind, hidden: Hidden) -> bool {
+	c, ok := kind_category(k)
+	return ok && c not_in hidden
 }
 
 // A fresh hyphenated lower-case UUID v4, allocated with the given allocator. The bytes come from the

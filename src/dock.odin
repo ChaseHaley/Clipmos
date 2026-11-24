@@ -150,6 +150,9 @@ dock_meta_row :: proc(a: ^App, r: Rect) {
 	if icon_button(a, id_of("dock.zoom_out"), out_r, .Zoom_Out, "Zoom out (-)", out_enabled) {
 		timeline_zoom(a, 1 / TIMELINE_BUTTON_ZOOM, timeline_centre_secs(a))
 	}
+	_ = cut_right(&row, dp(a, 6))
+	filter := cut_right(&row, event_filter_button_width(a))
+	event_filter_button(a, {filter.x, centre_y, filter.width, icon})
 	// The hint gives way first when the status text needs the room (narrow windows, fullscreen overlay).
 	_ = cut_right(&row, dp(a, 8))
 	status := dock_status_text(a)

@@ -244,16 +244,21 @@ bookmarks_are_manual_with_uuid_v4 :: proc(t: ^testing.T) {
 filters_tags_and_tiers :: proc(t: ^testing.T) {
 	names := events.KIND_NAMES
 	for k in events.Kind {
-		testing.expect_value(t, events.filter_match(k, .All), k != .Session_Change)
-		testing.expect_value(t, events.filter_match(k, .Multikills), strings.has_prefix(names[k], "multikill_"))
-		testing.expect_value(t, events.filter_match(k, .Bomb), strings.has_prefix(names[k], "bomb_"))
+		testing.expect_value(t, events.filter_match(k, {}), k != .Session_Change)
+		multikill := strings.has_prefix(names[k], "multikill_")
+		testing.expect_value(t, events.filter_match(k, {.Multikills}), !multikill && k != .Session_Change)
+		bomb := strings.has_prefix(names[k], "bomb_")
+		testing.expect_value(t, events.filter_match(k, events.HIDE_ALL &~ {.Bomb}), bomb)
 	}
 	kills := bit_set[events.Kind]{
 		.Kill, .Headshot, .Knife_Kill, .Zeus_Kill, .Blind_Kill, .Smoke_Kill,
 		.Multikill_2k, .Multikill_3k, .Multikill_4k, .Multikill_5k,
 	}
 	for k in events.Kind {
-		testing.expect_value(t, events.filter_match(k, .Kills), k in kills)
+		testing.expect_value(t, events.filter_match(k, events.HIDE_ALL &~ {.Kills, .Multikills}), k in kills)
+	}
+	for c in events.Category {
+		testing.expectf(t, c in events.HIDE_ALL, "HIDE_ALL lacks %v", c)
 	}
 
 	testing.expect_value(t, events.kind_tag(.Multikill_5k), "ACE")

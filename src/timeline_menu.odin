@@ -28,6 +28,10 @@ Timeline_Menu :: struct {
 	volume_anchor:      Rect,
 	volume_anchor_seen: bool,
 	volume_slider:      Rect,
+	// The event filter popup (event_filter.odin) works the same way above the dock's Filter button.
+	filter_open:        bool,
+	filter_anchor:      Rect,
+	filter_anchor_seen: bool,
 }
 
 @(private = "file")
@@ -41,14 +45,14 @@ Timeline_Menu_Item :: enum {
 
 // timeline_menu_open opens the menu at window position `pos` for absolute time `target_ms`.
 timeline_menu_open :: proc(a: ^App, pos: [2]f32, target_ms: i64) {
-	a.menu.speed_open, a.menu.volume_open = false, false
+	a.menu.speed_open, a.menu.volume_open, a.menu.filter_open = false, false, false
 	a.menu.open, a.menu.pos, a.menu.target_ms, a.menu.just_opened = true, pos, target_ms, true
 }
 
 // timeline_menu_is_open reports the timeline menu, the speed popup or a marker group popover, so Escape
 // closes those first.
 timeline_menu_is_open :: proc(a: ^App) -> bool {
-	return a.menu.open || a.menu.speed_open || a.menu.volume_open || timeline_group_open(a)
+	return a.menu.open || a.menu.speed_open || a.menu.volume_open || a.menu.filter_open || timeline_group_open(a)
 }
 
 timeline_menu_close :: proc(a: ^App) {
@@ -56,6 +60,7 @@ timeline_menu_close :: proc(a: ^App) {
 	a.menu.just_opened = false
 	a.menu.speed_open = false
 	a.menu.volume_open = false
+	a.menu.filter_open = false
 	timeline_group_close(a)
 }
 
@@ -90,6 +95,7 @@ timeline_menu_draw :: proc(a: ^App) {
 	timeline_popover_draw(a)
 	speed_menu_draw(a)
 	volume_menu_draw(a)
+	event_filter_popup_draw(a)
 	m := &a.menu
 	if !m.open {
 		return
