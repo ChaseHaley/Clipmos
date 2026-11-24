@@ -449,7 +449,7 @@ TIMELINE_GROUP_SPAN :: 3
 TIMELINE_GROUP_FILL :: 0.4
 
 // timeline_draw_markers draws the scoped events that fall on the visible track (so the filter chips and the
-// selected session filter them too, E32). Events closer than a pill's width are grouped (timeline
+// selected session filter them too, E32). Only events whose pills would overlap are grouped (timeline
 // cluster_markers): a group draws one pill, its strongest member's glyph and tag with a `+N` count, over thin
 // ticks at each member's real time. A single marker enlarges on hover with its tooltip and seeks five seconds
 // before the event on click (E21); a group opens its popover on hover and zooms in on click.
@@ -463,6 +463,7 @@ timeline_draw_markers :: proc(a: ^App, clip: Rect, track: Rect, modal: bool) {
 	Entry :: struct {
 		member: Timeline_Member,
 		id:     string,
+		width:  f32,
 	}
 	entries := make([dynamic]Entry, 0, len(scoped), context.temp_allocator)
 	widest := dp(a, 19)
@@ -476,20 +477,26 @@ timeline_draw_markers :: proc(a: ^App, clip: Rect, track: Rect, modal: bool) {
 			continue
 		}
 		tier := events.kind_tier(e.kind)
-		widest = max(widest, timeline_marker_rect(a, x, 0, tier, events.kind_tag(e.kind)).width)
-		append(&entries, Entry{{e.timestamp_ms, sec, x, e.kind, e.label}, e.id})
+		width := timeline_marker_rect(a, x, 0, tier, events.kind_tag(e.kind)).width
+		widest = max(widest, width)
+		append(&entries, Entry{{e.timestamp_ms, sec, x, e.kind, e.label}, e.id, width})
 	}
 	slice.stable_sort_by(entries[:], proc(p, q: Entry) -> bool {return p.member.ms < q.member.ms})
 	members := make([]Timeline_Member, len(entries), context.temp_allocator)
 	xs := make([]f32, len(entries), context.temp_allocator)
+	widths := make([]f32, len(entries), context.temp_allocator)
 	for entry, i in entries {
-		members[i], xs[i] = entry.member, entry.member.x
+		members[i], xs[i], widths[i] = entry.member, entry.member.x, entry.width
 	}
 	badge_w := timeline_badge_width(a)
-	spacing := widest + badge_w + dp(a, 2)
-	lo, hi := track.x + spacing / 2, track.x + track.width - spacing / 2
-	span := TIMELINE_GROUP_SPAN * spacing
-	clusters := timeline.cluster_markers(xs, spacing, span, lo, hi, context.temp_allocator)
+	gap := dp(a, 2)
+	// A group pill is at most this wide; it bounds the span a group may cover and keeps pills on the track.
+	pill := widest + badge_w + gap
+	lo, hi := track.x + pill / 2, track.x + track.width - pill / 2
+	span := TIMELINE_GROUP_SPAN * pill
+	clusters := timeline.cluster_markers(xs, widths, gap, badge_w, span, lo, hi, context.temp_allocator)
+	// Zoom pulls a group's members apart once they sit at least this far apart.
+	spacing := widest + gap
 
 	clear(&tl.groups)
 	open_found := false

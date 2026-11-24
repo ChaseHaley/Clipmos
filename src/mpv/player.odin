@@ -157,6 +157,10 @@ player_create :: proc(
 		{"ao", options.ao},
 		{"keep-open", "yes"},
 		{"hr-seek", "yes"},
+		// Backward playback (a held `,`) re-reads from this far back for each step. mpv's 60 s default reads
+		// so much 1440p60 recording that it overflows the demuxer queue and backward playback stalls; the
+		// owner's OBS recordings have a keyframe every 2 s, so 3 s reaches one.
+		{"demuxer-backward-playback-step", "3"},
 		{"idle", "yes"},
 		{"osc", "no"},
 		{"input-default-bindings", "no"},
