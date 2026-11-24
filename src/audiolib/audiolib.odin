@@ -5,8 +5,9 @@ in the audio cache directory (%LOCALAPPDATA%\Clipmos\audio_cache), each named "<
 it survives montages and restarts without an index. Tracks come in as copies of local files or as
 MP3s that yt-dlp extracts from YouTube.
 
-Every proc takes the cache directory, creates it when it reads or writes the library, and touches no
-file outside it.
+Every library proc takes the cache directory, creates it when it reads or writes the library, and
+touches no file outside it. yt-dlp itself is not bundled: the procs in ytdlp.odin download and update
+it in the tools folder they are given (process.tool_bin_dir in the app).
 */
 package audiolib
 
@@ -193,15 +194,9 @@ import_youtube :: proc(
 
 	switch {
 	case err == .Not_Found:
-		message = strings.clone(
-			"Failed to run yt-dlp (is yt-dlp installed on PATH?): program not found",
-			allocator,
-		)
+		message = strings.clone("Failed to run yt-dlp: program not found", allocator)
 	case err == .Start_Failed:
-		message = strings.clone(
-			"Failed to run yt-dlp (is yt-dlp installed on PATH?): the process could not be started",
-			allocator,
-		)
+		message = strings.clone("Failed to run yt-dlp: the process could not be started", allocator)
 	case err == .Io:
 		message = strings.clone("yt-dlp failed: its output could not be read", allocator)
 	case result.cancelled:
@@ -225,8 +220,10 @@ import_youtube :: proc(
 
 /*
 The exact yt-dlp command for a YouTube import: extract the audio as MP3, one video only, ASCII file
-names, one progress line per update, written to dir as "<id>_<title cut to 60 bytes>.<ext>". The
-slice and every string in it are allocated with `allocator`; argv_destroy frees them.
+names, one progress line per update, written to dir as "<id>_<title cut to 60 bytes>.<ext>". When
+process.tool_path finds ffmpeg in a folder rather than leaving it to PATH, that folder is passed with
+--ffmpeg-location, since yt-dlp does not search Clipmos's folders. The slice and every string in it
+are allocated with `allocator`; argv_destroy frees them.
 */
 youtube_argv :: proc(dir, url, id: string, allocator := context.allocator) -> []string {
 	fixed := [?]string {
@@ -237,15 +234,26 @@ youtube_argv :: proc(dir, url, id: string, allocator := context.allocator) -> []
 		"--no-playlist",
 		"--restrict-filenames",
 		"--newline",
-		"-o",
 	}
 	name := strings.concatenate({id, TEMPLATE_SUFFIX}, allocator)
 	defer delete(name, allocator)
+	ffmpeg := process.tool_path(.Ffmpeg)
+	located := strings.contains_any(ffmpeg, `\/`)
 
-	argv := make([]string, len(fixed) + 2, allocator)
-	for arg, i in fixed {argv[i] = strings.clone(arg, allocator)}
-	argv[len(fixed)] = join(dir, name, allocator)
-	argv[len(fixed) + 1] = strings.clone(url, allocator)
+	argv := make([]string, len(fixed) + (located ? 2 : 0) + 3, allocator)
+	n := 0
+	for arg in fixed {
+		argv[n] = strings.clone(arg, allocator)
+		n += 1
+	}
+	if located {
+		argv[n] = strings.clone("--ffmpeg-location", allocator)
+		argv[n + 1] = strings.clone(os.dir(ffmpeg), allocator)
+		n += 2
+	}
+	argv[n] = strings.clone("-o", allocator)
+	argv[n + 1] = join(dir, name, allocator)
+	argv[n + 2] = strings.clone(url, allocator)
 	return argv
 }
 

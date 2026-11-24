@@ -11,6 +11,7 @@ import "clipmos:audiolib"
 import "clipmos:buffer"
 import "clipmos:export"
 import "clipmos:montage"
+import "clipmos:process"
 import "clipmos:share"
 import "cosmos:host"
 import "cosmos:platform"
@@ -36,13 +37,16 @@ Job_Kind :: enum {
 	Export_Clip,
 	Export_Montage,
 	Youtube_Import,
+	// Downloading yt-dlp into the tools folder, and its self-update there.
+	Ytdlp_Install,
+	Ytdlp_Update,
 }
 
 /*
-The one long job that may run at a time (an export or a YouTube import). `busy` covers the wait for
-OBS to finalize a segment too; `fraction` (0..1) and `stage` (owned) report progress; `cancel` is set
-by jobs_cancel; `target` is where a running export goes. The worker thread and its queue live behind
-`worker`.
+The one long job that may run at a time (an export, a YouTube import, or a yt-dlp download or update).
+`busy` covers the wait for OBS to finalize a segment too; `fraction` (0..1) and `stage` (owned) report
+progress; `cancel` is set by jobs_cancel; `target` is where a running export goes. The worker thread and
+its queue live behind `worker`.
 */
 Jobs :: struct {
 	busy:               bool,
@@ -85,7 +89,8 @@ Jobs_Request :: struct {
 	plan:    Jobs_Plan,
 	// The buffer segments at launch (a deep copy), for exports.
 	summary: buffer.Summary,
-	// The audio library folder and the URL, for YouTube imports.
+	// The audio library folder and the URL, for YouTube imports; the tools folder yt-dlp lives in, for
+	// yt-dlp installs and updates.
 	dir:     string,
 	url:     string,
 }
@@ -301,6 +306,17 @@ jobs_import_youtube :: proc(a: ^App, url: string) {
 	)
 }
 
+// Downloads yt-dlp into `bin_dir`, the tools folder, on the worker; when it succeeds the tools are
+// resolved again so imports run it.
+jobs_install_ytdlp :: proc(a: ^App, bin_dir: string) {
+	jobs_start_ytdlp(a, .Ytdlp_Install, bin_dir, "Downloading yt-dlp...")
+}
+
+// Runs `yt-dlp -U` on the copy in `bin_dir`, the tools folder, on the worker.
+jobs_update_ytdlp :: proc(a: ^App, bin_dir: string) {
+	jobs_start_ytdlp(a, .Ytdlp_Update, bin_dir, "Updating yt-dlp...")
+}
+
 // Cancels the running job: a waiting export stops at once, a running one when ffmpeg / yt-dlp is killed.
 jobs_cancel :: proc(a: ^App) {
 	j := &a.jobs
@@ -352,6 +368,18 @@ jobs_submit :: proc(a: ^App, request: Jobs_Request) {
 	sync.mutex_unlock(&w.mutex)
 }
 
+@(private = "file")
+jobs_start_ytdlp :: proc(a: ^App, kind: Job_Kind, bin_dir, stage: string) {
+	j := &a.jobs
+	if j.busy {return}
+	j.busy = true
+	j.kind = kind
+	j.fraction = 0
+	j.cancel = false
+	jobs_set_stage(a, stage)
+	jobs_submit(a, Jobs_Request{plan = Jobs_Plan{kind = kind}, dir = strings.clone(bin_dir)})
+}
+
 // Applies a finished job: toasts per spec, and after a saved export shows the Clips tab with the new file;
 // a finished copy goes on the clipboard.
 @(private = "file")
@@ -378,7 +406,19 @@ jobs_done :: proc(a: ^App, done: Jobs_Done) {
 			notify(a, .Success, fmt.tprintf("Saved to Audio Library: %s", done.filename))
 		} else {
 			notify(a, done.cancelled ? Notice_Kind.Info : Notice_Kind.Error, done.message)
+			if !done.cancelled {library_youtube_failed(a)}
 		}
+	case .Ytdlp_Install:
+		if done.ok {
+			process.tool_refresh()
+			notify(a, .Success, "yt-dlp is ready")
+		} else {
+			notify(a, done.cancelled ? Notice_Kind.Info : Notice_Kind.Error, done.message)
+		}
+	case .Ytdlp_Update:
+		kind := Notice_Kind.Success
+		if !done.ok {kind = done.cancelled ? Notice_Kind.Info : Notice_Kind.Error}
+		notify(a, kind, done.message)
 	case .None:
 	}
 }
@@ -546,6 +586,13 @@ jobs_execute :: proc(w: ^Jobs_Worker, request: ^Jobs_Request) -> Jobs_Done {
 		done.message = message
 		done.filename = strings.clone(item.filename)
 		audiolib.item_destroy(item)
+	case .Ytdlp_Install:
+		exe_url, sums_url := audiolib.YTDLP_EXE_URL, audiolib.YTDLP_SUMS_URL
+		done.message, done.ok = audiolib.ytdlp_install(request.dir, exe_url, sums_url, jobs_progress, w, &w.cancel)
+		done.cancelled = !done.ok && sync.atomic_load(&w.cancel)
+	case .Ytdlp_Update:
+		done.message, done.ok = audiolib.ytdlp_update(request.dir, &w.cancel)
+		done.cancelled = !done.ok && sync.atomic_load(&w.cancel)
 	case .None:
 	}
 	return done

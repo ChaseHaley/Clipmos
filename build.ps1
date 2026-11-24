@@ -90,7 +90,8 @@ function Write-VersionHeader([string] $BuildId, [string] $Version) {
     [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'build/version.h'), $header)
 }
 
-# Builds clipmos.exe and puts the pinned libmpv beside it, where the app loads it from.
+# Builds clipmos.exe and puts the pinned libmpv, ffmpeg, ffprobe and the FFmpeg DLLs beside it, where the app loads
+# libmpv from and process.tool_path finds ffmpeg and ffprobe.
 function Build-App([string] $Output = 'build/clipmos.exe', [switch] $AsRelease) {
     $buildId = Get-BuildId
     $version = (Get-ReleaseTag $buildId) -replace '^v', ''
@@ -103,11 +104,8 @@ function Build-App([string] $Output = 'build/clipmos.exe', [switch] $AsRelease) 
     [string[]] $mode = if ($opt) { @('-o:speed', '-subsystem:windows') } else { @('-debug', '-subsystem:console') }
     Invoke-Odin build src "-out:$Output" @mode @flags @resource
     $dll = Install-Libmpv $PSScriptRoot
-    $copy = Join-Path $outDir (Split-Path $dll -Leaf)
-    if (-not (Test-Path -LiteralPath $copy) -or
-        (Get-Item -LiteralPath $copy).LastWriteTimeUtc -lt (Get-Item -LiteralPath $dll).LastWriteTimeUtc) {
-        Copy-Item -LiteralPath $dll -Destination $outDir -Force
-    }
+    $ffmpeg = Install-Ffmpeg $PSScriptRoot
+    Copy-IfNewer (@(Get-Item -LiteralPath $dll) + (Get-FfmpegFiles $ffmpeg)) $outDir
 }
 
 # Stages a distributable release package under build/package/Clipmos and zips it with a SHA-256 file.
@@ -119,6 +117,16 @@ function Build-Package {
     New-Item -ItemType Directory -Force $stage | Out-Null
     Copy-Item -LiteralPath 'build/release/clipmos.exe' -Destination "$stage/clipmos.exe"
     Copy-Item -LiteralPath 'build/release/libmpv-2.dll' -Destination "$stage/libmpv-2.dll"
+    # ffmpeg.exe, ffprobe.exe and their DLLs, which Build-App put beside the release build.
+    $ffmpeg = Install-Ffmpeg $PSScriptRoot
+    foreach ($file in Get-FfmpegFiles $ffmpeg) {
+        Copy-Item -LiteralPath (Join-Path 'build/release' $file.Name) -Destination "$stage/$($file.Name)"
+    }
+    # The GPL components above ship with their notices and license texts, and the exact FFmpeg build's
+    # configuration and library list, which the notices refer to.
+    Copy-Item -LiteralPath 'THIRD_PARTY_NOTICES.txt' -Destination "$stage/THIRD_PARTY_NOTICES.txt"
+    Copy-Item -LiteralPath 'licenses' -Destination "$stage/licenses" -Recurse
+    Copy-Item -LiteralPath (Join-Path (Split-Path $ffmpeg) 'README.txt') -Destination "$stage/licenses/FFmpeg-build-README.txt"
     Copy-Item -LiteralPath 'tools/install.ps1' -Destination "$stage/install.ps1"
     Copy-Item -LiteralPath 'tools/Install Clipmos.cmd' -Destination "$stage/Install Clipmos.cmd"
     Copy-Item -LiteralPath 'tools/uninstall.ps1' -Destination "$stage/uninstall.ps1"
@@ -175,16 +183,21 @@ switch ($Task) {
     'test' {
         . "$cosmosRoot/tools/test-budget.ps1"
         Build-CosmosNative $cosmosRoot
-        # Test executables are built into build/test and load libmpv from beside themselves.
+        # Test executables are built into build/test and load libmpv, and resolve ffmpeg and ffprobe through
+        # process.tool_path, from beside themselves. Test helpers that run a bare "ffmpeg" or "ffprobe" to make
+        # media find the same pinned build first on PATH, so no test depends on an FFmpeg installed on the machine.
         $dll = Install-Libmpv $PSScriptRoot
-        New-Item -ItemType Directory -Force build/test | Out-Null
-        Copy-Item -LiteralPath $dll -Destination build/test/ -Force
+        $ffmpeg = Install-Ffmpeg $PSScriptRoot
+        Copy-IfNewer (@(Get-Item -LiteralPath $dll) + (Get-FfmpegFiles $ffmpeg)) 'build/test'
         $targets = if ($Package) { @($Package) } else { $testPackages }
         if ($targets.Count -eq 0) { throw 'No test packages found under tests/.' }
         foreach ($name in $targets) {
             if ($name -notin $testPackages) { throw "No test package named $name." }
         }
         $budget = Enter-TestBudget
+        # Restored below, since a script run from an interactive PowerShell shares its environment.
+        $savedPath = $env:PATH
+        $env:PATH = "$ffmpeg;$env:PATH"
         try {
             # Run every package so one failure does not hide the state of the rest.
             $failed = @()
@@ -200,6 +213,7 @@ switch ($Task) {
                 exit 1
             }
         } finally {
+            $env:PATH = $savedPath
             Exit-TestBudget $budget
         }
     }

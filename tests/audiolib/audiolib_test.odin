@@ -55,11 +55,15 @@ names_in :: proc(t: ^testing.T, dir: string) -> []string {
 	return names[:]
 }
 
+// The test run puts the pinned ffmpeg beside the test executable, so the bundled-ffmpeg arguments are
+// expected there; a run without it expects yt-dlp to find ffmpeg on PATH.
 @(test)
 youtube_argv_is_exact :: proc(t: ^testing.T) {
 	argv := audiolib.youtube_argv(`C:\cache\audio_cache`, "https://youtu.be/abc", ID)
 	defer audiolib.argv_destroy(argv)
-	expected := [?]string {
+	expected := make([dynamic]string, context.temp_allocator)
+	append(
+		&expected,
 		process.tool_path(.Yt_Dlp),
 		"-x",
 		"--audio-format",
@@ -67,10 +71,10 @@ youtube_argv_is_exact :: proc(t: ^testing.T) {
 		"--no-playlist",
 		"--restrict-filenames",
 		"--newline",
-		"-o",
-		`C:\cache\audio_cache\` + ID + "_%(title).60B.%(ext)s",
-		"https://youtu.be/abc",
-	}
+	)
+	ffmpeg := process.tool_path(.Ffmpeg)
+	if strings.contains_any(ffmpeg, `\/`) {append(&expected, "--ffmpeg-location", os.dir(ffmpeg))}
+	append(&expected, "-o", `C:\cache\audio_cache\` + ID + "_%(title).60B.%(ext)s", "https://youtu.be/abc")
 	if !testing.expect_value(t, len(argv), len(expected)) {return}
 	for arg, i in expected {testing.expect_value(t, argv[i], arg)}
 }

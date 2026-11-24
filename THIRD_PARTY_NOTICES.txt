@@ -1,0 +1,95 @@
+Clipmos third-party notices
+===========================
+
+Clipmos release packages include the third-party programs and libraries described below. Several of them
+are licensed under the GNU General Public License (GPL), and as built they are GPL version 3 or later, so a
+Clipmos release package as a whole is distributed under the terms of the GNU General Public License,
+version 3. Each component keeps its own copyright and license.
+
+License texts, in the licenses folder beside this file:
+
+  licenses/GPL-3.0.txt                GNU General Public License, version 3
+  licenses/GPL-2.0.txt                GNU General Public License, version 2
+  licenses/LGPL-2.1.txt               GNU Lesser General Public License, version 2.1
+  licenses/FFmpeg-build-README.txt    The bundled FFmpeg build's own notes: its version, license, source
+                                      commit, configuration and complete list of included libraries
+                                      (release packages only; copied from the build archive)
+
+yt-dlp is not included. When you first import audio from YouTube, Clipmos offers to download the official
+yt-dlp.exe from https://github.com/yt-dlp/yt-dlp/releases (released under the Unlicense) into
+%LOCALAPPDATA%\Clipmos\bin, checked against the SHA-256 published with the release.
+
+
+1. mpv (libmpv-2.dll)
+---------------------
+
+Version:   mpv git commit bcde6b93cc, built by shinchiro/mpv-winbuild-cmake release 20261111 (x86_64)
+Website:   https://mpv.io
+License:   GPL-2.0-or-later as built (mpv is LGPL-2.1-or-later only when built without its GPL parts; this
+           build includes them). libmpv-2.dll also contains FFmpeg built with --enable-gpl and
+           --enable-version3 together with x264 and x265, so the DLL as a whole is under GPL version 3.
+Copyright: The mpv developers and the authors of the libraries it is built with.
+
+Source:
+  mpv at the exact commit:      https://github.com/mpv-player/mpv/commit/bcde6b93cc
+  Build recipe (every library,  https://github.com/shinchiro/mpv-winbuild-cmake/tree/20261111
+  its version and options):
+  Binary archive:               https://github.com/shinchiro/mpv-winbuild-cmake/releases/tag/20261111
+
+
+2. FFmpeg (ffmpeg.exe, ffprobe.exe, avcodec-63.dll, avdevice-63.dll, avfilter-12.dll, avformat-63.dll,
+   avutil-61.dll, swresample-7.dll, swscale-10.dll)
+--------------------------------------------------------------------------------------------------------
+
+Version:   FFmpeg 9.1, gyan.dev "release full" shared build (9.1-full_build-www.gyan.dev), x86_64
+Website:   https://ffmpeg.org
+License:   GPL-3.0-or-later as built (configured with --enable-gpl --enable-version3). FFmpeg itself is
+           LGPL-2.1-or-later; the GPL options and the GPL libraries listed below make this build GPL.
+           See https://ffmpeg.org/legal.html.
+Copyright: The FFmpeg developers and the authors of the libraries it is built with.
+
+Source:
+  FFmpeg at the exact commit:   https://github.com/FFmpeg/FFmpeg/commit/74e4393595
+  FFmpeg 9.1 release sources:   https://ffmpeg.org/download.html#releases
+  FFmpeg git repository:        https://git.ffmpeg.org/ffmpeg.git
+  Build and library list:       https://www.gyan.dev/ffmpeg/builds/ and licenses/FFmpeg-build-README.txt
+  Binary archive:               https://github.com/GyanD/codexffmpeg/releases/tag/9.1
+
+
+3. Notable libraries built into the FFmpeg and mpv binaries
+-----------------------------------------------------------
+
+The complete list for FFmpeg is in licenses/FFmpeg-build-README.txt ("External libraries"); for libmpv it is
+the packages folder of the build recipe linked above. Among them:
+
+  x264                GPL-2.0-or-later      https://code.videolan.org/videolan/x264
+  x265                GPL-2.0-or-later      https://bitbucket.org/multicoreware/x265_git
+  Xvid                GPL-2.0-or-later      https://www.xvid.com
+  Rubber Band         GPL-2.0-or-later      https://breakfastquay.com/rubberband/
+  LAME (libmp3lame)   LGPL-2.0-or-later     https://lame.sourceforge.io
+  FriBidi             LGPL-2.1-or-later     https://github.com/fribidi/fribidi
+  libplacebo          LGPL-2.1-or-later     https://code.videolan.org/videolan/libplacebo
+  libass              ISC                   https://github.com/libass/libass
+  FreeType            FTL or GPL-2.0        https://freetype.org
+  HarfBuzz            MIT                   https://github.com/harfbuzz/harfbuzz
+  dav1d               BSD-2-Clause          https://code.videolan.org/videolan/dav1d
+  libaom              BSD-2-Clause          https://aomedia.googlesource.com/aom
+  SVT-AV1             BSD-3-Clause-Clear    https://gitlab.com/AOMediaCodec/SVT-AV1
+  libvpx              BSD-3-Clause          https://chromium.googlesource.com/webm/libvpx
+  Opus                BSD-3-Clause          https://opus-codec.org
+  Vorbis, Theora      BSD-3-Clause          https://xiph.org
+  zlib                Zlib                  https://zlib.net
+  NVIDIA codec headers (ffnvcodec, used for NVENC/NVDEC)
+                      MIT                   https://github.com/FFmpeg/nv-codec-headers
+
+NVENC and NVDEC run through the NVIDIA driver installed on the computer; no NVIDIA driver code is included.
+
+
+4. Getting the corresponding source code
+----------------------------------------
+
+The source code of the exact versions above is available from the links in sections 1 to 3. In addition,
+for at least three years after each Clipmos release, the Clipmos maintainers will provide the complete
+corresponding source code of the GPL and LGPL components in that release, for no more than the cost of
+providing it, to anyone who asks through the issue tracker of the Clipmos repository the release was
+published from.

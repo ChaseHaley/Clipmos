@@ -2,6 +2,13 @@
 	"libmpv": {
 		"url": "https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261111/mpv-dev-x86_64-20261111-git-bcde6b93cc.7z",
 		"sha256": "273c079b11ea5575822f972756f4c9a71149a5c10130353abeb8586738938452",
-		"version": "mpv git bcde6b93cc (after 0.42.0; client API 2.6, D3D11 render API), shinchiro mpv-winbuild-cmake 20261111, x86_64"
+		"version": "mpv git bcde6b93cc (after 0.42.0; client API 2.6, D3D11 render API), shinchiro mpv-winbuild-cmake 20261111, x86_64",
+		"license": "GPL-3.0-or-later as built (mpv GPL-2.0-or-later with its GPL parts, linked with FFmpeg --enable-gpl --enable-version3)"
+	},
+	"ffmpeg": {
+		"url": "https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-full_build-shared.7z",
+		"sha256": "6bc6f09cd4379ed914489728044c1e0115861a9d47f7a1c07d71b8bec02708d7",
+		"version": "FFmpeg 9.1 (source commit 74e4393595), gyan.dev release full shared build, x86_64; includes libx264 and h264_nvenc",
+		"license": "GPL-3.0-or-later (built with --enable-gpl --enable-version3)"
 	}
 }
