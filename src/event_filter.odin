@@ -47,28 +47,22 @@ event_filter_chip_click :: proc(a: ^App, c: events.Category) {
 	event_filter_toggle(a, c)
 }
 
-// event_filter_button draws the timeline's Filter button in `r` (lit while something is hidden, with the
-// shown count); a click opens or closes the popup above it.
+// event_filter_button draws the timeline's funnel button in `r`, lit while something is hidden (its tooltip
+// says how many types show); a click opens or closes the popup above it.
 event_filter_button :: proc(a: ^App, r: Rect) {
 	m := &a.menu
-	label := "Filter"
+	tip := "Filter events"
 	if !event_filter_shows_all(a) {
-		label = fmt.tprintf("Filter %d/%d", len(events.Category) - card(a.buf.hidden_events), len(events.Category))
+		n := len(events.Category)
+		tip = fmt.tprintf("Filter events (%d of %d types shown)", n - card(a.buf.hidden_events), n)
 	}
 	selected := m.filter_open || !event_filter_shows_all(a)
-	tip := "Show or hide event types"
-	if button(a, id_of("dock.filter"), r, label, .Ghost, selected = selected, tooltip = tip) {
+	if icon_button(a, id_of("dock.filter"), r, .Filter, tip, true, .Ghost, selected) {
 		open := !m.filter_open
 		timeline_menu_close(a)
 		m.filter_open = open
 	}
 	m.filter_anchor, m.filter_anchor_seen = r, true
-}
-
-// event_filter_button_width is the Filter button's widest label, so the row does not shift as it changes.
-event_filter_button_width :: proc(a: ^App) -> f32 {
-	n := len(events.Category)
-	return button_width(a, fmt.tprintf("Filter %d/%d", n, n), .None, .Ghost)
 }
 
 /*

@@ -61,6 +61,7 @@ Glyph :: enum {
 	Step_Forward,
 	Fullscreen,
 	Exit_Fullscreen,
+	Filter,
 }
 
 // The glyphs Cosmos already draws, by its own icon.
@@ -120,6 +121,7 @@ GLYPH_ICONS := [Glyph]ui.Icon {
 	.Step_Forward = .None,
 	.Fullscreen   = .None,
 	.Exit_Fullscreen = .None,
+	.Filter       = .Filter,
 }
 
 // Draws `g` centred in `r` in `color`: at the icon-button size where `r` has room, smaller in tight spots.
