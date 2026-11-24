@@ -209,10 +209,14 @@ detect_round_phase :: proc(d: ^Detector, e: ^Emitter) {
 		case "live":
 			emit(e, .Round_Start, "Round Start")
 		case "over":
-			emit(e, .Round_End, "Round Over")
 			hp, has_hp := p.health.?
 			team, has_team := p.team.?
 			win, has_win := p.win_team.?
+			label := events.ROUND_OVER_LABEL
+			if has_team && has_win {
+				label = events.ROUND_WON_LABEL if strings.equal_fold(team, win) else events.ROUND_LOST_LABEL
+			}
+			emit(e, .Round_End, label)
 			if has_hp && has_team && has_win && hp > 0 && hp <= 15 && strings.equal_fold(team, win) {
 				emit(e, .Low_Hp_Clutch, fmt.tprintf("Survived at %d HP!", hp))
 			}

@@ -109,6 +109,11 @@ Viewer :: struct {
 	suspended:       bool,
 	// A frame step waiting for a seek or load to settle: 1 forward, -1 back, 0 none.
 	step:            int,
+	// The previous/next frame key held (1 forward, -1 back, 0 none) since `frame_key_since_ms`, and whether
+	// it has turned into slow playback that way (viewer_frame_key).
+	frame_key_dir:      int,
+	frame_key_since_ms: i64,
+	frame_key_playing:  bool,
 }
 
 viewer_init :: proc(a: ^App) {
@@ -490,9 +495,10 @@ viewer_apply_volume :: proc(a: ^App) {
 	mpv.player_set_mute(&v.player, a.config.buffer_muted)
 }
 
-// viewer_step_frame pauses, then shows exactly the next or previous frame, as a held key repeats it. The
-// playhead follows the stepped frame through mpv's position reports on the next polls. mpv drops a step
-// asked for while a seek or load is still settling, so such a step waits in `step` for viewer_poll.
+// viewer_step_frame pauses, then shows exactly the next or previous frame (a held key plays instead, see
+// viewer_frame_key). The playhead follows the stepped frame through mpv's position reports on the next
+// polls. mpv drops a step asked for while a seek or load is still settling, so such a step waits in `step`
+// for viewer_poll.
 viewer_step_frame :: proc(a: ^App, forward: bool) {
 	v := &a.viewer
 	if !v.player_ready || v.source == .None || v.suspended {
@@ -516,6 +522,65 @@ viewer_step_issue :: proc(a: ^App) {
 	// A step is a tiny seek: every position reported from now on is the stepped frame's, so none is held.
 	v.hold_until_ms = a.now_ms
 	v.settle_until_ms = a.now_ms + VIEWER_SETTLE_MS
+}
+
+// How long a frame key is held before it plays slowly instead of stepping once.
+VIEWER_FRAME_KEY_HOLD_MS :: 300
+
+/*
+Runs the previous/next frame keys each frame: `pressed` is the direction of a press this frame (key
+repeats included, 0 for none) and `held` the direction held now (0 for none). A new press steps one
+frame; held past VIEWER_FRAME_KEY_HOLD_MS it plays that way, backward too, muted, at the configured
+percent of normal speed, and releasing it pauses on the frame reached.
+*/
+viewer_frame_key :: proc(a: ^App, pressed, held: int) {
+	v := &a.viewer
+	if v.frame_key_playing && held != v.frame_key_dir {viewer_frame_key_stop(a)}
+	if held == 0 {
+		v.frame_key_dir = 0
+		return
+	}
+	// Frames keep coming until the hold turns into playback, which draws on its own.
+	if !v.frame_key_playing {a.dirty = true}
+	if pressed != 0 && pressed != v.frame_key_dir {
+		viewer_step_frame(a, pressed > 0)
+		v.frame_key_dir, v.frame_key_since_ms = pressed, a.now_ms
+		return
+	}
+	hold_done := a.now_ms - v.frame_key_since_ms >= VIEWER_FRAME_KEY_HOLD_MS
+	if !v.frame_key_playing && v.frame_key_dir == held && hold_done {viewer_frame_key_start(a)}
+}
+
+// viewer_frame_key_playing reports slow playback from a held frame key, which the timeline follows.
+viewer_frame_key_playing :: proc(a: ^App) -> bool {
+	return a.viewer.frame_key_playing
+}
+
+@(private = "file")
+viewer_frame_key_start :: proc(a: ^App) {
+	v := &a.viewer
+	if !v.player_ready || v.source == .None || v.suspended || v.pending {return}
+	p := &v.player
+	v.step = 0
+	v.frame_key_playing = true
+	timeline_follow(a)
+	mpv.player_set_mute(p, true)
+	mpv.player_set_speed(p, f64(a.config.frame_hold_speed_pct) / 100)
+	mpv.player_command(p, "set", "play-direction", "backward" if v.frame_key_dir < 0 else "forward")
+	mpv.player_set_pause(p, false)
+}
+
+// Pauses on the frame reached and puts speed, direction and sound back.
+@(private = "file")
+viewer_frame_key_stop :: proc(a: ^App) {
+	v := &a.viewer
+	v.frame_key_playing = false
+	if !v.player_ready {return}
+	p := &v.player
+	mpv.player_set_pause(p, true)
+	mpv.player_command(p, "set", "play-direction", "forward")
+	mpv.player_set_speed(p, v.speed)
+	viewer_apply_volume(a)
 }
 
 // viewer_preview_clip shows a saved clip from its start in place of the buffer, keeping the play state and

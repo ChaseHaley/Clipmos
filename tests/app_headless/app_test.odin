@@ -54,6 +54,7 @@ Scenario :: enum {
 	Timeline_Dense,
 	Session_Zoom,
 	Event_Filter,
+	Frame_Key_Hold,
 }
 
 @(private = "file")
@@ -69,6 +70,7 @@ SCENARIO_NAMES := [Scenario]string {
 	.Timeline_Dense = "timeline_dense",
 	.Session_Zoom  = "session_zoom",
 	.Event_Filter  = "event_filter",
+	.Frame_Key_Hold = "frame_key_hold",
 }
 
 // Every view renders and changes pixels; the captures are left for review.
@@ -131,7 +133,8 @@ run_scenario :: proc(t: ^testing.T, root, media: string, scenario: Scenario) {
 			"Clear Buffer",
 			app.Confirm_Clear_Buffer{},
 		)
-	case .Buffer_Loaded, .Timeline_Menu, .Zoomed, .Fullscreen, .Timeline_Dense, .Session_Zoom, .Event_Filter:
+	case .Buffer_Loaded, .Timeline_Menu, .Zoomed, .Fullscreen, .Timeline_Dense, .Session_Zoom, .Event_Filter,
+	     .Frame_Key_Hold:
 		if !load_scene(t, a, media) {return}
 		// A frame lays the snapshot's segments out on the track, which seeks resolve against.
 		pump(a, 2, nil)
@@ -178,6 +181,8 @@ run_scenario :: proc(t: ^testing.T, root, media: string, scenario: Scenario) {
 			for e in app.services_scoped_events(a) {
 				testing.expectf(t, e.kind != .Round_Start && e.kind != .Round_End, "%s: a round event shows", name)
 			}
+		case .Frame_Key_Hold:
+			frame_key_hold(t, a, name)
 		case .Buffer_Empty, .Settings, .Confirm, .Editor:
 		}
 	case .Editor:
@@ -214,6 +219,31 @@ session_zoom :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	app.timeline_fit_session(a)
 	testing.expectf(t, a.timeline.view.zoom > 1.3, "%s: zoom %v did not fit the session", name, a.timeline.view.zoom)
 	testing.expectf(t, app.services_playhead_session(a) == 0, "%s: the playhead is not in de_dust2", name)
+}
+
+// Holds `,`: past the hold delay the viewer plays backward at the configured 25 %, and releasing it pauses
+// where it got to.
+@(private = "file")
+frame_key_hold :: proc(t: ^testing.T, a: ^app.App, name: string) {
+	start, _ := app.viewer_current_ms(a)
+	app.app_event(a, input.Key_Event{window = a.window, key = .Comma, pressed = true})
+	pump(a, 10, nil)
+	app.app_event(a, input.Key_Event{window = a.window, key = .Comma, pressed = true, repeat = true})
+	playing :: proc(a: ^app.App) -> bool {return app.viewer_frame_key_playing(a)}
+	if !testing.expectf(t, pump(a, 100, playing), "%s: holding , did not start playing", name) {return}
+	time.sleep(1500 * time.Millisecond)
+	pump(a, 20, nil)
+	app.app_event(a, input.Key_Event{window = a.window, key = .Comma, pressed = false})
+	pump(a, 10, nil)
+	testing.expectf(t, !app.viewer_frame_key_playing(a), "%s: releasing , did not stop", name)
+	stopped, _ := app.viewer_current_ms(a)
+	// 25 % for about 1.7 s is about 0.4 s back; under load mpv's backward start lags, so anything clearly past
+	// a single frame step (1/30 s) shows it played backward.
+	back := start - stopped
+	testing.expectf(t, back > 80 && back < 1500, "%s: moved back %d ms", name, back)
+	pump(a, 30, nil)
+	after, _ := app.viewer_current_ms(a)
+	testing.expectf(t, after == stopped, "%s: still moving after release (%d -> %d)", name, stopped, after)
 }
 
 // Adds a run of ten events within 2.7 s beside the scene's isolated ones, then hovers the biggest marker group
@@ -329,15 +359,15 @@ load_scene :: proc(t: ^testing.T, a: ^app.App, media: string) -> bool {
 		{500, .Round_Start, "Round start", 0},
 		{1500, .Kill, "AK-47", 0},
 		{2200, .Headshot, "AK-47 HS", 0},
-		{3000, .Round_End, "Round end", 0},
+		{3000, .Round_End, events.ROUND_WON_LABEL, 0},
 		{3500, .Round_Start, "Round start", 1},
 		{4500, .Kill, "M4A1-S", 1},
 		{5000, .Multikill_3k, "3K", 1},
 		{6000, .Bomb_Planted, "Bomb planted", 1},
-		{7000, .Round_End, "Round end", 1},
+		{7000, .Round_End, events.ROUND_LOST_LABEL, 1},
 		{7500, .Round_Start, "Round start", 2},
 		{9500, .Multikill_5k, "ACE", 2},
-		{10500, .Round_End, "Round end", 2},
+		{10500, .Round_End, events.ROUND_WON_LABEL, 2},
 		{11000, .Bookmark, "Bookmark", -1},
 	}
 	for spec, i in specs {

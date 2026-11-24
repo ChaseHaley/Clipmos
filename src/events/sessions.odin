@@ -45,6 +45,15 @@ Round_Block :: struct {
 	// The local player's kills in the round as the kill events imply: one per single-kill event, and at
 	// least N for an NK multikill.
 	kills:     int,
+	// Whether the local player's team won the round, from its round_end label.
+	outcome:   Round_Outcome,
+}
+
+// A round's result for the local player; Unknown before the round ends or when the packet did not say.
+Round_Outcome :: enum {
+	Unknown,
+	Won,
+	Lost,
 }
 
 // One entry of the Buffer view's session list: a stretch on one map and mode, or in the main menu.
@@ -245,6 +254,12 @@ feed_round :: proc(block: ^Session_Block, e: Event, newest_ms: i64) {
 	#partial switch e.kind {
 	case .Round_End:
 		round.end_ms = e.timestamp_ms + ROUND_END_TAIL_MS
+		switch e.label {
+		case ROUND_WON_LABEL:
+			round.outcome = .Won
+		case ROUND_LOST_LABEL:
+			round.outcome = .Lost
+		}
 	case .Multikill_5k:
 		raise_best(round, .K5, 5)
 	case .Multikill_4k:

@@ -209,7 +209,7 @@ samples_in_order :: proc(t: ^testing.T) {
 		t,
 		feed(t, &d, P4, 70_000),
 		{
-			{.Round_End, "Round Over"},
+			{.Round_End, "Round Won"},
 			{.Low_Hp_Clutch, "Survived at 12 HP!"},
 			{.High_Dmg, "312 DMG Round"},
 			{.Mvp, "Round MVP"},
@@ -310,6 +310,20 @@ start_round :: proc(t: ^testing.T, d: ^gsi.Detector, base: Shot) -> Shot {
 	expect_events(t, feed(t, d, shot_json(base), 1000), {{.Session_Change, "competitive · de_mirage"}})
 	expect_events(t, feed(t, d, shot_json(live), 2000), {{.Round_Start, "Round Start"}})
 	return live
+}
+
+// A round_end says whether the local player's team won (P4 is won by CT, the player's team).
+@(test)
+round_end_says_won_or_lost :: proc(t: ^testing.T) {
+	d: gsi.Detector
+	defer gsi.detector_destroy(&d)
+	_ = start_round(t, &d, P2)
+	lost, _ := strings.replace_all(P4, `"win_team":"CT"`, `"win_team":"T"`, context.temp_allocator)
+	got := feed(t, &d, lost, 70_000)
+	if testing.expect(t, len(got) > 0) {
+		testing.expect_value(t, got[0].kind, events.Kind.Round_End)
+		testing.expect_value(t, got[0].label, events.ROUND_LOST_LABEL)
+	}
 }
 
 @(test)

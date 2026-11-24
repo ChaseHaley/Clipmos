@@ -21,6 +21,8 @@ DEFAULT_BUFFER_VOLUME :: 100
 DEFAULT_EDITOR_VOLUME :: 100
 // The owner's Discord upload limit (Nitro); 0 would mean no limit.
 DEFAULT_COPY_LIMIT_MB :: 500
+// Holding the previous/next frame key plays at this percent of normal speed, backward or forward.
+DEFAULT_FRAME_HOLD_SPEED_PCT :: 25
 // The game watched when the list is left empty.
 DEFAULT_WATCHED_GAME :: "cs2.exe"
 
@@ -41,6 +43,8 @@ EDITOR_VOLUME_MIN :: 0
 EDITOR_VOLUME_MAX :: 100
 COPY_LIMIT_MB_MIN :: 0
 COPY_LIMIT_MB_MAX :: 10_000
+FRAME_HOLD_SPEED_PCT_MIN :: 5
+FRAME_HOLD_SPEED_PCT_MAX :: 100
 
 // The settings. Field order is the key order of config.json. Every string and watched_games are allocated
 // with the allocator watched_games carries, which config_destroy frees them with.
@@ -73,6 +77,8 @@ Config :: struct {
 	// Whether closing the window hides Clipmos to the system tray, where it keeps recording, instead of
 	// quitting.
 	minimize_to_tray:        bool,
+	// The speed, in percent, that holding the previous/next frame key plays at, backward or forward.
+	frame_hold_speed_pct:    int,
 }
 
 // The default settings; the buffer and clips folders sit under paths.videos_root.
@@ -99,6 +105,7 @@ config_default :: proc(paths: Paths, allocator := context.allocator) -> Config {
 		editor_muted = false,
 		copy_limit_mb = DEFAULT_COPY_LIMIT_MB,
 		minimize_to_tray = true,
+		frame_hold_speed_pct = DEFAULT_FRAME_HOLD_SPEED_PCT,
 	}
 	append(&c.watched_games, strings.clone(DEFAULT_WATCHED_GAME, allocator))
 	return c
@@ -157,6 +164,7 @@ config_clamp :: proc(c: ^Config) {
 	c.buffer_volume = clamp(c.buffer_volume, BUFFER_VOLUME_MIN, BUFFER_VOLUME_MAX)
 	c.editor_volume = clamp(c.editor_volume, EDITOR_VOLUME_MIN, EDITOR_VOLUME_MAX)
 	c.copy_limit_mb = clamp(c.copy_limit_mb, COPY_LIMIT_MB_MIN, COPY_LIMIT_MB_MAX)
+	c.frame_hold_speed_pct = clamp(c.frame_hold_speed_pct, FRAME_HOLD_SPEED_PCT_MIN, FRAME_HOLD_SPEED_PCT_MAX)
 
 	allocator := c.watched_games.allocator
 	kept := 0
@@ -291,6 +299,7 @@ decode :: proc(text: string, c: ^Config, allocator: runtime.Allocator) -> bool {
 	read_bool(object, "editor_muted", &c.editor_muted) or_return
 	read_int(object, "copy_limit_mb", &c.copy_limit_mb, COUNT_FIELD_MAX) or_return
 	read_bool(object, "minimize_to_tray", &c.minimize_to_tray) or_return
+	read_int(object, "frame_hold_speed_pct", &c.frame_hold_speed_pct, COUNT_FIELD_MAX) or_return
 	return true
 }
 
@@ -435,6 +444,8 @@ encode :: proc(c: Config, allocator: runtime.Allocator) -> string {
 	strings.write_int(&b, c.copy_limit_mb)
 	write_key(&b, "minimize_to_tray", first = false)
 	strings.write_string(&b, "true" if c.minimize_to_tray else "false")
+	write_key(&b, "frame_hold_speed_pct", first = false)
+	strings.write_int(&b, c.frame_hold_speed_pct)
 	strings.write_string(&b, "\n}")
 	return strings.to_string(b)
 }

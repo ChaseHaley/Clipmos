@@ -358,6 +358,8 @@ Ui :: struct {
 	mouse_released: input.Mouse_Buttons,
 	buttons:        [dynamic]Ui_Button,
 	keys:           [dynamic]Ui_Key,
+	// The keys held down now, from their press until their release (key_held).
+	keys_down:      [input.Key]bool,
 	typed:          strings.Builder,
 	wheel:          [2]f32,
 	wheel_pos:      [2]f32,
@@ -435,6 +437,7 @@ ui_event :: proc(a: ^App, event: platform.Event) {
 		u.wheel_pos, u.wheel_shift, u.modifiers = {f32(e.x), f32(e.y)}, .Shift in e.modifiers, e.modifiers
 	case input.Key_Event:
 		u.modifiers = e.modifiers
+		u.keys_down[e.key] = e.pressed
 		if !e.pressed {break}
 		key := e
 		key.text = ""
@@ -451,6 +454,7 @@ ui_event :: proc(a: ^App, event: platform.Event) {
 		if !e.focused {
 			u.active = {}
 			u.mouse_down = {}
+			u.keys_down = {}
 		}
 	}
 }
@@ -1219,6 +1223,12 @@ key_pressed :: proc(a: ^App, key: input.Key, modifiers: input.Modifiers = {}) ->
 		return true
 	}
 	return false
+}
+
+// Whether `key` is held down now, for shortcuts that act while held; false while a text field or a modal
+// surface has the keys.
+key_held :: proc(a: ^App, key: input.Key) -> bool {
+	return a.ui.keys_down[key] && !ui_blocked(a) && !text_focused(a)
 }
 
 // Offers a tooltip for control `id` while the pointer rests on `r` and nothing registered later covers it.

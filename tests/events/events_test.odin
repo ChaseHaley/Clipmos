@@ -289,7 +289,7 @@ sessions_competitive_match_rounds_and_best_tags :: proc(t: ^testing.T) {
 		ev(20_000, .Round_Start, "", m, c, 2),
 		ev(21_000, .Bomb_Planted, "", m, c, 2),
 		ev(22_000, .Bomb_Defused, "", m, c, 2),
-		ev(23_000, .Round_End, "", m, c, 3),
+		ev(23_000, .Round_End, events.ROUND_WON_LABEL, m, c, 3),
 	}
 	sessions := events.build_sessions(input, 500, 30_000, true)
 	defer events.sessions_destroy(&sessions)
@@ -309,9 +309,10 @@ sessions_competitive_match_rounds_and_best_tags :: proc(t: ^testing.T) {
 		return
 	}
 	// A plant before a 2K no longer blocks it: the highest moment wins.
-	testing.expect_value(t, s.rounds[0], events.Round_Block{1, 2000, 12_000, .K2, 2})
-	testing.expect_value(t, s.rounds[1], events.Round_Block{2, 12_000, 20_000, .K4, 4})
-	testing.expect_value(t, s.rounds[2], events.Round_Block{3, 20_000, 27_000, .Defuse, 0})
+	testing.expect_value(t, s.rounds[0], events.Round_Block{1, 2000, 12_000, .K2, 2, .Unknown})
+	testing.expect_value(t, s.rounds[1], events.Round_Block{2, 12_000, 20_000, .K4, 4, .Unknown})
+	// Its round_end says the round was won.
+	testing.expect_value(t, s.rounds[2], events.Round_Block{3, 20_000, 27_000, .Defuse, 0, .Won})
 }
 
 @(test)
@@ -326,8 +327,8 @@ sessions_round_numbers_fall_back_to_count :: proc(t: ^testing.T) {
 	sessions := events.build_sessions(input, 0, 9000, false)
 	defer events.sessions_destroy(&sessions)
 	if testing.expect_value(t, len(sessions), 1) && testing.expect_value(t, len(sessions[0].rounds), 2) {
-		testing.expect_value(t, sessions[0].rounds[0], events.Round_Block{1, 2000, 5000, .K5, 5})
-		testing.expect_value(t, sessions[0].rounds[1], events.Round_Block{2, 5000, 9000, .None, 0})
+		testing.expect_value(t, sessions[0].rounds[0], events.Round_Block{1, 2000, 5000, .K5, 5, .Unknown})
+		testing.expect_value(t, sessions[0].rounds[1], events.Round_Block{2, 5000, 9000, .None, 0, .Unknown})
 	}
 }
 
@@ -436,7 +437,7 @@ sessions_implicit_block_before_any_marker :: proc(t: ^testing.T) {
 		testing.expect_value(t, s.start_ms, 1000)
 		testing.expect_value(t, s.end_ms, 9000)
 		if testing.expect_value(t, len(s.rounds), 1) {
-			testing.expect_value(t, s.rounds[0], events.Round_Block{4, 2000, 9000, .K2, 2})
+			testing.expect_value(t, s.rounds[0], events.Round_Block{4, 2000, 9000, .K2, 2, .Unknown})
 		}
 	}
 	events.sessions_destroy(&sessions)

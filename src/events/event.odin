@@ -75,6 +75,12 @@ MAIN_MENU_LABEL :: "Main Menu"
 // The label a bookmark gets when the caller gives none.
 BOOKMARK_LABEL :: "Bookmark"
 
+// The labels of the detector's round_end events: the local player's team won or lost the round, or the
+// packet did not say (older events say "Round Over").
+ROUND_WON_LABEL :: "Round Won"
+ROUND_LOST_LABEL :: "Round Lost"
+ROUND_OVER_LABEL :: "Round Over"
+
 // One timeline event. Every string is owned by whoever owns the event (see event_clone and
 // event_destroy); the empty string stands for JSON null in map_name, mode and activity.
 Event :: struct {

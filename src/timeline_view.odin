@@ -255,7 +255,8 @@ timeline_draw :: proc(a: ^App, r: Rect) {
 	if tl.detached && timeline.view_contains(tl.view, total, playhead) {
 		tl.detached = false
 	}
-	if has_track && viewer_playing(a) && !viewer_previewing(a) && tl.drag == .None && !tl.detached {
+	moving := viewer_playing(a) || viewer_frame_key_playing(a)
+	if has_track && moving && !viewer_previewing(a) && tl.drag == .None && !tl.detached {
 		timeline.view_follow(&tl.view, total, playhead)
 	}
 	modal := modal_open(a)
@@ -908,8 +909,8 @@ timeline_handle_input :: proc(a: ^App, track: Rect, kind: Timeline_Drag, hit: In
 	viewer_seek_ms(a, target, false)
 }
 
-// timeline_scrollbar draws the 6 DIP horizontal scrollbar: a draggable thumb, and a press beside it centres
-// the window there.
+// timeline_scrollbar draws the 6 DIP horizontal scrollbar: a draggable thumb, a press beside it centres the
+// window there, and an accent mark shows where the playhead is in the whole buffer.
 @(private = "file")
 timeline_scrollbar :: proc(a: ^App, bar: Rect, modal: bool) {
 	tl := &a.timeline
@@ -948,6 +949,11 @@ timeline_scrollbar :: proc(a: ^App, bar: Rect, modal: bool) {
 	}
 	color := pal.muted if tl.drag == .Thumb || thumb_hit.hovered else pal.faint
 	fill(a, thumb, color, ui.pill_radius(thumb))
+	if ms, ok := viewer_current_ms(a); ok && !viewer_previewing(a) {
+		frac := clamp(timeline.abs_to_pos_snapped(a.track, ms) / total, 0, 1)
+		x := math.round(bar.x + f32(frac) * (bar.width - dp(a, 2)))
+		fill(a, {x, bar.y, dp(a, 2), bar.height}, pal.accent, dp(a, 1))
+	}
 }
 
 // timeline_scale_rect grows `r` by `factor` about its centre.

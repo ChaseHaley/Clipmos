@@ -57,6 +57,7 @@ Settings_View :: struct {
 	obs_port:         Field,
 	obs_password:     Field,
 	copy_limit:       Field,
+	frame_hold:       Field,
 	obs_exe_path:     Field,
 	buffer_dir:       Field,
 	clips_dir:        Field,
@@ -96,6 +97,7 @@ settings_open :: proc(a: ^App) {
 	field_set(&s.obs_port, fmt.tprintf("%d", c.obs_port))
 	field_set(&s.obs_password, c.obs_password)
 	field_set(&s.copy_limit, fmt.tprintf("%d", c.copy_limit_mb))
+	field_set(&s.frame_hold, fmt.tprintf("%d", c.frame_hold_speed_pct))
 	field_set(&s.obs_exe_path, c.obs_exe_path)
 	field_set(&s.buffer_dir, c.buffer_dir)
 	field_set(&s.clips_dir, c.clips_dir)
@@ -235,6 +237,12 @@ settings_draw :: proc(a: ^App) {
 	right = cut_right(&row, half)
 	label_limit := "Clipboard Copy Limit (MB, 0 = none)"
 	settings_field(a, "settings.copy_limit", right, label_limit, &s.copy_limit, "0–10000", &submit, true)
+	_ = cut_top(&content, grid_gap)
+
+	row = cut_top(&content, field_h)
+	left = cut_left(&row, half)
+	label_hold := "Hold , / . Playback Speed (%)"
+	settings_field(a, "settings.frame_hold", left, label_hold, &s.frame_hold, "5–100", &submit, true)
 	_ = cut_top(&content, grid_gap)
 
 	row = cut_top(&content, dp(a, SETTINGS_CONTROL_H))
@@ -445,6 +453,12 @@ settings_save :: proc(a: ^App) {
 		config.COPY_LIMIT_MB_MIN,
 		config.COPY_LIMIT_MB_MAX,
 	)
+	c.frame_hold_speed_pct = settings_parse_int(
+		field_text(&s.frame_hold),
+		c.frame_hold_speed_pct,
+		config.FRAME_HOLD_SPEED_PCT_MIN,
+		config.FRAME_HOLD_SPEED_PCT_MAX,
+	)
 	c.obs_host = field_text(&s.obs_host)
 	c.obs_password = field_text(&s.obs_password)
 	c.obs_exe_path = strings.trim_space(field_text(&s.obs_exe_path))
@@ -480,7 +494,7 @@ settings_parse_int :: proc(text: string, current, lo, hi: int) -> int {
 
 // Every text field of the draft, for teardown.
 @(private = "file")
-settings_fields :: proc(s: ^Settings_View) -> [12]^Field {
+settings_fields :: proc(s: ^Settings_View) -> [13]^Field {
 	return {
 		&s.watched_games,
 		&s.auto_stop_delay,
@@ -491,6 +505,7 @@ settings_fields :: proc(s: ^Settings_View) -> [12]^Field {
 		&s.obs_port,
 		&s.obs_password,
 		&s.copy_limit,
+		&s.frame_hold,
 		&s.obs_exe_path,
 		&s.buffer_dir,
 		&s.clips_dir,

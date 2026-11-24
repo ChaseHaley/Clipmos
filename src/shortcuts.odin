@@ -13,7 +13,11 @@ END_MARGIN_MS :: 1000
 // They stay out of the way of a focused text field, the settings panel and the confirm dialog; the Editor
 // handles its own keys while it draws.
 shortcuts_frame :: proc(a: ^App) {
-	if a.mode != .Buffer || text_focused(a) || modal_open(a) {return}
+	if a.mode != .Buffer || text_focused(a) || modal_open(a) {
+		// A held frame key stops playing once the keys go elsewhere.
+		viewer_frame_key(a, 0, 0)
+		return
+	}
 	if key_pressed(a, .Escape) {
 		switch {
 		case timeline_menu_is_open(a):
@@ -34,9 +38,14 @@ shortcuts_frame :: proc(a: ^App) {
 	if key_pressed(a, .Arrow_Right, {.Shift}) {shortcuts_seek_by(a, SEEK_FINE_MS)}
 	if key_pressed(a, .Arrow_Up) {viewer_set_volume(a, viewer_volume(a) + VOLUME_WHEEL_STEP)}
 	if key_pressed(a, .Arrow_Down) {viewer_set_volume(a, viewer_volume(a) - VOLUME_WHEEL_STEP)}
-	// `,` `.` and `<` `>` (Shift on the same keys) step one frame.
-	if key_pressed(a, .Comma) || key_pressed(a, .Comma, {.Shift}) {viewer_step_frame(a, false)}
-	if key_pressed(a, .Period) || key_pressed(a, .Period, {.Shift}) {viewer_step_frame(a, true)}
+	// `,` `.` and `<` `>` (Shift on the same keys) step one frame; held, they play backward or forward slowly.
+	pressed := 0
+	if key_pressed(a, .Comma) || key_pressed(a, .Comma, {.Shift}) {pressed = -1}
+	if key_pressed(a, .Period) || key_pressed(a, .Period, {.Shift}) {pressed = 1}
+	held := 0
+	if key_held(a, .Comma) {held = -1}
+	if key_held(a, .Period) {held = 1}
+	viewer_frame_key(a, pressed, held)
 	if key_pressed(a, .I) {
 		if ms, ok := viewer_current_ms(a); ok {mark_in(a, ms)}
 	}

@@ -1,6 +1,7 @@
 package main
 
 import "core:fmt"
+import "core:math"
 import "core:strings"
 import "clipmos:events"
 import "clipmos:timeline"
@@ -336,6 +337,9 @@ left_rail_rounds :: proc(a: ^App, session: ^events.Session_Block, area: Rect, cl
 	tile_h := 2 * pad_y + dp(a, RAIL_LINE_SMALL)
 	column_w := (area.width - gap) / 2
 	radius := ui.RADIUS_CONTROL * a.scale
+	// The round the playhead is in gets the session card's accent bar, as an outline marks its section.
+	playhead, has_playhead := viewer_current_ms(a)
+	if viewer_previewing(a) {has_playhead = false}
 
 	for round, i in session.rounds {
 		column := f32(i % 2)
@@ -387,19 +391,43 @@ left_rail_rounds :: proc(a: ^App, session: ^events.Session_Block, area: Rect, cl
 			glow(a, tile, tag_color, radius, dp(a, 8))
 		}
 		fill(a, tile, pal.surface_raised, radius)
+		// Won rounds are tinted green and lost ones red; a multikill tier's colour lies over that.
+		outcome_color := pal.border
+		switch round.outcome {
+		case .Won:
+			outcome_color = pal.success
+		case .Lost:
+			outcome_color = pal.danger
+		case .Unknown:
+		}
+		if round.outcome != .Unknown {
+			fill(a, tile, rail_alpha(outcome_color, 0.16), radius)
+			outcome_color = rail_alpha(outcome_color, 0.6)
+		}
 		if tier > 0 {
 			fill(a, tile, rail_alpha(tag_color, fill_alpha[tier]), radius)
 		}
-		outline := rail_alpha(tag_color, edge_alpha[tier]) if tier > 0 else pal.border
+		outline := rail_alpha(tag_color, edge_alpha[tier]) if tier > 0 else outcome_color
 		if active {
 			fill(a, tile, rail_alpha(pal.selection, 0.6), radius)
 			stroke(a, tile, pal.accent, radius, dp(a, 2))
 		} else {
 			stroke(a, tile, pal.accent if interaction.hovered else outline, radius)
 		}
+		if has_playhead && round.start_ms <= playhead && playhead < round.end_ms {
+			bar := dp(a, 2)
+			fill(a, {tile.x + bar, tile.y + bar * 2, bar, tile.height - bar * 4}, pal.accent, bar / 2)
+		}
 
 		inner := rect_inset(tile, pad_x, pad_y)
-		text(a, inner, fmt.tprintf("R%d", round.round_num), .Strong, pal.text)
+		number := fmt.tprintf("R%d", round.round_num)
+		text(a, inner, number, .Strong, pal.text)
+		// A round with kills but no multikill gets a small accent dot after its number.
+		if round.kills > 0 && round.best < .K2 {
+			dot := dp(a, 5)
+			x := inner.x + text_width(a, number, .Strong) + dp(a, 4)
+			fill(a, {x, math.round(inner.y + (inner.height - dot) / 2), dot, dot}, pal.accent, dot / 2)
+		}
 		glyph_size := dp(a, LEFT_RAIL_TILE_GLYPH)
 		if len(tag) > 0 {
 			tag_w := text_width(a, tag, .Strong)
