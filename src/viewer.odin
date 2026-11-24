@@ -752,10 +752,14 @@ viewer_preview_free :: proc(v: ^Viewer) {
 	v.preview_path, v.preview_name, v.preview = "", "", false
 }
 
-// viewer_empty_card is the centred card shown while there is no footage (spec-buffer-ui 8, States). It is
+// viewer_empty_card is the centred card shown while there is no footage (spec-buffer-ui 8, States): the setup
+// checklist while something recording needs is not ready, otherwise the "Armed & waiting" card. That one is
 // drawn top-down from the box centre, then moved up by half its measured height.
 @(private = "file")
 viewer_empty_card :: proc(a: ^App, box: Rect) {
+	if setup_checklist_draw(a, box) {
+		return
+	}
 	pal := palette(a)
 	pad := dp(a, 20)
 	card_w := min(dp(a, 400), box.width - dp(a, 32))

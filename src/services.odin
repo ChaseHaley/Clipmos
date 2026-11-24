@@ -50,20 +50,25 @@ Services :: struct {
 }
 
 // The installer thread and the inbox its one result comes back through. `auto` marks the startup run,
-// which only writes a missing or stale cfg and stays quiet when there is nothing to do.
+// which only writes a missing or stale cfg and stays quiet when there is nothing to do. `outcome` is what
+// the last finished run found, for the setup checklist; `checked` is false until a run finished.
 Services_Install :: struct {
 	thread:  ^thread.Thread,
 	port:    int,
 	auto:    bool,
 	results: host.Inbox(Services_Install_Result),
+	outcome: gsi.Ensure_Outcome,
+	checked: bool,
 }
 
 // The installer's outcome: `message` is the toast text (owned), `ok` picks its kind, and a `quiet` result
-// (the startup run found no CS2 or an up-to-date cfg) is dropped without a toast.
+// (the startup run found no CS2 or an up-to-date cfg) is dropped without a toast. A button run reports
+// `outcome` as .Installed or .Failed.
 Services_Install_Result :: struct {
 	message: string,
 	ok:      bool,
 	quiet:   bool,
+	outcome: gsi.Ensure_Outcome,
 }
 
 /*
@@ -548,6 +553,7 @@ services_install_poll :: proc(a: ^App) {
 	results := make([dynamic]Services_Install_Result, context.temp_allocator)
 	_ = host.inbox_take(&install.results, &results)
 	for &result in results {
+		install.outcome, install.checked = result.outcome, true
 		if !result.quiet {
 			notify(a, result.ok ? Notice_Kind.Success : Notice_Kind.Error, result.message)
 		}
@@ -601,12 +607,14 @@ services_install_run :: proc(t: ^thread.Thread) {
 			message = message,
 			ok      = outcome != .Failed,
 			quiet   = outcome == .No_Cs2 || outcome == .Up_To_Date,
+			outcome = outcome,
 		}
 	} else {
 		message, ok := gsi.install_cs2_cfg(install.port)
 		result = Services_Install_Result {
 			message = message,
 			ok      = ok,
+			outcome = gsi.Ensure_Outcome.Installed if ok else gsi.Ensure_Outcome.Failed,
 		}
 	}
 	if host.inbox_push(&install.results, result) != nil {services_install_result_destroy(&result)}

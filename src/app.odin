@@ -110,6 +110,8 @@ App :: struct {
 	fullscreen:       Fullscreen,      // fullscreen.odin
 	// The compression Save uses this session, Original each launch, and its picker's popup.
 	export_quality:   Export_Quality,
+	// The empty viewer's setup checklist: its cached disk checks and last layout.
+	setup:            Setup_Checklist,
 }
 
 // Which list the lower half of the right rail shows.
