@@ -18,6 +18,18 @@ Player_Options :: struct {
 	// The folder mpv keeps the shaders it compiles in. A player's first frame compiles them, which took
 	// over 100 ms of the UI thread; from the cache it takes about 14. Empty keeps mpv's default.
 	shader_cache_dir: string,
+	// A player without a device decodes video anyway, for player_request_picture, rather than playing
+	// audio only. Its hwdec must then be software or a copy mode such as "d3d11va-copy", which decodes on a
+	// device of mpv's own.
+	pictures:         bool,
+}
+
+// A still picture player_request_picture brought: width x height premultiplied RGBA pixels, rows top first.
+// `serial` counts the pictures, so a new one is told from the last.
+Player_Picture :: struct {
+	width, height: int,
+	pixels:        [dynamic]u8,
+	serial:        u64,
 }
 
 Error :: enum {
@@ -74,7 +86,13 @@ Player :: struct {
 	target_size: [2]int,
 	// player_load ran, so audio output may have started; see player_destroy.
 	had_media:   bool,
+	// The last picture player_request_picture brought; its pixels are owned with `allocator`.
+	picture:     Player_Picture,
 }
+
+// The reply_userdata of player_request_picture's command; player_command's replies carry 0.
+@(private)
+PICTURE_REPLY :: 1
 
 // The properties a player observes; each value is the reply_userdata of its Property_Change events.
 @(private)
@@ -116,8 +134,8 @@ observed_properties := [Observed]Observed_Property {
 // Makes a player that renders on `d3d_device`, an ID3D11Device such as render.device_native_handles
 // returns, and calls `waker` from mpv's threads whenever it has events or a frame, so the UI loop wakes
 // and calls player_poll and player_render. A nil device makes an audio-only player, as for a montage's
-// music: it decodes no video and player_render never renders. Loads libmpv first. On failure `p` is
-// left empty.
+// music: it decodes no video and player_render never renders; with options.pictures it decodes video but
+// shows it only through player_request_picture. Loads libmpv first. On failure `p` is left empty.
 @(require_results)
 player_create :: proc(
 	p: ^Player,
@@ -127,6 +145,7 @@ player_create :: proc(
 	allocator := context.allocator,
 ) -> Error {
 	p^ = {waker = waker, allocator = allocator}
+	p.picture.pixels.allocator = allocator
 	if err := load(); err != nil {
 		log.errorf("libmpv is unavailable: %v", err)
 		return .Library_Unavailable
@@ -142,16 +161,17 @@ player_create :: proc(
 	// the renderer loads every hardware decoding interop mpv has when it starts, CUDA's among them, which
 	// took 70 to 140 ms of the UI thread per player; d3d11va needs only its own and software decoding none.
 	video := d3d_device != nil
+	pictures := !video && options.pictures
 	interop := ""
 	switch options.hwdec {
 	case "d3d11va":
 		interop = "d3d11va"
-	case "no":
+	case "no", "d3d11va-copy":
 		interop = "no"
 	}
 	settings := [?][2]string {
 		{"vo", "libmpv" if video else "null"},
-		{"vid", "" if video else "no"},
+		{"vid", "" if video || pictures else "no"},
 		{"hwdec", options.hwdec},
 		{"gpu-hwdec-interop", interop},
 		{"ao", options.ao},
@@ -226,6 +246,7 @@ player_destroy :: proc(p: ^Player) {
 		lib.terminate_destroy(p.handle)
 	}
 	delete(p.state.path, p.allocator)
+	delete(p.picture.pixels)
 	p^ = {}
 }
 
@@ -286,6 +307,26 @@ player_set_mute :: proc(p: ^Player, muted: bool) {
 	player_set_flag(p, "mute", muted)
 }
 
+// Has a pictures player scale every decoded frame to fit width x height, its aspect kept, before
+// player_request_picture takes it. The scaling is software's, on mpv's threads.
+player_set_picture_size :: proc(p: ^Player, width, height: int) {
+	if p.handle == nil {return}
+	filter := fmt.tprintf("scale=w=%d:h=%d:force_original_aspect_ratio=decrease:flags=area", width, height)
+	value := strings.clone_to_cstring(filter, context.temp_allocator)
+	err := Mpv_Error(lib.set_property_string(p.handle, "vf", value))
+	if err != .Success {log.warnf("setting mpv's vf to %s failed: %s", filter, error_text(err))}
+}
+
+// Asks a pictures player for the frame it shows now; player_poll puts it in p.picture when it comes.
+// Commands run in order, so a seek queued after this does not change the picture.
+player_request_picture :: proc(p: ^Player) {
+	if p.handle == nil {return}
+	argv := [?]cstring{"screenshot-raw", "video", "rgba", nil}
+	if err := Mpv_Error(lib.command_async(p.handle, PICTURE_REPLY, raw_data(argv[:]))); err != .Success {
+		log.warnf("asking mpv for a picture failed: %s", error_text(err))
+	}
+}
+
 // Takes every event mpv has queued and updates p.state from them, without waiting.
 player_poll :: proc(p: ^Player) {
 	if p.handle == nil {return}
@@ -311,8 +352,11 @@ player_poll :: proc(p: ^Player) {
 				log.warnf("mpv stopped playing: %s", error_text(p.state.error))
 			}
 		case .Command_Reply:
-			if err := Mpv_Error(event.error); err != .Success {
+			err := Mpv_Error(event.error)
+			if err != .Success {
 				log.warnf("an mpv command failed: %s", error_text(err))
+			} else if event.reply_userdata == PICTURE_REPLY {
+				player_take_picture(p, &(^Mpv_Event_Command)(event.data).result)
 			}
 		case .Log_Message:
 			message := (^Mpv_Event_Log_Message)(event.data)
@@ -342,6 +386,45 @@ player_render :: proc(p: ^Player, texture: rawptr, width, height: int) -> bool {
 	}
 	p.target, p.target_size = texture, {width, height}
 	return true
+}
+
+// Copies the RGBA image screenshot-raw returned into p.picture: a map of w, h, stride, format and data.
+// Video is opaque, so its RGBA is premultiplied as it is.
+@(private)
+player_take_picture :: proc(p: ^Player, result: ^Mpv_Node) {
+	if result.format != .Node_Map || result.u.list == nil {return}
+	list := result.u.list
+	width, height, stride: i64
+	format: string
+	data: ^Mpv_Byte_Array
+	for i in 0 ..< int(list.num) {
+		value := &list.values[i]
+		switch string(list.keys[i]) {
+		case "w":
+			if value.format == .Int64 {width = value.u.int64}
+		case "h":
+			if value.format == .Int64 {height = value.u.int64}
+		case "stride":
+			if value.format == .Int64 {stride = value.u.int64}
+		case "format":
+			if value.format == .String {format = string(value.u.string)}
+		case "data":
+			if value.format == .Byte_Array {data = value.u.ba}
+		}
+	}
+	row := int(width) * 4
+	if format != "rgba" || width < 1 || height < 1 || data == nil || int(stride) < row ||
+	   int(data.size) < int(stride) * int(height - 1) + row {
+		log.warnf("mpv's picture is not the RGBA image asked for: %dx%d %s", width, height, format)
+		return
+	}
+	resize(&p.picture.pixels, row * int(height))
+	source := ([^]u8)(data.data)
+	for y in 0 ..< int(height) {
+		copy(p.picture.pixels[y * row:][:row], source[y * int(stride):][:row])
+	}
+	p.picture.width, p.picture.height = int(width), int(height)
+	p.picture.serial += 1
 }
 
 // Tells mpv a frame it rendered reached the screen, which helps it pace playback. Call it after every

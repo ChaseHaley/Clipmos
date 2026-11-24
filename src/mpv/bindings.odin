@@ -108,7 +108,8 @@ Mpv_Event :: struct {
 	// An Mpv_Error for the reply events.
 	error:          c.int,
 	reply_userdata: u64,
-	// An ^Mpv_Event_Property, ^Mpv_Event_End_File or ^Mpv_Event_Log_Message, by event_id.
+	// An ^Mpv_Event_Property, ^Mpv_Event_End_File, ^Mpv_Event_Log_Message or ^Mpv_Event_Command, by
+	// event_id.
 	data:           rawptr,
 }
 
@@ -135,6 +136,37 @@ Mpv_Event_Log_Message :: struct {
 	// Ends with a line break.
 	text:      cstring,
 	log_level: Mpv_Log_Level,
+}
+
+// A Command_Reply event's data: what the command returned, valid only as long as the event.
+Mpv_Event_Command :: struct {
+	result: Mpv_Node,
+}
+
+// One value of an mpv node tree; `u` holds the member `format` names.
+Mpv_Node :: struct {
+	u:      struct #raw_union {
+		string: cstring,
+		flag:   c.int,
+		int64:  i64,
+		double: f64,
+		// For Node_Array and Node_Map.
+		list:   ^Mpv_Node_List,
+		ba:     ^Mpv_Byte_Array,
+	},
+	format: Mpv_Format,
+}
+
+Mpv_Node_List :: struct {
+	num:    c.int,
+	values: [^]Mpv_Node,
+	// A Node_Map's keys, one per value; nil for a Node_Array.
+	keys:   [^]cstring,
+}
+
+Mpv_Byte_Array :: struct {
+	data: rawptr,
+	size: c.size_t,
 }
 
 Mpv_Render_Param_Type :: enum c.int {

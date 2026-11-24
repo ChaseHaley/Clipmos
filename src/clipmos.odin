@@ -450,7 +450,6 @@ app_surface_ready :: proc(a: ^App) -> bool {
 app_recover :: proc(a: ^App) {
 	log.warn("the graphics device was lost; recreating it")
 	viewer_device_lost(a)
-	thumbnail_device_lost(a)
 	editor_device_lost(a)
 	host.surface_release(&a.surface)
 	device, options, err := device_make(a.driver)
@@ -507,8 +506,10 @@ app_frame :: proc(a: ^App, wait := false) {
 	a.now_ms = time.time_to_unix_nano(host.clock_wall(&a.clock)) / i64(time.Millisecond)
 	timeline.track_destroy(&a.track)
 	a.track = timeline.track_build(services_segments(a), a.now_ms)
-	viewer_render(a)
+	// The thumbnail's picture becomes an image before the players draw: mpv leaves its target bound, and an
+	// upload's mip generation after the viewer had drawn blanked the viewer's picture.
 	thumbnail_render(a)
+	viewer_render(a)
 	editor_render(a)
 	a.dirty = false
 	ui_frame_begin(a, frame, now)

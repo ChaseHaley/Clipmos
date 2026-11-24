@@ -444,9 +444,13 @@ dense_hover :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	testing.expectf(t, len(a.timeline.popover_rows) == biggest.count, "%s: the popover closed", name)
 }
 
+// The thumbnail picture serial timeline_thumbnail waits to see pass.
+@(private = "file")
+thumbnail_serial: u64
+
 // Hovering the bare track, above the markers, shows the thumbnail of the hovered time once the pointer
 // rests, exact to a 30 fps frame, and moving along the track brings it to the new time; the playhead stays.
-// The capture shows the second one.
+// The picture comes as pixels fitting the thumbnail. The capture shows the second one.
 @(private = "file")
 timeline_thumbnail :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	playhead, _ := app.viewer_current_ms(a)
@@ -459,19 +463,43 @@ timeline_thumbnail :: proc(t: ^testing.T, a: ^app.App, name: string) {
 		app.app_event(a, input.Mouse_Move_Event{window = a.window, x = i32(x), y = i32(y)})
 		exact :: proc(a: ^app.App) -> bool {
 			th := &a.thumbnail
-			return th.hovered && th.frame_ready && th.exact && !th.pending && th.sought_ms == th.hover_ms
+			return th.hovered && th.exact && th.pictured && !th.pending && th.sought_ms == th.hover_ms
 		}
 		if !testing.expectf(t, pump(a, 600, exact), "%s: no exact thumbnail at %.1f", name, share) {return}
-		// The exact seek's frame arrives a few turns after it is asked for.
-		pump(a, 40, nil)
 		th := &a.thumbnail
+		// The exact frame's picture arrives a few turns after it is asked for.
+		thumbnail_serial = th.player.picture.serial
+		arrived :: proc(a: ^app.App) -> bool {return a.thumbnail.player.picture.serial > thumbnail_serial}
+		if !testing.expectf(t, pump(a, 200, arrived), "%s: no picture at %.1f", name, share) {return}
 		testing.expectf(t, th.hover_ms == want, "%s: hovered %d, want %d", name, th.hover_ms, want)
 		secs, _ := app.viewer_parts_secs(th.parts[:], want)
 		got := th.player.state.time_pos
 		testing.expectf(t, abs(got - secs) <= 0.034, "%s: the thumbnail is at %.3f s, want %.3f s", name, got, secs)
+		picture := th.player.picture
+		fits := picture.width <= th.size.x && picture.height <= th.size.y &&
+			(picture.width == th.size.x || picture.height == th.size.y)
+		testing.expectf(t, fits, "%s: a %dx%d picture for a %v thumbnail", name, picture.width, picture.height, th.size)
+		testing.expectf(t, len(picture.pixels) == picture.width * picture.height * 4, "%s: picture size", name)
 	}
 	at, _ := app.viewer_current_ms(a)
 	testing.expectf(t, at == playhead, "%s: hovering moved the playhead from %d to %d", name, playhead, at)
+	// The pictures' images leave the viewer's picture alone: uploading one after mpv had drawn blanked it.
+	app.app_frame(a)
+	surface := host.surface_get(a.surface)
+	if !testing.expectf(t, surface != nil, "%s: no surface", name) {return}
+	bgra, err := render.surface_read_pixels(a.device, surface, context.temp_allocator)
+	if !testing.expectf(t, err == .None, "%s: reading the frame failed: %v", name, err) {return}
+	box := a.viewer.box
+	lit := 0
+	for row in 1 ..< 8 {
+		for column in 1 ..< 8 {
+			x := int(box.x + box.width * f32(column) / 8)
+			y := int(box.y + box.height * f32(row) / 8)
+			i := (y * int(a.width) + x) * 4
+			if int(bgra[i]) + int(bgra[i + 1]) + int(bgra[i + 2]) > 150 {lit += 1}
+		}
+	}
+	testing.expectf(t, lit > 10, "%s: the viewer went dark under the thumbnail (%d of 49 points lit)", name, lit)
 }
 
 // The settings form takes typing: a click focuses the port field, Ctrl+A selects it, and keys typed before
