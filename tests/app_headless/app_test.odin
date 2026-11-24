@@ -161,6 +161,16 @@ run_scenario :: proc(t: ^testing.T, root, media: string, scenario: Scenario) {
 			app.app_toggle_fullscreen(a)
 			testing.expectf(t, app.app_fullscreen(a), "%s: fullscreen did not turn on", name)
 			pump(a, 3, nil)
+			// Paused, with the pointer resting over the middle of the video and no panel out, the cursor
+			// hides after the idle time; the loop is woken for it.
+			app.viewer_set_playing(a, false)
+			middle := [2]i32{a.width / 2, a.height / 2}
+			app.app_event(a, input.Mouse_Move_Event{window = a.window, x = middle.x, y = middle.y})
+			pump(a, 40, nil)
+			_, wakes := app.fullscreen_deadline(a)
+			testing.expectf(t, wakes, "%s: nothing wakes the loop to hide the cursor", name)
+			hidden :: proc(a: ^app.App) -> bool {return a.ui.cursor == .Hidden}
+			testing.expectf(t, pump(a, 400, hidden), "%s: the resting cursor did not hide while paused", name)
 			// The pointer in the bottom-left corner is near both the left and the bottom edge, so the
 			// sessions rail and the dock slide in over the video.
 			corner := [2]f32{2, f32(a.height) - 2}

@@ -17,7 +17,7 @@ FULLSCREEN_EDGE :: 24
 FULLSCREEN_HIDE_DELAY :: 400 * time.Millisecond
 @(private = "file")
 FULLSCREEN_SLIDE :: 150 * time.Millisecond
-// How long the pointer rests over playing video before it hides.
+// How long the pointer rests over the video, playing or paused, before it hides.
 @(private = "file")
 FULLSCREEN_CURSOR_IDLE :: 2 * time.Second
 // The soft shadow around a panel, in DIPs.
@@ -38,7 +38,7 @@ Fullscreen :: struct {
 	hiding:   [Fullscreen_Panel]bool,
 	hide_at:  [Fullscreen_Panel]time.Tick,
 	slide:    [Fullscreen_Panel]ui.Motion,
-	// When the pointer last moved, for hiding it over playing video.
+	// When the pointer last moved, for hiding it while it rests over the video.
 	moved_at: time.Tick,
 }
 
@@ -63,7 +63,7 @@ app_toggle_fullscreen :: proc(a: ^App) {
 	a.dirty = true
 }
 
-// Notes pointer movement, which brings the cursor back over playing video.
+// Notes pointer movement, which brings the cursor back.
 fullscreen_pointer_moved :: proc(a: ^App) {
 	a.fullscreen.moved_at = host.clock_now(&a.clock)
 }
@@ -118,24 +118,35 @@ fullscreen_wanted :: proc(a: ^App, panel: Fullscreen_Panel) -> bool {
 	return text_focused(a) || modal_open(a)
 }
 
-// When the next hide is due, so the loop wakes for it with nothing else to do.
+// When the next hide is due (a panel's, or the pointer's while it rests with no panel out), so the loop wakes
+// for it with nothing else to do.
 fullscreen_deadline :: proc(a: ^App) -> (deadline: time.Tick, found: bool) {
 	f := &a.fullscreen
 	if !f.on {return}
 	for panel in Fullscreen_Panel {
 		if f.hiding[panel] {deadline, found = host.earliest(deadline, found, f.hide_at[panel])}
 	}
+	if fullscreen_cursor_may_hide(a) && !fullscreen_cursor_hidden(a) {
+		deadline, found = host.earliest(deadline, found, time.tick_add(f.moved_at, FULLSCREEN_CURSOR_IDLE))
+	}
 	return
 }
 
-// Whether the cursor should hide: video playing under a still pointer with no panel out.
+// Whether the cursor should hide: a pointer resting over the video, playing or paused, with no panel out.
 fullscreen_cursor_hidden :: proc(a: ^App) -> bool {
+	idle := time.tick_diff(a.fullscreen.moved_at, a.ui.now)
+	return fullscreen_cursor_may_hide(a) && idle >= FULLSCREEN_CURSOR_IDLE
+}
+
+// Whether the pointer is over the fullscreen video with no panel out, so resting there hides it.
+@(private = "file")
+fullscreen_cursor_may_hide :: proc(a: ^App) -> bool {
 	f := &a.fullscreen
-	if !f.on || !viewer_playing(a) || !a.ui.pointer_inside {return false}
+	if !f.on || !a.ui.pointer_inside {return false}
 	for panel in Fullscreen_Panel {
 		if f.slide[panel].value > 0 {return false}
 	}
-	return time.tick_diff(f.moved_at, a.ui.now) >= FULLSCREEN_CURSOR_IDLE
+	return true
 }
 
 // Where `panel` is at its current slide: the rails at full height on their sides, the dock along the bottom
