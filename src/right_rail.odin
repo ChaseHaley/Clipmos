@@ -27,7 +27,6 @@ RIGHT_RAIL_LIST_PAD_Y :: 6
 RIGHT_RAIL_LIST_GAP :: 7
 RIGHT_RAIL_BADGE :: 23
 RIGHT_RAIL_BADGE_GLYPH :: 14
-RIGHT_RAIL_EVENT_PREROLL_MS :: 5000
 
 // The per-part speed chips, matching montage.SPEEDS.
 RIGHT_RAIL_SPEED_LABELS :: [len(montage.SPEEDS)]string{"0.5x", "1x", "2x", "4x", "8x"}
@@ -439,7 +438,7 @@ right_rail_events :: proc(a: ^App, body: Rect, scoped: []events.Event) {
 		sub := fmt.tprintf("%s · %s", e.map_name, clock) if len(e.map_name) > 0 else fmt.tprintf("%s", clock)
 		glows := events.kind_tier(e.kind) == .Ace
 		if right_rail_row(a, id_of(e.id), row, body, event_glyph(e.kind), color, true, glows, e.label, sub) {
-			viewer_seek_ms(a, e.timestamp_ms - RIGHT_RAIL_EVENT_PREROLL_MS)
+			viewer_seek_event(a, e.timestamp_ms)
 		}
 	}
 	scroll_end(a, scroll_id, scroll, body, content)

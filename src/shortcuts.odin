@@ -41,6 +41,8 @@ shortcuts_frame :: proc(a: ^App) {
 	if key_pressed(a, .Arrow_Right) {shortcuts_seek_by(a, SEEK_STEP_MS)}
 	if key_pressed(a, .Arrow_Left, {.Shift}) {shortcuts_seek_by(a, -SEEK_FINE_MS)}
 	if key_pressed(a, .Arrow_Right, {.Shift}) {shortcuts_seek_by(a, SEEK_FINE_MS)}
+	if key_pressed(a, .Arrow_Left, {.Control}) {shortcuts_jump_event(a, -1)}
+	if key_pressed(a, .Arrow_Right, {.Control}) {shortcuts_jump_event(a, 1)}
 	if key_pressed(a, .Arrow_Up) {viewer_set_volume(a, viewer_volume(a) + VOLUME_WHEEL_STEP)}
 	if key_pressed(a, .Arrow_Down) {viewer_set_volume(a, viewer_volume(a) - VOLUME_WHEEL_STEP)}
 	// `,` `.` and `<` `>` (Shift on the same keys) step one frame; held, they play backward or forward slowly.
@@ -86,6 +88,26 @@ shortcuts_frame :: proc(a: ^App) {
 @(private = "file")
 shortcuts_seek_by :: proc(a: ^App, delta_ms: i64) {
 	if ms, ok := viewer_current_ms(a); ok {viewer_seek_ms(a, ms + delta_ms)}
+}
+
+// Seeks before the next (`dir` 1) or previous (-1) event the timeline shows, counted from
+// viewer_event_anchor_ms, so repeated presses step through the events one by one.
+@(private = "file")
+shortcuts_jump_event :: proc(a: ^App, dir: int) {
+	from, ok := viewer_event_anchor_ms(a)
+	if !ok {return}
+	items := a.track.items
+	first_ms, last_ms := items[0].start_ms, items[len(items) - 1].end_ms
+	best: i64
+	found := false
+	for e in services_scoped_events(a) {
+		t := e.timestamp_ms
+		if e.kind == .Session_Change || t < first_ms || t > last_ms {continue}
+		ahead := t > from if dir > 0 else t < from
+		closer := !found || (t < best if dir > 0 else t > best)
+		if ahead && closer {best, found = t, true}
+	}
+	if found {viewer_seek_event(a, best)}
 }
 
 // Where B bookmarks: the playhead, else the buffer's newest moment, else now (spec E20).

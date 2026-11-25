@@ -560,7 +560,7 @@ timeline_draw_markers :: proc(a: ^App, clip: Rect, track: Rect, modal: bool) {
 			if hit.clicked {
 				// Like a single marker: five seconds before the group's first event.
 				timeline_menu_close(a)
-				viewer_seek_ms(a, group[0].ms - 5000, true)
+				viewer_seek_event(a, group[0].ms)
 				clip_round_at(a, group[0].ms)
 			}
 		}
@@ -699,7 +699,7 @@ timeline_popover_draw :: proc(a: ^App) {
 	scroll_end(a, scroll_id, &tl.popover_scroll, body, f32(rows) * row_h)
 	if has_choice {
 		timeline_group_close(a)
-		viewer_seek_ms(a, chosen - 5000, true)
+		viewer_seek_event(a, chosen)
 	}
 }
 
@@ -731,7 +731,7 @@ timeline_marker_input :: proc(a: ^App, m: Timeline_Member, id: Id, rect: Rect, h
 	}
 	if hit.clicked {
 		timeline_menu_close(a)
-		viewer_seek_ms(a, m.ms - 5000, true)
+		viewer_seek_event(a, m.ms)
 		clip_round_at(a, m.ms)
 	}
 }

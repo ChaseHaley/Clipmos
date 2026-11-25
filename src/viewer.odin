@@ -117,6 +117,10 @@ Viewer :: struct {
 	// Space and a press on the video: held, they play at VIEWER_FAST_SPEED (viewer_fast_hold).
 	space_hold:         Viewer_Fast_Hold,
 	click_hold:         Viewer_Fast_Hold,
+	// The event the last event seek went to (viewer_seek_event), which the next and previous event are
+	// counted from while the playhead leads up to it.
+	event_ms:           i64,
+	has_event:          bool,
 }
 
 // A press that plays fast while held: whether it is down and since when, whether it has turned into fast
@@ -398,6 +402,26 @@ viewer_position_secs :: proc(a: ^App) -> f64 {
 		return 0
 	}
 	return timeline.abs_to_pos_snapped(a.track, ms)
+}
+
+// How far before an event a seek to it lands, so the moments leading up to it play (E21).
+EVENT_PREROLL_MS :: 5000
+
+// viewer_seek_event moves the playhead EVENT_PREROLL_MS before the event at `event_ms` and remembers the
+// event for viewer_event_anchor_ms.
+viewer_seek_event :: proc(a: ^App, event_ms: i64) {
+	viewer_seek_ms(a, event_ms - EVENT_PREROLL_MS)
+	a.viewer.event_ms, a.viewer.has_event = event_ms, true
+}
+
+// viewer_event_anchor_ms is where the next and previous event are counted from: the event the last event
+// seek went to while the playhead still leads up to it (a seek clamped into the buffer lands later, but
+// before the event), else the playhead.
+viewer_event_anchor_ms :: proc(a: ^App) -> (ms: i64, ok: bool) {
+	ms = viewer_current_ms(a) or_return
+	v := &a.viewer
+	if v.has_event && ms >= v.event_ms - EVENT_PREROLL_MS && ms <= v.event_ms {return v.event_ms, true}
+	return ms, true
 }
 
 // viewer_seek_ms moves the playhead to absolute time `ms`, leaving clip preview first, and lets the timeline

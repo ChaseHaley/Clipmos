@@ -6,6 +6,7 @@ import "core:log"
 import "core:math"
 import "core:os"
 import "core:strings"
+import "core:slice"
 import w "core:sys/windows"
 import "core:testing"
 import "core:thread"
@@ -215,6 +216,7 @@ run_scenario :: proc(t: ^testing.T, root, media: string, scenario: Scenario) {
 			}
 		case .Frame_Key_Hold:
 			frame_key_hold(t, a, name)
+			event_jumps(t, a, name)
 		case .Timeline_Thumbnail:
 			timeline_thumbnail(t, a, name)
 		case .Buffer_Empty, .Settings, .Confirm, .Editor:
@@ -298,6 +300,45 @@ session_zoom :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	app.timeline_fit_session(a)
 	testing.expectf(t, a.timeline.view.zoom > 1.3, "%s: zoom %v did not fit the session", name, a.timeline.view.zoom)
 	testing.expectf(t, app.services_playhead_session(a) == 0, "%s: the playhead is not in de_dust2", name)
+}
+
+// Ctrl+Right and Ctrl+Left step through the timeline's events one at a time from the playhead, each landing
+// before its event, even where events sit closer together than the lead-in and a lead-in clamps to the
+// buffer's start.
+@(private = "file")
+event_jumps :: proc(t: ^testing.T, a: ^app.App, name: string) {
+	if _, grouped := dense_group(t, a, name, 300); !grouped {return}
+	app.viewer_set_playing(a, false)
+	items := a.track.items
+	first_ms, last_ms := items[0].start_ms, items[len(items) - 1].end_ms
+	// Not frame scratch: the pumps below free that.
+	times := make([dynamic]i64)
+	defer delete(times)
+	for e in app.services_scoped_events(a) {
+		at := e.timestamp_ms
+		if e.kind == .Session_Change || at < first_ms || at > last_ms || slice.contains(times[:], at) {continue}
+		append(&times, at)
+	}
+	slice.sort(times[:])
+	if !testing.expectf(t, len(times) >= 6, "%s: only %d events to step through", name, len(times)) {return}
+	jump :: proc(a: ^app.App, key: input.Key) {
+		app.app_event(a, input.Key_Event{window = a.window, key = key, modifiers = {.Control}, pressed = true})
+		pump(a, 3, nil)
+		app.app_event(a, input.Key_Event{window = a.window, key = key, modifiers = {.Control}, pressed = false})
+		pump(a, 2, nil)
+	}
+	app.viewer_seek_ms(a, times[0] - 1)
+	pump(a, 3, nil)
+	for want in times[:6] {
+		jump(a, .Arrow_Right)
+		at, _ := app.viewer_current_ms(a)
+		landed := a.viewer.event_ms == want && at <= want && at >= want - app.EVENT_PREROLL_MS
+		testing.expectf(t, landed, "%s: Ctrl+Right landed at %d for event %d, want before %d", name, at, a.viewer.event_ms, want)
+	}
+	for want in ([]i64{times[4], times[3]}) {
+		jump(a, .Arrow_Left)
+		testing.expectf(t, a.viewer.event_ms == want, "%s: Ctrl+Left went to %d, want %d", name, a.viewer.event_ms, want)
+	}
 }
 
 // Holds `,`: past the hold delay the viewer plays backward at the configured 25 %, and releasing it pauses
