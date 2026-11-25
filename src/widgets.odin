@@ -236,7 +236,8 @@ text :: proc(a: ^App, r: Rect, s: string, kind: Text_Kind, color: [4]f32, align:
 	}
 	baseline := ui.baseline_in(r.y, r.height, t)
 	if kind != .Caption {
-		_ = ui.draw_text(t, &a.list, shown, math.round(x), baseline, color, r.width)
+		// Text that fits by text_width's measure; the extra pixel keeps a sub-pixel difference from eliding it.
+		_ = ui.draw_text(t, &a.list, shown, math.round(x), baseline, color, r.width + 1)
 		return
 	}
 	// Captions draw rune by rune to space their letters; what passes the rect's end is left out.

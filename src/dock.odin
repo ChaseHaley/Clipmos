@@ -134,8 +134,8 @@ dock_bookmark_ms :: proc(a: ^App) -> i64 {
 	return a.now_ms
 }
 
-// dock_meta_row: status text on the left; hint, zoom out, zoom readout, zoom in, Fit and, with a session
-// selected, Session on the right (4.1).
+// dock_meta_row: status text on the left; hint, with a session selected Session, Fit, the event filter, zoom
+// out, zoom readout, zoom in, in fullscreen the timeline's pin, and fullscreen on the right (4.1).
 @(private = "file")
 dock_meta_row :: proc(a: ^App, r: Rect) {
 	pal := palette(a)
@@ -143,23 +143,24 @@ dock_meta_row :: proc(a: ^App, r: Rect) {
 	zoom := a.timeline.view.zoom
 	icon := dp(a, 18)
 	centre_y := row.y + (row.height - icon) / 2
-	if session := services_active_session(a); session != nil {
-		label := "Session"
-		session_w := button_width(a, label, .None, .Ghost)
-		at := cut_right(&row, session_w)
-		tip := fmt.tprintf(`Zoom to fit "%s" (Shift+0)`, session.title)
-		if button(a, id_of("dock.fit_session"), {at.x, centre_y, at.width, icon}, label, .Ghost, tooltip = tip) {
-			timeline_fit_session(a)
-		}
-		_ = cut_right(&row, dp(a, 4))
+	modal := modal_open(a)
+	fullscreen := app_fullscreen(a)
+	fs_glyph: Glyph = .Exit_Fullscreen if fullscreen else .Fullscreen
+	fs_tip := "Exit fullscreen (F)" if fullscreen else "Fullscreen (F)"
+	fs := cut_right(&row, icon)
+	if icon_button(a, id_of("dock.fullscreen"), {fs.x, centre_y, icon, icon}, fs_glyph, fs_tip, !modal) {
+		app_toggle_fullscreen(a)
 	}
-	if zoom > timeline.MIN_ZOOM {
-		fit_w := button_width(a, "Fit", .None, .Ghost)
-		fit := cut_right(&row, fit_w)
-		if button(a, id_of("dock.fit"), {fit.x, centre_y, fit.width, icon}, "Fit", .Ghost, tooltip = "Fit (0)") {
-			timeline_fit(a)
+	_ = cut_right(&row, dp(a, 6))
+	if fullscreen {
+		pin := cut_right(&row, icon)
+		pinned := fullscreen_dock_pinned(a)
+		tip := "Unpin timeline" if pinned else "Pin timeline"
+		pin_r := Rect{pin.x, centre_y, icon, icon}
+		if icon_button(a, id_of("dock.pin"), pin_r, .Pin, tip, !modal, selected = pinned) {
+			fullscreen_toggle_pin(a)
 		}
-		_ = cut_right(&row, dp(a, 4))
+		_ = cut_right(&row, dp(a, 6))
 	}
 	zoom_in := cut_right(&row, icon)
 	in_enabled := zoom < timeline.MAX_ZOOM
@@ -178,6 +179,24 @@ dock_meta_row :: proc(a: ^App, r: Rect) {
 	_ = cut_right(&row, dp(a, 6))
 	filter := cut_right(&row, icon)
 	event_filter_button(a, {filter.x, centre_y, icon, icon})
+	if zoom > timeline.MIN_ZOOM {
+		_ = cut_right(&row, dp(a, 4))
+		fit_w := button_width(a, "Fit", .None, .Ghost)
+		fit := cut_right(&row, fit_w)
+		if button(a, id_of("dock.fit"), {fit.x, centre_y, fit.width, icon}, "Fit", .Ghost, tooltip = "Fit (0)") {
+			timeline_fit(a)
+		}
+	}
+	if session := services_active_session(a); session != nil {
+		_ = cut_right(&row, dp(a, 4))
+		label := "Session"
+		session_w := button_width(a, label, .None, .Ghost)
+		at := cut_right(&row, session_w)
+		tip := fmt.tprintf(`Zoom to fit "%s" (Shift+0)`, session.title)
+		if button(a, id_of("dock.fit_session"), {at.x, centre_y, at.width, icon}, label, .Ghost, tooltip = tip) {
+			timeline_fit_session(a)
+		}
+	}
 	// The hint gives way first when the status text needs the room (narrow windows, fullscreen overlay).
 	_ = cut_right(&row, dp(a, 8))
 	status := dock_status_text(a)
@@ -208,9 +227,8 @@ dock_status_text :: proc(a: ^App) -> string {
 }
 
 // dock_controls_row: play/pause, frame steps, Start clip, End clip, Add to Montage, Bookmark and the speed
-// chips on the left; Open Editor, Copy to clipboard, the export quality picker, the hero Save Clip / Export
-// Montage button and fullscreen on the right, with the timeline's pin beside it in fullscreen (6.1). When
-// the row is too narrow (the 1120 DIP minimum window),
+// chips on the left; Open Editor, Copy to clipboard, the export quality picker and the hero Save Clip /
+// Export Montage button on the right (6.1). When the row is too narrow (the 1120 DIP minimum window),
 // it compacts step by step: the speed chips fold into one chip that cycles, Bookmark and Add to Montage
 // become icons, then the right labels shorten; the quality picker keeps its "Quality: " prefix only when
 // everything else fits at full size.
@@ -249,11 +267,9 @@ dock_controls_row :: proc(a: ^App, r: Rect) {
 		speeds_w += button_width(a, label, .None, .Segment) + dp(a, 2)
 		fold_w = max(fold_w, button_width(a, label, .Down))
 	}
-	// Play, two frame steps and the speaker button, with the gaps after them, and the fullscreen and Copy
-	// buttons with theirs, and in fullscreen the pin button with its own.
-	fullscreen := app_fullscreen(a)
-	fixed := 4 * h + button_width(a, "Start clip") + button_width(a, "End clip") + 9 * gap + 2 * (h + gap)
-	if fullscreen {fixed += h + gap}
+	// Play, two frame steps and the speaker button, with the gaps after them, and the Copy button with its
+	// own.
+	fixed := 4 * h + button_width(a, "Start clip") + button_width(a, "End clip") + 9 * gap + (h + gap)
 	// The quality picker beside the hero button, with its gap. It shows just the compression's name unless
 	// the row fits with its "Quality: " prefix too.
 	quality_w := export_quality_width(a, true)
@@ -286,20 +302,6 @@ dock_controls_row :: proc(a: ^App, r: Rect) {
 	if !quality_short {quality_w = quality_long_w}
 
 	// Right group, from the right edge.
-	fs_glyph: Glyph = .Exit_Fullscreen if fullscreen else .Fullscreen
-	fs_tip := "Exit fullscreen (F)" if fullscreen else "Fullscreen (F)"
-	if icon_button(a, id_of("dock.fullscreen"), cut_right(&row, h), fs_glyph, fs_tip, !modal) {
-		app_toggle_fullscreen(a)
-	}
-	_ = cut_right(&row, gap)
-	if fullscreen {
-		pinned := fullscreen_dock_pinned(a)
-		pin_tip := "Unpin timeline" if pinned else "Pin timeline"
-		if icon_button(a, id_of("dock.pin"), cut_right(&row, h), .Pin, pin_tip, !modal, selected = pinned) {
-			fullscreen_toggle_pin(a)
-		}
-		_ = cut_right(&row, gap)
-	}
 	hero_enabled := !jobs_busy(a) && (parts > 0 || range_valid(a)) && !modal
 	hero := cut_right(&row, hero_w)
 	if button(a, id_of("dock.export"), hero, hero_label, .Hero, .Scissors, hero_enabled, tooltip = "Ctrl+S") {
