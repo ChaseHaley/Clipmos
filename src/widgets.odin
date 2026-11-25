@@ -275,10 +275,9 @@ text_lines :: proc(a: ^App, r: Rect, s: string, kind: Text_Kind, color: [4]f32, 
 	if s == "" || r.width <= 0 {return 0}
 	t := &a.ui.styles[kind]
 	lines := ui.Wrap_Lines {
-		text       = t,
-		s          = s,
-		width      = r.width,
-		last_space = -1,
+		text  = t,
+		s     = s,
+		width = r.width,
 	}
 	y := r.y
 	for {

@@ -1,9 +1,9 @@
 # Clipmos agent entry point
 
 Clipmos is the owner's native Windows game clipper and montage editor, written in Odin
-on Cosmos, his framework for a family of native Windows apps. `tools/cosmos.json` pins
-the Cosmos commit; builds use the sibling `../Cosmos` checkout, or the folder named by
-`COSMOS_ROOT` or `build.ps1 -Cosmos`.
+on Cosmos, his framework for a family of native Windows apps. Builds always use the
+sibling `../Cosmos` checkout as it stands, or the folder named by `COSMOS_ROOT` or
+`build.ps1 -Cosmos`; there is no pin. When Cosmos changes an API, update Clipmos to match.
 
 Project knowledge and work tracking live in the Obsidian vault, not this repository.
 

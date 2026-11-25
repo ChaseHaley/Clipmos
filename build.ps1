@@ -28,16 +28,10 @@ if ($TestNames -and ($Task -ne 'test' -or -not $Package)) { throw 'TestNames req
 if ($Package -and $Task -ne 'test') { throw 'Package requires test.' }
 if ($Release -and $Task -notin @('build', 'run')) { throw 'Release requires build or run.' }
 
-# Clipmos builds on Cosmos, the owner's framework for his family of apps. tools/cosmos.json pins the
-# commit it is known to build against; any other checkout still builds, with a warning.
+# Clipmos builds on Cosmos, the owner's framework for his family of apps, always against the checkout
+# tools/cosmos.ps1 finds as it stands.
 . "$PSScriptRoot/tools/cosmos.ps1"
-$pin = Get-CosmosPin
 $cosmosRoot = Resolve-CosmosRoot $PSScriptRoot $Cosmos
-$cosmosSkew = $false
-if (-not (Test-CosmosPinned $cosmosRoot $pin.commit)) {
-    $cosmosSkew = $true
-    Write-Warning "Cosmos at $cosmosRoot is not a clean checkout of the pinned $($pin.commit.Substring(0, 12))."
-}
 . "$cosmosRoot/tools/build-common.ps1"
 . "$PSScriptRoot/tools/deps.ps1"
 
@@ -61,7 +55,7 @@ function Get-BuildId {
         if ($LASTEXITCODE -ne 0) { return 'unknown' }
         $status = & git status --porcelain 2>$null
         if ($LASTEXITCODE -ne 0) { return 'unknown' }
-        if ($status -or $cosmosSkew) { return "$head+dirty" }
+        if ($status) { return "$head+dirty" }
         return "$head"
     } catch {
         return 'unknown'
