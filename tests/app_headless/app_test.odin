@@ -525,12 +525,19 @@ dense_group :: proc(t: ^testing.T, a: ^app.App, name: string, step_ms: i64) -> (
 
 // Fullscreen panels come out while the pointer is in the area they cover and go as soon as it leaves; the
 // dock stays while the pointer is on a group popover above it; a pinned dock stays with the video fitted
-// above it, and the resting cursor still hides over the video.
+// above it, and the resting cursor still hides over the video. Each panel, fully out, is captured as
+// <name>_left, <name>_right and <name>_dock.
 @(private = "file")
 fullscreen_panels :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	move :: proc(a: ^app.App, x, y: f32) {
 		app.app_event(a, input.Mouse_Move_Event{window = a.window, x = i32(x), y = i32(y)})
 		pump(a, 3, nil)
+	}
+	settled :: proc(a: ^app.App) -> bool {
+		for slide in a.fullscreen.slide {
+			if slide.value != 0 && slide.value != 1 {return false}
+		}
+		return true
 	}
 	w, h := f32(a.width), f32(a.height)
 	dock_top := app.fullscreen_panel_area(a, .Bottom).y
@@ -542,21 +549,27 @@ fullscreen_panels :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	move(a, 150 * a.scale, h / 2)
 	shown := a.fullscreen.shown
 	testing.expectf(t, shown == only(.Left), "%s: inside the left rail's area, panels %v", name, shown)
+	pump(a, 100, settled)
+	capture(t, a, fmt.tprintf("%s_left", name))
+	move(a, w - 150 * a.scale, h / 2)
+	shown = a.fullscreen.shown
+	testing.expectf(t, shown == only(.Right), "%s: inside the right rail's area, panels %v", name, shown)
+	pump(a, 100, settled)
+	capture(t, a, fmt.tprintf("%s_right", name))
 	// The bottom-left corner is the dock's area: the rail goes at once.
 	move(a, 2, h - 2)
 	shown = a.fullscreen.shown
 	testing.expectf(t, shown == only(.Bottom), "%s: in the bottom corner, panels %v", name, shown)
+	pump(a, 100, settled)
+	capture(t, a, fmt.tprintf("%s_dock", name))
 	move(a, w / 2, h / 2)
 	testing.expectf(t, a.fullscreen.shown == {}, "%s: over the video, panels %v", name, a.fullscreen.shown)
 
 	// Over a group pill, then up onto its popover above the dock: the dock stays.
-	// The fullscreen track is wider, so the run is closer together to group. Its group sits within the left
-	// rail's width, so the popover is over the rail's area.
+	// The fullscreen track is wider, so the run is closer together to group.
 	move(a, w / 2, h - 2)
 	biggest, grouped := dense_group(t, a, name, 50)
 	if !grouped {return}
-	under_rail := biggest.pill.x < app.fullscreen_panel_area(a, .Left).width
-	testing.expectf(t, under_rail, "%s: the group at %v is not in the left rail's area", name, biggest.pill)
 	move(a, biggest.pill.x + biggest.pill.width / 2, biggest.pill.y + biggest.pill.height / 2)
 	if !testing.expectf(t, len(a.timeline.popover_rows) > 0, "%s: the popover did not open", name) {return}
 	row := a.timeline.popover_rows[0].rect

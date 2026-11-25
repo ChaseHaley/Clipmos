@@ -43,6 +43,8 @@ right_rail_draw :: proc(a: ^App, r: Rect) {
 	area := r
 	_ = cut_left(&area, 1)
 	montage_r := cut_top(&area, math.round(area.height * RIGHT_RAIL_MONTAGE_SHARE))
+	line_h(a, montage_r.x, montage_r.x + montage_r.width, montage_r.y + montage_r.height - 1, pal.border)
+	_ = cut_bottom(&montage_r, 1)
 	right_rail_montage(a, montage_r)
 	right_rail_lists(a, area)
 }
@@ -70,12 +72,10 @@ Right_Rail_Speed :: struct {
 	speed: f64,
 }
 
-@(private = "file")
+// The Montage & Speed queue in `r`: its head with Clear, the cards and the title field.
 right_rail_montage :: proc(a: ^App, r: Rect) {
 	pal := palette(a)
-	line_h(a, r.x, r.x + r.width, r.y + r.height - 1, pal.border)
 	area := r
-	_ = cut_bottom(&area, 1)
 	head := cut_top(&area, dp(a, RAIL_HEAD_HEIGHT))
 	footer := cut_bottom(&area, 2 * dp(a, RAIL_FOOTER_PAD_Y) + dp(a, RAIL_FOOTER_CONTROL))
 	right_rail_queue(a, area)
@@ -294,7 +294,6 @@ right_rail_word_width :: proc(a: ^App, word: Right_Rail_Word) -> f32 {
 }
 
 // Draws the Events / Clips half: tabs, the filter chips (Events only), the list and the shared footer.
-@(private = "file")
 right_rail_lists :: proc(a: ^App, r: Rect) {
 	pal := palette(a)
 	area := r
@@ -508,10 +507,12 @@ right_rail_row :: proc(
 	pad_x := dp(a, RIGHT_RAIL_LIST_PAD_X)
 	size := dp(a, RIGHT_RAIL_BADGE)
 	badge_r := Rect{row.x + pad_x, row.y + (row.height - size) / 2, size, size}
-	// The badge sits on an opaque base so the ace glow, drawn first and kept tight and faint, only rims it;
-	// the ace glyph goes on a layer above so nothing drawn for the badge can cover it.
+	// The badge sits on an opaque base so the ace glow, drawn first and kept tight and faint, only rims it,
+	// even where the raised surface is translucent (on fullscreen's glass); the ace glyph goes on a layer
+	// above so nothing drawn for the badge can cover it.
 	if glows {
 		glow(a, badge_r, rail_alpha(color, 0.35), radius, dp(a, 3))
+		fill(a, badge_r, pal.surface, radius)
 	}
 	if badge {
 		fill(a, badge_r, pal.surface_raised, radius)

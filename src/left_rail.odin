@@ -82,6 +82,13 @@ left_rail_draw :: proc(a: ^App, r: Rect) {
 	line_v(a, r.x + r.width - 1, r.y, r.y + r.height, pal.border)
 	area := r
 	_ = cut_right(&area, 1)
+	left_rail_content(a, area)
+}
+
+// The left rail's head and list in `r`, without the rail's background and edge, which fullscreen's glass
+// island replaces.
+left_rail_content :: proc(a: ^App, r: Rect) {
+	area := r
 	head := cut_top(&area, dp(a, RAIL_HEAD_HEIGHT))
 	// The body registers its hit areas first so the head, registered afterwards, sits on top of any card
 	// scrolled underneath it.
@@ -386,8 +393,11 @@ left_rail_rounds :: proc(a: ^App, session: ^events.Session_Block, area: Rect, cl
 		}
 		fill_alpha := [4]f32{0, 0.12, 0.22, 0.32}
 		edge_alpha := [4]f32{0, 0.45, 0.7, 1}
+		// The ACE glow lies under an opaque base, so it only rims the tile even where the raised surface is
+		// translucent (on fullscreen's glass).
 		if tier == 3 {
 			glow(a, tile, tag_color, radius, dp(a, 8))
+			fill(a, tile, pal.surface, radius)
 		}
 		fill(a, tile, pal.surface_raised, radius)
 		// Won rounds are tinted green and lost ones red; a multikill tier's colour lies over that.

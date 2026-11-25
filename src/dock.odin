@@ -18,6 +18,11 @@ dock_draw :: proc(a: ^App, r: Rect) {
 	radius := ui.RADIUS_OVERLAY * a.scale
 	fill(a, r, pal.surface, radius)
 	stroke(a, r, pal.border, radius, 1)
+	dock_content(a, r)
+}
+
+// dock_content draws the dock's rows in `r` without its card, which fullscreen's glass island replaces.
+dock_content :: proc(a: ^App, r: Rect) {
 	inner := r
 	_ = cut_top(&inner, dp(a, 7))
 	_ = cut_bottom(&inner, dp(a, 8))

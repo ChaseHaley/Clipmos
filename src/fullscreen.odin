@@ -1,5 +1,6 @@
 package main
 
+import "core:math"
 import "core:time"
 import "cosmos:host"
 import "cosmos:platform"
@@ -7,8 +8,9 @@ import "cosmos:render"
 import "cosmos:ui"
 
 // The Buffer view's fullscreen mode: the window covers its monitor with no frame, the video fills it, and the
-// rails and the dock come back as panels over the video while the pointer is in the area they cover. The
-// dock can be pinned: it then stays along the bottom and the video fits above it.
+// rails and the dock come back over the video while the pointer is in the area they cover, as islands of
+// frosted glass inset from the screen's edges. The dock can be pinned: it then stays along the bottom and the
+// video fits above it.
 
 // How long a panel slides in or out.
 @(private = "file")
@@ -16,9 +18,23 @@ FULLSCREEN_SLIDE :: 150 * time.Millisecond
 // How long the pointer rests over the video, playing or paused, before it hides.
 @(private = "file")
 FULLSCREEN_CURSOR_IDLE :: 2 * time.Second
-// The soft shadow around a panel, in DIPs.
+// The space around and between the islands in DIPs: the dock's own padding, so every island sits as far
+// from the screen's edges as the dock does.
 @(private = "file")
-FULLSCREEN_SHADOW :: 16
+FULLSCREEN_GAP :: CENTER_PADDING_Y
+// The widest the floating dock grows, in DIPs; on a wider screen it is centred.
+@(private = "file")
+FULLSCREEN_DOCK_MAX :: 1280
+// The glass: the blur of the video under an island (a standard deviation in DIPs) and how opaque the pane
+// colour laid over it is.
+@(private = "file")
+FULLSCREEN_BLUR :: 20
+@(private = "file")
+FULLSCREEN_GLASS_ALPHA :: 0.78
+// On the glass, the rails' cards and hovers take this faint wash of the text colour instead of the opaque
+// raised surface, so the glass shows through them too.
+@(private = "file")
+FULLSCREEN_CARD_ALPHA :: 0.07
 
 Fullscreen_Panel :: enum {
 	Left,
@@ -175,8 +191,8 @@ fullscreen_panel_rect :: proc(a: ^App, panel: Fullscreen_Panel) -> Rect {
 }
 
 // Draws the fullscreen Buffer view: the video over the whole window, or above a pinned dock, then each panel
-// that shows, on a surface with a hairline border and, floating over the video, a soft shadow, fading with
-// its slide.
+// that shows, fading with its slide. A pinned dock is a bar along the bottom; every other panel is drawn as
+// islands of glass over the video (fullscreen_islands).
 fullscreen_draw :: proc(a: ^App, full: Rect) {
 	f := &a.fullscreen
 	p := palette(a)
@@ -195,18 +211,79 @@ fullscreen_draw :: proc(a: ^App, full: Rect) {
 		r := fullscreen_panel_rect(a, panel)
 		mark := render.draw_mark(&a.list)
 		layer_push(a, full)
-		if !(panel == .Bottom && pinned) {glow(a, r, a.theme.shadow, 0, dp(a, FULLSCREEN_SHADOW))}
-		fill(a, r, p.surface)
-		stroke(a, r, p.border)
-		switch panel {
-		case .Left:
-			left_rail_draw(a, r)
-		case .Right:
-			right_rail_draw(a, r)
-		case .Bottom:
+		if panel == .Bottom && pinned {
+			fill(a, r, p.surface)
+			stroke(a, r, p.border)
 			dock_draw(a, rect_inset(r, dp(a, CENTER_PADDING_X), dp(a, CENTER_PADDING_Y)))
+		} else {
+			fullscreen_islands(a, panel, r)
 		}
 		layer_pop(a)
-		if t < 1 {ui.fade_draw(&a.list, mark, {opacity = t})}
+		if t < 1 {
+			ui.fade_draw(&a.list, mark, {opacity = t})
+			// The fade dims what the panel drew; its glass clears with it.
+			for &layer in a.list.layers[mark.layers:] {layer.blur *= t}
+		}
 	}
+}
+
+// Draws `panel`, at `r`, as islands: the left rail as one, as tall as its content up to the space there is;
+// the right rail as the montage queue, as tall as its content up to its usual share, over the Events / Clips
+// lists; the dock centred along the bottom, no wider than FULLSCREEN_DOCK_MAX. The video between them stays
+// in view. An island sized from last frame's content asks for another frame when the content changed.
+@(private = "file")
+fullscreen_islands :: proc(a: ^App, panel: Fullscreen_Panel, r: Rect) {
+	gap := dp(a, FULLSCREEN_GAP)
+	switch panel {
+	case .Left:
+		p := palette(a)
+		raised := p.surface_raised
+		p.surface_raised = rail_alpha(p.text, FULLSCREEN_CARD_ALPHA)
+		defer p.surface_raised = raised
+		scroll := &a.rails.left_scroll
+		content := scroll.content
+		island := Rect{r.x + gap, r.y + gap, r.width - gap, r.height - 2 * gap}
+		if content > 0 {island.height = min(island.height, dp(a, RAIL_HEAD_HEIGHT) + content)}
+		fullscreen_glass(a, island)
+		left_rail_content(a, island)
+		if scroll.content != content {a.dirty = true}
+	case .Right:
+		p := palette(a)
+		raised := p.surface_raised
+		p.surface_raised = rail_alpha(p.text, FULLSCREEN_CARD_ALPHA)
+		defer p.surface_raised = raised
+		scroll := &a.rails.montage_scroll
+		content := scroll.content
+		lists := Rect{r.x, r.y + gap, r.width - gap, r.height - 2 * gap}
+		height := math.round(lists.height * RIGHT_RAIL_MONTAGE_SHARE)
+		if content > 0 {
+			frame := dp(a, RAIL_HEAD_HEIGHT) + 2 * dp(a, RAIL_FOOTER_PAD_Y) + dp(a, RAIL_FOOTER_CONTROL)
+			height = min(height, frame + content)
+		}
+		montage_r := cut_top(&lists, height)
+		_ = cut_top(&lists, gap)
+		fullscreen_glass(a, montage_r)
+		fullscreen_glass(a, lists)
+		right_rail_montage(a, montage_r)
+		right_rail_lists(a, lists)
+		if scroll.content != content {a.dirty = true}
+	case .Bottom:
+		width := min(r.width - 2 * dp(a, CENTER_PADDING_X), dp(a, FULLSCREEN_DOCK_MAX))
+		island := Rect{r.x + math.round((r.width - width) / 2), r.y + gap, width, dp(a, DOCK_HEIGHT)}
+		fullscreen_glass(a, island)
+		dock_content(a, island)
+	}
+}
+
+// Lays a pane of frosted glass at `island`: the video under it blurred, a tint of the pane colour and a
+// hairline border, with the dock's corner radius. What the island holds draws after it on the enclosing
+// clip, so the dock's popovers can still rise above it.
+@(private = "file")
+fullscreen_glass :: proc(a: ^App, island: Rect) {
+	p := palette(a)
+	radius := ui.RADIUS_OVERLAY * a.scale
+	_ = render.push_backdrop_blur(&a.list, island, dp(a, FULLSCREEN_BLUR), radius)
+	fill(a, island, rail_alpha(p.surface, FULLSCREEN_GLASS_ALPHA), radius)
+	stroke(a, island, p.border, radius)
+	_ = render.push_layer(&a.list, a.ui.clips[a.ui.clip_depth])
 }
