@@ -61,6 +61,7 @@ Glyph :: enum {
 	Step_Forward,
 	Fullscreen,
 	Exit_Fullscreen,
+	Pin,
 	Filter,
 }
 
@@ -121,6 +122,7 @@ GLYPH_ICONS := [Glyph]ui.Icon {
 	.Step_Forward = .None,
 	.Fullscreen   = .None,
 	.Exit_Fullscreen = .None,
+	.Pin          = .None,
 	.Filter       = .Filter,
 }
 
@@ -402,5 +404,10 @@ glyph_paint :: proc(p: Glyph_Pen, g: Glyph) {
 		pen_path(p, {10, 2}, {10, 6}, {14, 6})
 		pen_path(p, {14, 10}, {10, 10}, {10, 14})
 		pen_path(p, {6, 14}, {6, 10}, {2, 10})
+	case .Pin:
+		// A push pin: its head, the body flaring to its base and the needle below.
+		pen_path(p, {4.5, 2}, {11.5, 2})
+		pen_path(p, {6, 2}, {6, 6.5}, {3.5, 9.5}, {12.5, 9.5}, {10, 6.5}, {10, 2})
+		pen_path(p, {8, 9.5}, {8, 14.5})
 	}
 }

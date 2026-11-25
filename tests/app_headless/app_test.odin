@@ -193,13 +193,7 @@ run_scenario :: proc(t: ^testing.T, root, media: string, scenario: Scenario) {
 			testing.expectf(t, wakes, "%s: nothing wakes the loop to hide the cursor", name)
 			hidden :: proc(a: ^app.App) -> bool {return a.ui.cursor == .Hidden}
 			testing.expectf(t, pump(a, 400, hidden), "%s: the resting cursor did not hide while paused", name)
-			// The pointer in the bottom-left corner is near both the left and the bottom edge, so the
-			// sessions rail and the dock slide in over the video.
-			corner := [2]f32{2, f32(a.height) - 2}
-			app.app_event(a, input.Mouse_Move_Event{window = a.window, x = i32(corner.x), y = i32(corner.y)})
-			pump(a, 40, nil)
-			shown := a.fullscreen.shown
-			testing.expectf(t, shown[.Left] && shown[.Bottom] && !shown[.Right], "%s: panels %v", name, shown)
+			fullscreen_panels(t, a, name)
 		case .Timeline_Dense:
 			dense_hover(t, a, name)
 		case .Session_Zoom:
@@ -390,35 +384,8 @@ frame_key_hold :: proc(t: ^testing.T, a: ^app.App, name: string) {
 // at 1x so its popover shows in the capture.
 @(private = "file")
 dense_hover :: proc(t: ^testing.T, a: ^app.App, name: string) {
-	base := app.services_segments(a)[0].start_ms
-	kinds := [?]events.Kind {
-		.Kill, .Headshot, .Kill, .Multikill_3k, .Kill, .Death, .Kill, .Headshot, .Mvp, .Kill,
-	}
-	for kind, i in kinds {
-		e := events.Event {
-			id           = fmt.tprintf("dense-%d", i),
-			timestamp_ms = base + 1000 + i64(i) * 300,
-			kind         = kind,
-			label        = fmt.tprintf("Dense event %d", i + 1),
-			game         = "CS2",
-			map_name     = "de_dust2",
-			mode         = "competitive",
-			round        = 0,
-			activity     = "playing",
-		}
-		events.store_add(&a.event_store, e)
-	}
-	a.services.sessions_dirty = true
-	// Every event in the buffer, not just the selected session's.
-	delete(a.buf.selected_session)
-	a.buf.selected_session = ""
-	app.timeline_fit(a)
-	pump(a, 5, nil)
-	biggest: app.Timeline_Group
-	for g in a.timeline.groups {
-		if g.count > biggest.count {biggest = g}
-	}
-	if !testing.expectf(t, biggest.count >= 5, "%s: the dense run is not grouped", name) {return}
+	biggest, grouped := dense_group(t, a, name, 300)
+	if !grouped {return}
 	at := [2]f32{biggest.pill.x + biggest.pill.width / 2, biggest.pill.y + biggest.pill.height / 2}
 	app.app_event(a, input.Mouse_Move_Event{window = a.window, x = i32(at.x), y = i32(at.y)})
 	pump(a, 3, nil)
@@ -442,6 +409,94 @@ dense_hover :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	after := at_ms > biggest.first_ms
 	testing.expectf(t, !after, "%s: the click left the playhead at %d, after %d", name, at_ms, biggest.first_ms)
 	testing.expectf(t, len(a.timeline.popover_rows) == biggest.count, "%s: the popover closed", name)
+}
+
+// Adds a dense run of events `step_ms` apart to the timeline, fitted to the whole buffer, and returns the
+// biggest group of markers it makes.
+@(private = "file")
+dense_group :: proc(t: ^testing.T, a: ^app.App, name: string, step_ms: i64) -> (biggest: app.Timeline_Group, ok: bool) {
+	base := app.services_segments(a)[0].start_ms
+	kinds := [?]events.Kind {
+		.Kill, .Headshot, .Kill, .Multikill_3k, .Kill, .Death, .Kill, .Headshot, .Mvp, .Kill,
+	}
+	for kind, i in kinds {
+		e := events.Event {
+			id           = fmt.tprintf("dense-%d", i),
+			timestamp_ms = base + 1000 + i64(i) * step_ms,
+			kind         = kind,
+			label        = fmt.tprintf("Dense event %d", i + 1),
+			game         = "CS2",
+			map_name     = "de_dust2",
+			mode         = "competitive",
+			round        = 0,
+			activity     = "playing",
+		}
+		events.store_add(&a.event_store, e)
+	}
+	a.services.sessions_dirty = true
+	// Every event in the buffer, not just the selected session's.
+	delete(a.buf.selected_session)
+	a.buf.selected_session = ""
+	app.timeline_fit(a)
+	pump(a, 5, nil)
+	for g in a.timeline.groups {
+		if g.count > biggest.count {biggest = g}
+	}
+	ok = testing.expectf(t, biggest.count >= 5, "%s: the dense run is not grouped", name)
+	return
+}
+
+// Fullscreen panels come out while the pointer is in the area they cover and go as soon as it leaves; the
+// dock stays while the pointer is on a group popover above it; a pinned dock stays with the video fitted
+// above it, and the resting cursor still hides over the video.
+@(private = "file")
+fullscreen_panels :: proc(t: ^testing.T, a: ^app.App, name: string) {
+	move :: proc(a: ^app.App, x, y: f32) {
+		app.app_event(a, input.Mouse_Move_Event{window = a.window, x = i32(x), y = i32(y)})
+		pump(a, 3, nil)
+	}
+	w, h := f32(a.width), f32(a.height)
+	dock_top := app.fullscreen_panel_area(a, .Bottom).y
+	only :: proc(panel: app.Fullscreen_Panel) -> (shown: [app.Fullscreen_Panel]bool) {
+		shown[panel] = true
+		return
+	}
+	// Well inside the rail's width, not just at the edge.
+	move(a, 150 * a.scale, h / 2)
+	shown := a.fullscreen.shown
+	testing.expectf(t, shown == only(.Left), "%s: inside the left rail's area, panels %v", name, shown)
+	// The bottom-left corner is the dock's area: the rail goes at once.
+	move(a, 2, h - 2)
+	shown = a.fullscreen.shown
+	testing.expectf(t, shown == only(.Bottom), "%s: in the bottom corner, panels %v", name, shown)
+	move(a, w / 2, h / 2)
+	testing.expectf(t, a.fullscreen.shown == {}, "%s: over the video, panels %v", name, a.fullscreen.shown)
+
+	// Over a group pill, then up onto its popover above the dock: the dock stays.
+	// The fullscreen track is wider, so the run is closer together to group. Its group sits within the left
+	// rail's width, so the popover is over the rail's area.
+	move(a, w / 2, h - 2)
+	biggest, grouped := dense_group(t, a, name, 50)
+	if !grouped {return}
+	under_rail := biggest.pill.x < app.fullscreen_panel_area(a, .Left).width
+	testing.expectf(t, under_rail, "%s: the group at %v is not in the left rail's area", name, biggest.pill)
+	move(a, biggest.pill.x + biggest.pill.width / 2, biggest.pill.y + biggest.pill.height / 2)
+	if !testing.expectf(t, len(a.timeline.popover_rows) > 0, "%s: the popover did not open", name) {return}
+	row := a.timeline.popover_rows[0].rect
+	testing.expectf(t, row.y + row.height / 2 < dock_top, "%s: the popover's first row is on the dock", name)
+	move(a, row.x + row.width / 2, row.y + row.height / 2)
+	testing.expectf(t, len(a.timeline.popover_rows) > 0, "%s: the popover closed on its way up", name)
+	shown = a.fullscreen.shown
+	testing.expectf(t, shown == only(.Bottom), "%s: on the open popover, panels %v", name, shown)
+
+	// Pinned, the dock stays over the video's resting pointer, the video ends above it and the cursor hides.
+	app.fullscreen_toggle_pin(a)
+	move(a, w / 2, h / 4)
+	testing.expectf(t, a.fullscreen.shown[.Bottom], "%s: the pinned dock hid", name)
+	box := a.viewer.box
+	testing.expectf(t, box.y + box.height <= dock_top, "%s: the video %v runs under the dock at %v", name, box, dock_top)
+	hidden :: proc(a: ^app.App) -> bool {return a.ui.cursor == .Hidden}
+	testing.expectf(t, pump(a, 400, hidden), "%s: the resting cursor did not hide with the dock pinned", name)
 }
 
 // The thumbnail picture serial timeline_thumbnail waits to see pass.

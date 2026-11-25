@@ -209,7 +209,8 @@ dock_status_text :: proc(a: ^App) -> string {
 
 // dock_controls_row: play/pause, frame steps, Start clip, End clip, Add to Montage, Bookmark and the speed
 // chips on the left; Open Editor, Copy to clipboard, the export quality picker, the hero Save Clip / Export
-// Montage button and fullscreen on the right (6.1). When the row is too narrow (the 1120 DIP minimum window),
+// Montage button and fullscreen on the right, with the timeline's pin beside it in fullscreen (6.1). When
+// the row is too narrow (the 1120 DIP minimum window),
 // it compacts step by step: the speed chips fold into one chip that cycles, Bookmark and Add to Montage
 // become icons, then the right labels shorten; the quality picker keeps its "Quality: " prefix only when
 // everything else fits at full size.
@@ -249,8 +250,10 @@ dock_controls_row :: proc(a: ^App, r: Rect) {
 		fold_w = max(fold_w, button_width(a, label, .Down))
 	}
 	// Play, two frame steps and the speaker button, with the gaps after them, and the fullscreen and Copy
-	// buttons with theirs.
+	// buttons with theirs, and in fullscreen the pin button with its own.
+	fullscreen := app_fullscreen(a)
 	fixed := 4 * h + button_width(a, "Start clip") + button_width(a, "End clip") + 9 * gap + 2 * (h + gap)
+	if fullscreen {fixed += h + gap}
 	// The quality picker beside the hero button, with its gap. It shows just the compression's name unless
 	// the row fits with its "Quality: " prefix too.
 	quality_w := export_quality_width(a, true)
@@ -283,13 +286,20 @@ dock_controls_row :: proc(a: ^App, r: Rect) {
 	if !quality_short {quality_w = quality_long_w}
 
 	// Right group, from the right edge.
-	fullscreen := app_fullscreen(a)
 	fs_glyph: Glyph = .Exit_Fullscreen if fullscreen else .Fullscreen
 	fs_tip := "Exit fullscreen (F)" if fullscreen else "Fullscreen (F)"
 	if icon_button(a, id_of("dock.fullscreen"), cut_right(&row, h), fs_glyph, fs_tip, !modal) {
 		app_toggle_fullscreen(a)
 	}
 	_ = cut_right(&row, gap)
+	if fullscreen {
+		pinned := fullscreen_dock_pinned(a)
+		pin_tip := "Unpin timeline" if pinned else "Pin timeline"
+		if icon_button(a, id_of("dock.pin"), cut_right(&row, h), .Pin, pin_tip, !modal, selected = pinned) {
+			fullscreen_toggle_pin(a)
+		}
+		_ = cut_right(&row, gap)
+	}
 	hero_enabled := !jobs_busy(a) && (parts > 0 || range_valid(a)) && !modal
 	hero := cut_right(&row, hero_w)
 	if button(a, id_of("dock.export"), hero, hero_label, .Hero, .Scissors, hero_enabled, tooltip = "Ctrl+S") {

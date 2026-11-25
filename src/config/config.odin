@@ -83,6 +83,9 @@ Config :: struct {
 	// Whether Clipmos sets the clip range itself: to a round clicked in the rounds list or on the timeline,
 	// and a default end after a lone Start clip. Off, only the user's Start/End and handle drags set it.
 	auto_clip_bounds:        bool,
+	// Whether the Buffer view's dock stays along the bottom in fullscreen instead of hiding until the
+	// pointer comes to it.
+	fullscreen_dock_pinned:  bool,
 	// The event categories the timeline and the Events list hide, by events.CATEGORY_NAMES, kept between
 	// runs. Names this build does not know are ignored.
 	hidden_event_categories: [dynamic]string,
@@ -114,6 +117,7 @@ config_default :: proc(paths: Paths, allocator := context.allocator) -> Config {
 		minimize_to_tray = true,
 		frame_hold_speed_pct = DEFAULT_FRAME_HOLD_SPEED_PCT,
 		auto_clip_bounds = true,
+		fullscreen_dock_pinned = false,
 		hidden_event_categories = make([dynamic]string, allocator),
 	}
 	append(&c.watched_games, strings.clone(DEFAULT_WATCHED_GAME, allocator))
@@ -318,6 +322,7 @@ decode :: proc(text: string, c: ^Config, allocator: runtime.Allocator) -> bool {
 	read_bool(object, "minimize_to_tray", &c.minimize_to_tray) or_return
 	read_int(object, "frame_hold_speed_pct", &c.frame_hold_speed_pct, COUNT_FIELD_MAX) or_return
 	read_bool(object, "auto_clip_bounds", &c.auto_clip_bounds) or_return
+	read_bool(object, "fullscreen_dock_pinned", &c.fullscreen_dock_pinned) or_return
 	read_string_list(object, "hidden_event_categories", &c.hidden_event_categories, allocator) or_return
 	return true
 }
@@ -455,6 +460,8 @@ encode :: proc(c: Config, allocator: runtime.Allocator) -> string {
 	strings.write_int(&b, c.frame_hold_speed_pct)
 	write_key(&b, "auto_clip_bounds", first = false)
 	strings.write_string(&b, "true" if c.auto_clip_bounds else "false")
+	write_key(&b, "fullscreen_dock_pinned", first = false)
+	strings.write_string(&b, "true" if c.fullscreen_dock_pinned else "false")
 	write_key(&b, "hidden_event_categories", first = false)
 	write_string_list(&b, c.hidden_event_categories[:])
 	strings.write_string(&b, "\n}")

@@ -334,7 +334,7 @@ app_animating :: proc(a: ^App) -> bool {
 }
 
 // Sleeps until an OS event, a worker's wake, the swap chain's room for a wanted frame or the next timer:
-// the tooltip, the caret, the toast, a fullscreen panel's hide and the heartbeat.
+// the tooltip, the caret, the toast, the fullscreen cursor's hide and the heartbeat.
 app_wait :: proc(a: ^App) {
 	waits: host.Frame_Waits
 	drawable := a.width > 0 && a.height > 0 && !a.tray.hidden

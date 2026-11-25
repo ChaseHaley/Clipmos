@@ -75,6 +75,7 @@ expect_same_config :: proc(t: ^testing.T, got, want: config.Config) {
 	testing.expect_value(t, got.copy_limit_mb, want.copy_limit_mb)
 	testing.expect_value(t, got.minimize_to_tray, want.minimize_to_tray)
 	testing.expect_value(t, got.auto_clip_bounds, want.auto_clip_bounds)
+	testing.expect_value(t, got.fullscreen_dock_pinned, want.fullscreen_dock_pinned)
 	expect_names(t, "hidden_event_categories", got.hidden_event_categories[:], want.hidden_event_categories[:])
 }
 
@@ -209,6 +210,7 @@ test_save_load_round_trip :: proc(t: ^testing.T) {
 	c.editor_muted = true
 	c.copy_limit_mb = 20
 	c.minimize_to_tray = false
+	c.fullscreen_dock_pinned = true
 	append(&c.hidden_event_categories, strings.clone("deaths"), strings.clone("rounds"))
 
 	message, saved := config.config_save(c, f.paths)
@@ -569,6 +571,7 @@ test_saved_json_layout :: proc(t: ^testing.T) {
 			`  "minimize_to_tray": true,`, "\n",
 			`  "frame_hold_speed_pct": 25,`, "\n",
 			`  "auto_clip_bounds": true,`, "\n",
+			`  "fullscreen_dock_pinned": false,`, "\n",
 			`  "hidden_event_categories": []`, "\n",
 			"}",
 		},
