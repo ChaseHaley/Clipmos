@@ -302,9 +302,9 @@ session_zoom :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	testing.expectf(t, app.services_playhead_session(a) == 0, "%s: the playhead is not in de_dust2", name)
 }
 
-// Ctrl+Right and Ctrl+Left step through the timeline's events one at a time from the playhead, each landing
-// before its event, even where events sit closer together than the lead-in and a lead-in clamps to the
-// buffer's start.
+// Ctrl+Right or L and Ctrl+Left or H step through the timeline's events one at a time from the playhead,
+// each landing before its event, even where events sit closer together than the lead-in and a lead-in
+// clamps to the buffer's start.
 @(private = "file")
 event_jumps :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	if _, grouped := dense_group(t, a, name, 300); !grouped {return}
@@ -321,24 +321,25 @@ event_jumps :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	}
 	slice.sort(times[:])
 	if !testing.expectf(t, len(times) >= 6, "%s: only %d events to step through", name, len(times)) {return}
-	jump :: proc(a: ^app.App, key: input.Key) {
-		app.app_event(a, input.Key_Event{window = a.window, key = key, modifiers = {.Control}, pressed = true})
+	jump :: proc(a: ^app.App, key: input.Key, modifiers: input.Modifiers) {
+		app.app_event(a, input.Key_Event{window = a.window, key = key, modifiers = modifiers, pressed = true})
 		pump(a, 3, nil)
-		app.app_event(a, input.Key_Event{window = a.window, key = key, modifiers = {.Control}, pressed = false})
+		app.app_event(a, input.Key_Event{window = a.window, key = key, modifiers = modifiers, pressed = false})
 		pump(a, 2, nil)
 	}
 	app.viewer_seek_ms(a, times[0] - 1)
 	pump(a, 3, nil)
-	for want in times[:6] {
-		jump(a, .Arrow_Right)
+	// Ctrl+Right for the first three, L for the next three.
+	for want, i in times[:6] {
+		if i < 3 {jump(a, .Arrow_Right, {.Control})} else {jump(a, .L, {})}
 		at, _ := app.viewer_current_ms(a)
 		landed := a.viewer.event_ms == want && at <= want && at >= want - app.EVENT_PREROLL_MS
-		testing.expectf(t, landed, "%s: Ctrl+Right landed at %d for event %d, want before %d", name, at, a.viewer.event_ms, want)
+		testing.expectf(t, landed, "%s: jump %d landed at %d for event %d, want before %d", name, i, at, a.viewer.event_ms, want)
 	}
-	for want in ([]i64{times[4], times[3]}) {
-		jump(a, .Arrow_Left)
-		testing.expectf(t, a.viewer.event_ms == want, "%s: Ctrl+Left went to %d, want %d", name, a.viewer.event_ms, want)
-	}
+	jump(a, .Arrow_Left, {.Control})
+	testing.expectf(t, a.viewer.event_ms == times[4], "%s: Ctrl+Left went to %d, want %d", name, a.viewer.event_ms, times[4])
+	jump(a, .H, {})
+	testing.expectf(t, a.viewer.event_ms == times[3], "%s: H went to %d, want %d", name, a.viewer.event_ms, times[3])
 }
 
 // Holds `,`: past the hold delay the viewer plays backward at the configured 25 %, and releasing it pauses

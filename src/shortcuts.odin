@@ -41,8 +41,9 @@ shortcuts_frame :: proc(a: ^App) {
 	if key_pressed(a, .Arrow_Right) {shortcuts_seek_by(a, SEEK_STEP_MS)}
 	if key_pressed(a, .Arrow_Left, {.Shift}) {shortcuts_seek_by(a, -SEEK_FINE_MS)}
 	if key_pressed(a, .Arrow_Right, {.Shift}) {shortcuts_seek_by(a, SEEK_FINE_MS)}
-	if key_pressed(a, .Arrow_Left, {.Control}) {shortcuts_jump_event(a, -1)}
-	if key_pressed(a, .Arrow_Right, {.Control}) {shortcuts_jump_event(a, 1)}
+	// Ctrl+Left and Ctrl+Right, or H and L, jump to the previous and next event.
+	if key_pressed(a, .Arrow_Left, {.Control}) || key_pressed(a, .H) {shortcuts_jump_event(a, -1)}
+	if key_pressed(a, .Arrow_Right, {.Control}) || key_pressed(a, .L) {shortcuts_jump_event(a, 1)}
 	if key_pressed(a, .Arrow_Up) {viewer_set_volume(a, viewer_volume(a) + VOLUME_WHEEL_STEP)}
 	if key_pressed(a, .Arrow_Down) {viewer_set_volume(a, viewer_volume(a) - VOLUME_WHEEL_STEP)}
 	// `,` `.` and `<` `>` (Shift on the same keys) step one frame; held, they play backward or forward slowly.
