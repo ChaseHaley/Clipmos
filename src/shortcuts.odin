@@ -108,7 +108,12 @@ shortcuts_jump_event :: proc(a: ^App, dir: int) {
 		closer := !found || (t < best if dir > 0 else t > best)
 		if ahead && closer {best, found = t, true}
 	}
-	if found {viewer_seek_event(a, best)}
+	if !found {
+		notify(a, .Info, "No later event" if dir > 0 else "No earlier event")
+		return
+	}
+	viewer_seek_event(a, best)
+	event_ribbon_show(a, best)
 }
 
 // Where B bookmarks: the playhead, else the buffer's newest moment, else now (spec E20).

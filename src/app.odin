@@ -115,6 +115,8 @@ App :: struct {
 	topbar:           Topbar,
 	rails:            Rails,
 	fullscreen:       Fullscreen,      // fullscreen.odin
+	// The strip naming the event a jump key went to (event_ribbon.odin).
+	event_ribbon:     Event_Ribbon,
 	// The compression Save uses this session, Original each launch, and its picker's popup.
 	export_quality:   Export_Quality,
 	// The empty viewer's setup checklist: its cached disk checks and last layout.

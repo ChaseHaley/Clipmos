@@ -184,8 +184,10 @@ fullscreen_draw :: proc(a: ^App, full: Rect) {
 	video := full
 	if pinned {video.height = fullscreen_panel_area(a, .Bottom).y}
 	viewer_draw(a, video)
-	// The toast sits above the dock while it shows, else near the window's bottom.
+	// The toast sits above the dock while it shows, else near the window's bottom; so does the event ribbon.
 	if f.slide[.Bottom].value > 0 {toast_area_set(a, {0, 0, full.width, fullscreen_panel_rect(a, .Bottom).y})}
+	timeline_top := fullscreen_panel_rect(a, .Bottom).y if f.slide[.Bottom].value > 0 else full.height
+	event_ribbon_draw(a, video, timeline_top)
 	order := [?]Fullscreen_Panel{.Bottom, .Left, .Right}
 	for panel in order {
 		t := f.slide[panel].value

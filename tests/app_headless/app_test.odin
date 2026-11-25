@@ -59,6 +59,7 @@ Scenario :: enum {
 	Event_Filter,
 	Frame_Key_Hold,
 	Timeline_Thumbnail,
+	Event_Ribbon,
 }
 
 @(private = "file")
@@ -76,6 +77,7 @@ SCENARIO_NAMES := [Scenario]string {
 	.Event_Filter  = "event_filter",
 	.Frame_Key_Hold = "frame_key_hold",
 	.Timeline_Thumbnail = "timeline_thumbnail",
+	.Event_Ribbon  = "event_ribbon",
 }
 
 // Every view renders and changes pixels; the captures are left for review.
@@ -157,7 +159,7 @@ run_scenario :: proc(t: ^testing.T, root, media: string, scenario: Scenario) {
 			app.Confirm_Clear_Buffer{},
 		)
 	case .Buffer_Loaded, .Timeline_Menu, .Zoomed, .Fullscreen, .Timeline_Dense, .Session_Zoom, .Event_Filter,
-	     .Frame_Key_Hold, .Timeline_Thumbnail:
+	     .Frame_Key_Hold, .Timeline_Thumbnail, .Event_Ribbon:
 		if !load_scene(t, a, media) {return}
 		// A frame lays the snapshot's segments out on the track, which seeks resolve against.
 		pump(a, 2, nil)
@@ -219,6 +221,8 @@ run_scenario :: proc(t: ^testing.T, root, media: string, scenario: Scenario) {
 			event_jumps(t, a, name)
 		case .Timeline_Thumbnail:
 			timeline_thumbnail(t, a, name)
+		case .Event_Ribbon:
+			event_ribbon(t, a, name)
 		case .Buffer_Empty, .Settings, .Confirm, .Editor:
 		}
 	case .Editor:
@@ -340,6 +344,37 @@ event_jumps :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	testing.expectf(t, a.viewer.event_ms == times[4], "%s: Ctrl+Left went to %d, want %d", name, a.viewer.event_ms, times[4])
 	jump(a, .H, {})
 	testing.expectf(t, a.viewer.event_ms == times[3], "%s: H went to %d, want %d", name, a.viewer.event_ms, times[3])
+}
+
+// L from just after round 3's start jumps before its ACE and the ribbon names it: above the timeline in the
+// window, then at the bottom of the screen in fullscreen with the dock hidden. The windowed one is captured
+// as <name>_windowed.
+@(private = "file")
+event_ribbon :: proc(t: ^testing.T, a: ^app.App, name: string) {
+	app.viewer_set_playing(a, false)
+	base := app.services_segments(a)[0].start_ms
+	app.viewer_seek_ms(a, base + 7600)
+	pump(a, 3, nil)
+	app.app_event(a, input.Key_Event{window = a.window, key = .L, pressed = true})
+	pump(a, 3, nil)
+	app.app_event(a, input.Key_Event{window = a.window, key = .L, pressed = false})
+	// mpv draws the seeked frame within a few hundred milliseconds.
+	pump(a, 60, nil)
+	ribbon := a.event_ribbon.rect
+	shown := a.event_ribbon.event_ms == base + 9500 && ribbon.height > 0
+	if !testing.expectf(t, shown, "%s: no ribbon for the ACE", name) {return}
+	above := ribbon.y + ribbon.height <= a.timeline.track.y
+	testing.expectf(t, above, "%s: ribbon %v is not above the timeline %v", name, ribbon, a.timeline.track)
+	capture(t, a, fmt.tprintf("%s_windowed", name))
+
+	a.config.fullscreen_dock_pinned = false
+	app.app_toggle_fullscreen(a)
+	middle := [2]i32{a.width / 2, a.height / 2}
+	app.app_event(a, input.Mouse_Move_Event{window = a.window, x = middle.x, y = middle.y})
+	pump(a, 30, nil)
+	ribbon = a.event_ribbon.rect
+	bottom := ribbon.height > 0 && ribbon.y + ribbon.height >= f32(a.height) - 40 * a.scale
+	testing.expectf(t, bottom, "%s: fullscreen ribbon %v is not at the bottom of %d", name, ribbon, a.height)
 }
 
 // Holds `,`: past the hold delay the viewer plays backward at the configured 25 %, and releasing it pauses

@@ -622,6 +622,7 @@ app_build_windowed :: proc(a: ^App) {
 		toast_area_set(a, l.video)
 		dock_draw(a, l.dock)
 		right_rail_draw(a, l.right)
+		event_ribbon_draw(a, l.video, l.dock.y)
 	case .Editor:
 		editor_draw(a, l.body)
 		toast_area_set(a, app_editor_toast_area(a, l.body))
