@@ -51,31 +51,27 @@ Rails :: struct {
 	title:            Field,
 	// The session card Shift+click marks a range from: the last one clicked, -1 for none.
 	session_anchor:   int,
-	// The session the playhead was in last frame (-1 for none), so the list reveals it when it changes.
-	playhead_session: int,
+	// The current session last frame (-1 for none), so the list reveals it when it changes.
+	current_session:  int,
 }
 
 rails_init :: proc(a: ^App) {
 	field_set(&a.rails.title, a.montage.title)
 	a.rails.session_anchor = -1
-	a.rails.playhead_session = -1
+	a.rails.current_session = -1
 }
 
-// Frees the rails' field, the selected session id and the session marks, which a.buf owns.
+// Frees the rails' field and the session marks, which a.buf owns.
 rails_destroy :: proc(a: ^App) {
 	field_destroy(&a.rails.title)
-	if len(a.buf.selected_session) > 0 {
-		delete(a.buf.selected_session)
-	}
-	a.buf.selected_session = ""
 	services_unmark_sessions(a)
 	delete(a.buf.marked_sessions)
 	a.buf.marked_sessions = nil
 }
 
 // Draws the Buffer view's left rail: the "Sessions" head with Clear Buffer and Refresh, then the scrolling
-// list of the Full Rolling Buffer card, one card per session (oldest first) and, for a selected session,
-// its rounds grid or the continuous-mode note.
+// list of the Full Rolling Buffer card, one card per session (oldest first) and the current session's rounds
+// grid or continuous-mode note.
 left_rail_draw :: proc(a: ^App, r: Rect) {
 	pal := palette(a)
 	fill(a, r, pal.surface)
@@ -133,7 +129,8 @@ left_rail_body :: proc(a: ^App, body: Rect) {
 	card_h := left_rail_card_height(a)
 	y := origin + pad
 
-	// The Full Rolling Buffer entry: selecting it never seeks. Kept sessions are not part of its total.
+	// The Full Rolling Buffer card sums the buffer and fits all of it; it never seeks. Kept sessions are not
+	// part of its total.
 	rolling_secs, _, kept_secs := services_rolling_totals(a)
 	duration_buf, kept_buf: [32]u8
 	rolling := timeline.format_duration(rolling_secs, duration_buf[:])
@@ -144,26 +141,26 @@ left_rail_body :: proc(a: ^App, body: Rect) {
 		title       = "Full Rolling Buffer",
 		sub         = sub,
 		title_color = pal.accent,
-		selected    = a.buf.selected_session == "",
+		tooltip     = "Fit the whole buffer (0)",
 	}
 	if left_rail_card(a, id_of("left_rail.full"), full, body, full_card) {
-		left_rail_select(a, "")
 		services_unmark_sessions(a)
-		a.buf.active_round = -1
 		timeline_fit(a)
 	}
 	y += card_h
 
-	// The session the playhead is in is marked like an outline's current section; when that changes the
-	// list scrolls it into view.
-	playhead := services_playhead_session(a)
-	reveal := playhead != a.rails.playhead_session
-	a.rails.playhead_session = playhead
+	// The session the playhead is in is current, like an outline's current section: it shows selected
+	// unless sessions are marked, and keeps its accent bar either way. When it changes the list scrolls it
+	// into view.
+	current := services_current_session(a)
+	reveal := current != a.rails.current_session
+	a.rails.current_session = current
+	marking := len(a.buf.marked_sessions) > 0
 	for &session, i in a.sessions {
 		y += gap
 		card := Rect{x, y, w, card_h}
 		y += card_h
-		if reveal && i == playhead && (card.y < body.y || card.y + card.height > body.y + body.height) {
+		if reveal && i == current && (card.y < body.y || card.y + card.height > body.y + body.height) {
 			scroll.offset += card.y - (body.y + (body.height - card.height) / 2)
 			a.dirty = true
 		}
@@ -190,9 +187,9 @@ left_rail_body :: proc(a: ^App, body: Rect) {
 				" · Kept" if kept else "",
 			),
 			title_color   = pal.text,
-			selected      = a.buf.selected_session == session.id || services_session_marked(a, session.id),
+			selected      = services_session_marked(a, session.id) || (!marking && i == current),
 			de_emphasised = session.is_menu,
-			current       = i == playhead,
+			current       = i == current,
 			title_inset   = trash.x + trash.width - keep.x + inset,
 			exclude       = Rect{keep.x, keep.y, trash.x + trash.width - keep.x, icon},
 			tooltip       = fmt.tprintf(
@@ -224,7 +221,8 @@ left_rail_body :: proc(a: ^App, body: Rect) {
 		}
 	}
 
-	if active := services_active_session(a); active != nil {
+	if current >= 0 {
+		active := &a.sessions[current]
 		if len(active.rounds) > 0 {
 			y += dp(a, LEFT_RAIL_ROUNDS_MARGIN_TOP)
 			header := Rect{body.x, y, body.width, dp(a, RAIL_HEAD_HEIGHT)}
@@ -244,8 +242,8 @@ left_rail_body :: proc(a: ^App, body: Rect) {
 	scroll_end(a, scroll_id, scroll, body, y + pad - origin)
 }
 
-// A click on session card `i`: plain selects it, seeks to it and drops the marks; Ctrl toggles its mark,
-// first marking the selected session; Shift marks the range from the last clicked card.
+// A click on session card `i`: plain seeks to it, fits the timeline to it and drops the marks; Ctrl toggles
+// its mark, first marking the current session; Shift marks the range from the last clicked card.
 @(private = "file")
 left_rail_session_click :: proc(a: ^App, i: int) {
 	session := a.sessions[i]
@@ -256,15 +254,15 @@ left_rail_session_click :: proc(a: ^App, i: int) {
 			services_mark_session(a, a.sessions[k].id, true)
 		}
 	case .Control in a.ui.modifiers:
-		if len(a.buf.marked_sessions) == 0 && a.buf.selected_session != "" {
-			services_mark_session(a, a.buf.selected_session, true)
+		if len(a.buf.marked_sessions) == 0 {
+			if current := services_current_session(a); current >= 0 {
+				services_mark_session(a, a.sessions[current].id, true)
+			}
 		}
 		services_mark_session(a, session.id, !services_session_marked(a, session.id))
 		a.rails.session_anchor = i
 	case:
 		services_unmark_sessions(a)
-		left_rail_select(a, session.id)
-		a.buf.active_round = -1
 		viewer_seek_ms(a, session.start_ms)
 		timeline_fit_span(a, session.start_ms, session.end_ms)
 		a.rails.session_anchor = i
@@ -333,7 +331,7 @@ left_rail_card :: proc(a: ^App, id: Id, r: Rect, clip: Rect, card: Left_Rail_Car
 	return
 }
 
-// Draws the selected session's rounds as a two-column grid of tiles starting at area's top-left and returns
+// Draws the current session's rounds as a two-column grid of tiles starting at area's top-left and returns
 // the y below the grid. Tiles are keyed by start_ms because round numbers can repeat.
 @(private = "file")
 left_rail_rounds :: proc(a: ^App, session: ^events.Session_Block, area: Rect, clip: Rect) -> f32 {
@@ -452,18 +450,6 @@ left_rail_rounds :: proc(a: ^App, session: ^events.Session_Block, area: Rect, cl
 		return area.y
 	}
 	return area.y + f32(rows) * tile_h + f32(rows - 1) * gap
-}
-
-// Selects the session with the given id ("" = Full Rolling Buffer). a.buf.selected_session owns its text.
-@(private = "file")
-left_rail_select :: proc(a: ^App, id: string) {
-	if a.buf.selected_session == id {
-		return
-	}
-	if len(a.buf.selected_session) > 0 {
-		delete(a.buf.selected_session)
-	}
-	a.buf.selected_session = strings.clone(id) if len(id) > 0 else ""
 }
 
 // Returns c with its alpha scaled by k.

@@ -211,6 +211,18 @@ cap_idle_tail :: proc(block: ^Session_Block, visible: []Event) {
 	}
 }
 
+// The index of the session that owns time ms: the one whose [start_ms, end_ms) holds it, else the nearest
+// one, so a gap between games belongs to the closer side (the earlier on a tie). -1 when there are none.
+session_at :: proc(sessions: []Session_Block, ms: i64) -> int {
+	nearest, nearest_gap := -1, max(i64)
+	for session, i in sessions {
+		if session.start_ms <= ms && ms < session.end_ms {return i}
+		gap := session.start_ms - ms if ms < session.start_ms else ms - session.end_ms
+		if gap < nearest_gap {nearest, nearest_gap = i, gap}
+	}
+	return nearest
+}
+
 // Frees every block's strings and rounds (allocated with the array's allocator) and the array.
 sessions_destroy :: proc(s: ^[dynamic]Session_Block) {
 	allocator := s.allocator

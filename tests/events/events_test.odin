@@ -415,6 +415,31 @@ sessions_end_after_an_idle_tail :: proc(t: ^testing.T) {
 	testing.expect_value(t, sessions[1].end_ms, 3000 + 6 * tail)
 }
 
+// Every time in the buffer belongs to a session: the one holding it, else the nearer one across a gap.
+@(test)
+session_at_owns_gaps_by_the_nearer_session :: proc(t: ^testing.T) {
+	tail :: events.SESSION_IDLE_TAIL_MS
+	input := []events.Event {
+		marker(1000, "de_ancient", "competitive"),
+		ev(3000, .Kill, "", "de_ancient", "competitive", 0),
+		menu_marker(3000 + 4 * tail),
+	}
+	sessions := events.build_sessions(input, 0, 3000 + 6 * tail, true)
+	defer events.sessions_destroy(&sessions)
+	// de_ancient ends one idle tail after its kill, leaving a gap of three tails before the menu.
+	if !testing.expect_value(t, len(sessions), 2) {return}
+	testing.expect_value(t, sessions[0].end_ms, 3000 + tail)
+	testing.expect_value(t, events.session_at(sessions[:], 0), 0)
+	testing.expect_value(t, events.session_at(sessions[:], 2000), 0)
+	testing.expect_value(t, events.session_at(sessions[:], 3000 + tail), 0)
+	testing.expect_value(t, events.session_at(sessions[:], 3000 + 2 * tail), 0)
+	testing.expect_value(t, events.session_at(sessions[:], 3000 + 2 * tail + tail / 2), 0)
+	testing.expect_value(t, events.session_at(sessions[:], 3000 + 3 * tail), 1)
+	testing.expect_value(t, events.session_at(sessions[:], 3000 + 4 * tail), 1)
+	testing.expect_value(t, events.session_at(sessions[:], 3000 + 7 * tail), 1)
+	testing.expect_value(t, events.session_at(nil, 2000), -1)
+}
+
 @(test)
 sessions_deathmatch_is_continuous :: proc(t: ^testing.T) {
 	d, dm := "de_dust2", "deathmatch"

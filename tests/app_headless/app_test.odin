@@ -280,7 +280,7 @@ filter_restarts :: proc(t: ^testing.T, root: string) {
 }
 
 // Ends the de_dust2 session at a menu marker 8 s in and fits the timeline to it, as clicking its card does:
-// the dock offers Session and the card shows the playhead is in it.
+// with the playhead in it, de_dust2 is the current session, the dock offers Session and the timeline tints it.
 @(private = "file")
 session_zoom :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	base := app.services_segments(a)[0].start_ms
@@ -296,14 +296,15 @@ session_zoom :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	events.store_add(&a.event_store, menu)
 	a.services.sessions_dirty = true
 	pump(a, 3, nil)
-	session := app.services_active_session(a)
-	ends := session != nil && session.end_ms == base + 8000
+	current := app.services_current_session(a)
+	ends := current >= 0 && a.sessions[current].title == "de_dust2" && a.sessions[current].end_ms == base + 8000
 	if !testing.expectf(t, ends, "%s: de_dust2 does not end at the menu", name) {
 		return
 	}
 	app.timeline_fit_session(a)
 	testing.expectf(t, a.timeline.view.zoom > 1.3, "%s: zoom %v did not fit the session", name, a.timeline.view.zoom)
-	testing.expectf(t, app.services_playhead_session(a) == 0, "%s: the playhead is not in de_dust2", name)
+	// The capture shows the whole buffer: every session's events, de_dust2 tinted as current.
+	app.timeline_fit(a)
 }
 
 // Ctrl+Right or L and Ctrl+Left or H step through the timeline's events one at a time from the playhead,
@@ -514,9 +515,6 @@ dense_group :: proc(t: ^testing.T, a: ^app.App, name: string, step_ms: i64) -> (
 		events.store_add(&a.event_store, e)
 	}
 	a.services.sessions_dirty = true
-	// Every event in the buffer, not just the selected session's.
-	delete(a.buf.selected_session)
-	a.buf.selected_session = ""
 	app.timeline_fit(a)
 	pump(a, 5, nil)
 	for g in a.timeline.groups {
@@ -799,13 +797,11 @@ load_scene :: proc(t: ^testing.T, a: ^app.App, media: string) -> bool {
 	// services_poll rebuilds the sessions once they are marked stale, as after a GSI event.
 	a.services.sessions_dirty = true
 	app.services_poll(a)
+	dust2 := false
 	for session in a.sessions {
-		if session.title == "de_dust2" {
-			a.buf.selected_session = strings.clone(session.id)
-			break
-		}
+		if session.title == "de_dust2" {dust2 = true}
 	}
-	testing.expect(t, a.buf.selected_session != "", "no de_dust2 session was derived")
+	testing.expect(t, dust2, "no de_dust2 session was derived")
 	a.buf.in_ms, a.buf.has_in = base + 4000, true
 	a.buf.out_ms, a.buf.has_out = base + 7000, true
 	_ = montage.add_part(&a.montage, base + 1000, base + 3000, "Round 1")

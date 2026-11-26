@@ -135,15 +135,13 @@ Sidebar_Tab :: enum {
 
 // The Buffer view's shared selection: the rails, the viewer and the dock all read and write it.
 Buffer_State :: struct {
-	sidebar_tab:      Sidebar_Tab,
+	sidebar_tab:     Sidebar_Tab,
 	// The event categories hidden on the timeline and in the Events list (event_filter.odin).
-	hidden_events:    events.Hidden,
-	// The selected session's id, owned; "" is the Full Rolling Buffer.
-	selected_session: string,
+	hidden_events:   events.Hidden,
 	// The sessions marked with Ctrl/Shift+click for deleting several at once, owned ids.
-	marked_sessions:  [dynamic]string,
+	marked_sessions: [dynamic]string,
 	// The highlighted round, -1 for none.
-	active_round:     int,
-	in_ms, out_ms:    i64,
-	has_in, has_out:  bool,
+	active_round:    int,
+	in_ms, out_ms:   i64,
+	has_in, has_out: bool,
 }

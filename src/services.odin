@@ -22,8 +22,6 @@ import "cosmos:host"
 SERVICES_SAVE_DEBOUNCE_MS :: 1000
 // How often the saved-clips folder is listed again (spec-buffer-ui 8: the prototype polled every 3 s).
 SERVICES_CLIPS_EVERY_MS :: 3000
-// Session scope widens by this much on both sides (spec-buffer-ui 5.2, E32).
-SERVICES_SESSION_SCOPE_MS :: 2000
 
 /*
 The UI thread's side of the background services: the inbox batches it drains each pass, the debounce
@@ -140,28 +138,13 @@ services_destroy :: proc(a: ^App) {
 	s^ = {}
 }
 
-// The index in a.sessions of the session the playhead is in, -1 when it is in none (or nothing is loaded).
-services_playhead_session :: proc(a: ^App) -> int {
+// The index in a.sessions of the current session, the one owning the playhead's part of the buffer
+// (events.session_at). The playhead is the remembered buffer position while previewing a clip. Without
+// footage there is no playhead and the newest session is current. -1 only when there are no sessions.
+services_current_session :: proc(a: ^App) -> int {
 	ms, ok := viewer_current_ms(a)
-	if !ok || viewer_previewing(a) {return -1}
-	for session, i in a.sessions {
-		if session.start_ms <= ms && ms < session.end_ms {return i}
-	}
-	return -1
-}
-
-// A selected session follows the playhead like an outline follows scrolling: once the playhead plays or
-// seeks into another session, that one is selected (no seek, no zoom). The Full Rolling Buffer stays
-// selected until the user picks a session.
-@(private = "file")
-services_follow_playhead :: proc(a: ^App) {
-	if a.buf.selected_session == "" {return}
-	i := services_playhead_session(a)
-	if i < 0 || a.sessions[i].id == a.buf.selected_session {return}
-	delete(a.buf.selected_session)
-	a.buf.selected_session = strings.clone(a.sessions[i].id)
-	a.buf.active_round = -1
-	a.dirty = true
+	if !ok {return len(a.sessions) - 1}
+	return events.session_at(a.sessions[:], ms)
 }
 
 /*
@@ -200,7 +183,6 @@ services_poll :: proc(a: ^App) {
 		// Without footage the open session ends at the wall clock, so it moves with the clips poll.
 		if len(services_segments(a)) == 0 {services_rebuild_sessions(a, now)}
 	}
-	services_follow_playhead(a)
 
 	if a.event_store.changed && !s.events_pending {
 		s.events_pending = true
@@ -328,8 +310,8 @@ on the recorder thread. Adjacent sessions are deleted as one range, so footage l
 boundary goes too. Events are removed over [start_ms, end_ms), since the next block opens at a block's
 end_ms with a packet whose events share that millisecond; a range ending with the last block takes every
 later event with it. Only segments lying entirely within a range are deleted (buffer.delete_range), so
-footage shared with a kept neighbour stays. A deleted selection falls back to the Full Rolling Buffer, a
-clip range with a bound inside a deleted range is cleared (E18), and the marked sessions are unmarked.
+footage shared with a kept neighbour stays. A clip range with a bound inside a deleted range is cleared
+(E18), and the marked sessions are unmarked.
 */
 services_delete_sessions :: proc(a: ^App, ids: []string) {
 	if !a.recorder_running {return}
@@ -340,7 +322,6 @@ services_delete_sessions :: proc(a: ^App, ids: []string) {
 		if run[1] == len(a.sessions) - 1 {events_end = max(i64)}
 		events.store_delete_range(&a.event_store, start_ms, events_end)
 		for session in a.sessions[run[0]:run[1] + 1] {
-			if a.buf.selected_session == session.id {services_select_all(a)}
 			services_keep_session(a, session.id, false)
 		}
 		in_range :: proc(ms, lo, hi: i64) -> bool {return lo <= ms && ms < hi}
@@ -559,35 +540,21 @@ services_segments :: proc(a: ^App) -> []buffer.Segment {
 
 /*
 The events the Events list and the timeline markers show (spec-buffer-ui 5.2): visible against the
-buffer span (E11), matching the filter chip, and within the selected session widened by 2 s (E32),
-oldest first. The slice is allocated with `allocator`; its strings borrow from the store.
+buffer span (E11) and matching the filter chip, oldest first, from every session wherever the playhead
+is. The slice is allocated with `allocator`; its strings borrow from the store.
 */
 services_scoped_events :: proc(a: ^App, allocator := context.temp_allocator) -> []events.Event {
 	segments := services_segments(a)
 	has_buffer := len(segments) > 0
 	oldest, newest: i64
 	if has_buffer {oldest, newest = a.snapshot.buffer.oldest_ms, a.snapshot.buffer.newest_ms}
-	session := services_active_session(a)
 	scoped := make([dynamic]events.Event, 0, len(a.event_store.events), allocator)
 	for e in a.event_store.events {
 		if !events.filter_match(e.kind, a.buf.hidden_events) {continue}
 		if !events.event_visible(e, oldest, newest, has_buffer) {continue}
-		if session != nil {
-			if e.timestamp_ms < session.start_ms - SERVICES_SESSION_SCOPE_MS {continue}
-			if e.timestamp_ms > session.end_ms + SERVICES_SESSION_SCOPE_MS {continue}
-		}
 		append(&scoped, e)
 	}
 	return scoped[:]
-}
-
-// The selected session block, or nil for the Full Rolling Buffer.
-services_active_session :: proc(a: ^App) -> ^events.Session_Block {
-	if a.buf.selected_session == "" {return nil}
-	for &block in a.sessions {
-		if block.id == a.buf.selected_session {return &block}
-	}
-	return nil
 }
 
 // The wall clock in Unix epoch milliseconds, from the app clock so headless tests can step it. Unlike
@@ -620,7 +587,7 @@ services_recorder_message :: proc(a: ^App, m: ^recorder.Message) {
 	case recorder.Cleared:
 		// The recorder already posted the "Cleared buffer" toast; reset what pointed into the old buffer (E18).
 		events.store_clear(&a.event_store)
-		services_select_all(a)
+		a.buf.active_round = -1
 		a.buf.has_in, a.buf.has_out = false, false
 		a.services.sessions_dirty = true
 	case recorder.Deleted_Range:
@@ -658,8 +625,8 @@ services_snapshot_drop :: proc(a: ^App) {
 }
 
 /*
-Rebuilds a.sessions from the events and the buffer span. The selection is an owned id, so it stays
-valid; when its session is gone the view falls back to the Full Rolling Buffer.
+Rebuilds a.sessions from the events and the buffer span. The current session follows from the playhead,
+so nothing points into the old list.
 */
 @(private = "file")
 services_rebuild_sessions :: proc(a: ^App, now: i64) {
@@ -670,7 +637,6 @@ services_rebuild_sessions :: proc(a: ^App, now: i64) {
 	if has_buffer {oldest, newest = a.snapshot.buffer.oldest_ms, a.snapshot.buffer.newest_ms}
 	events.sessions_destroy(&a.sessions)
 	a.sessions = events.build_sessions(a.event_store.events[:], oldest, newest, has_buffer)
-	if a.buf.selected_session != "" && services_active_session(a) == nil {services_select_all(a)}
 	// A kept session's range follows the session while it is still being played.
 	moved := false
 	for &k in a.kept {
@@ -683,14 +649,6 @@ services_rebuild_sessions :: proc(a: ^App, now: i64) {
 		}
 	}
 	if moved {services_kept_changed(a)}
-}
-
-// Selects the Full Rolling Buffer and drops the highlighted round (E18).
-@(private = "file")
-services_select_all :: proc(a: ^App) {
-	delete(a.buf.selected_session)
-	a.buf.selected_session = ""
-	a.buf.active_round = -1
 }
 
 @(private = "file")

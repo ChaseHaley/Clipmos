@@ -1,9 +1,9 @@
 package main
 
 // The Buffer view's timeline (spec-buffer-ui §4): the whole buffer laid end to end with a zoomable, pannable
-// window onto it, ruler labels of buffer-relative media time, session starts in the Full Rolling Buffer, the
-// clip selection with its Start/End handles, event markers and the playhead. Clicking or dragging on the
-// track seeks; right-clicking opens the timeline menu.
+// window onto it, ruler labels of buffer-relative media time, session starts, a tint over the current
+// session, the clip selection with its Start/End handles, event markers and the playhead. Clicking or
+// dragging on the track seeks; right-clicking opens the timeline menu.
 
 import "core:fmt"
 import "core:math"
@@ -131,9 +131,10 @@ timeline_fit_span :: proc(a: ^App, start_ms, end_ms: i64) {
 	a.timeline.detached = true
 }
 
-// timeline_fit_session fits the selected session, or the whole buffer in the Full Rolling Buffer.
+// timeline_fit_session fits the current session, or the whole buffer when there are no sessions.
 timeline_fit_session :: proc(a: ^App) {
-	if session := services_active_session(a); session != nil {
+	if i := services_current_session(a); i >= 0 {
+		session := a.sessions[i]
 		timeline_fit_span(a, session.start_ms, session.end_ms)
 	} else {
 		timeline_fit(a)
@@ -290,6 +291,7 @@ timeline_draw :: proc(a: ^App, r: Rect) {
 
 	layer_push(a, r)
 	if has_track {
+		timeline_draw_session(a, track)
 		timeline_draw_ruler(a, track)
 	}
 	band, has_band := timeline_band(a, track)
@@ -362,9 +364,9 @@ timeline_track_input :: proc(a: ^App, track: Rect, hit: Interaction, has_track: 
 	}
 }
 
-// timeline_draw_ruler draws the major ticks' buffer-relative labels without tick lines and, in the Full
-// Rolling Buffer, a line where each later session starts. Segment joins are not drawn: they are recording
-// splits, not moments the user navigates by.
+// timeline_draw_ruler draws the major ticks' buffer-relative labels without tick lines and a line where each
+// later session starts. Segment joins are not drawn: they are recording splits, not moments the user
+// navigates by.
 @(private = "file")
 timeline_draw_ruler :: proc(a: ^App, track: Rect) {
 	pal := palette(a)
@@ -378,9 +380,6 @@ timeline_draw_ruler :: proc(a: ^App, track: Rect) {
 		label := Rect{x + dp(a, 3), track.y + dp(a, 2), dp(a, 64), dp(a, 14)}
 		text(a, label, tick.label, .Tiny, pal.muted)
 	}
-	if a.buf.selected_session != "" {
-		return
-	}
 	first_ms := a.track.items[0].start_ms
 	// Muted rather than accent so a session start never reads as the playhead.
 	color := pal.muted
@@ -393,6 +392,31 @@ timeline_draw_ruler :: proc(a: ^App, track: Rect) {
 			line_v(a, x, track.y, track.y + track.height, color, dp(a, 1))
 		}
 	}
+}
+
+// TIMELINE_SESSION_TINT is the accent's alpha over the current session's stretch: well under the clip
+// selection's 0.18, so the two never read alike.
+@(private = "file")
+TIMELINE_SESSION_TINT :: 0.07
+
+// timeline_draw_session tints the current session's stretch of the track, so the timeline shows which
+// session the playhead is in while every session's events stay on it.
+@(private = "file")
+timeline_draw_session :: proc(a: ^App, track: Rect) {
+	i := services_current_session(a)
+	if i < 0 {
+		return
+	}
+	session := a.sessions[i]
+	lo := math.round(timeline_x(a, track, timeline.abs_to_pos_snapped(a.track, session.start_ms)))
+	hi := math.round(timeline_x(a, track, timeline.abs_to_pos_snapped(a.track, session.end_ms)))
+	lo, hi = max(lo, track.x), min(hi, track.x + track.width)
+	if hi <= lo {
+		return
+	}
+	tint := palette(a).accent
+	tint.a = TIMELINE_SESSION_TINT
+	fill(a, {lo, track.y, hi - lo, track.height}, tint)
 }
 
 // timeline_band is the clip selection's rect on the track, when both bounds are set and in order. Bounds in
@@ -452,12 +476,11 @@ Timeline_Popover_Row :: struct {
 @(private = "file")
 TIMELINE_GROUP_SPAN :: 3
 
-// timeline_draw_markers draws the scoped events that fall on the visible track (so the filter chips and the
-// selected session filter them too, E32). Only events whose pills would overlap are grouped (timeline
-// cluster_markers): a group draws one pill, its strongest member's glyph and tag with a `+N` count, over thin
-// ticks at each member's real time. A single marker enlarges on hover with its tooltip and seeks five seconds
-// before the event on click (E21); a group opens its popover on hover and seeks before its first event on
-// click.
+// timeline_draw_markers draws the scoped events that fall on the visible track, so the filter chips filter
+// them too. Only events whose pills would overlap are grouped (timeline cluster_markers): a group draws one
+// pill, its strongest member's glyph and tag with a `+N` count, over thin ticks at each member's real time.
+// A single marker enlarges on hover with its tooltip and seeks five seconds before the event on click
+// (E21); a group opens its popover on hover and seeks before its first event on click.
 @(private = "file")
 timeline_draw_markers :: proc(a: ^App, clip: Rect, track: Rect, modal: bool) {
 	tl := &a.timeline

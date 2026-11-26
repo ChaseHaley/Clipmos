@@ -139,7 +139,7 @@ dock_bookmark_ms :: proc(a: ^App) -> i64 {
 	return a.now_ms
 }
 
-// dock_meta_row: status text on the left; hint, with a session selected Session, Fit, the event filter, zoom
+// dock_meta_row: status text on the left; hint, with a current session Session, Fit, the event filter, zoom
 // out, zoom readout, zoom in, in fullscreen the timeline's pin, and fullscreen on the right (4.1).
 @(private = "file")
 dock_meta_row :: proc(a: ^App, r: Rect) {
@@ -192,7 +192,8 @@ dock_meta_row :: proc(a: ^App, r: Rect) {
 			timeline_fit(a)
 		}
 	}
-	if session := services_active_session(a); session != nil {
+	if i := services_current_session(a); i >= 0 {
+		session := a.sessions[i]
 		_ = cut_right(&row, dp(a, 4))
 		label := "Session"
 		session_w := button_width(a, label, .None, .Ghost)
