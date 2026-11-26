@@ -472,7 +472,8 @@ setup_action_run :: proc(a: ^App, action: Setup_Action) {
 	case .Locate_Obs:
 		settings_open(a)
 	case .Set_Up_Obs:
-		obs_setup_run(a, a.config.use_clipmos_obs_profile)
+		quality := recording_quality_from_name(a.config.obs_recording_quality)
+		obs_setup_run(a, a.config.use_clipmos_obs_profile, quality)
 	case .Connect_Obs:
 		// The button shows only while OBS is not connected, so the toggle connects.
 		services_connect_toggle(a)

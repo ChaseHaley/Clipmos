@@ -282,14 +282,17 @@ profile_setup_writes_profile_collection_and_tray :: proc(t: ^testing.T) {
 		{
 			"[General]\nName=Clipmos\n\n",
 			"[Output]\nMode=Advanced\n\n",
-			"[AdvOut]\nRecType=Standard\nRecFilePath=", fixture.buffer_dir, "\nRecFormat2=hybrid_mp4\n",
+			"[AdvOut]\nRecType=Standard\nRecFilePath=", `D:\\Videos\\Clipmos\\buffer`, "\nRecFormat2=hybrid_mp4\n",
 			"RecEncoder=obs_nvenc_h264_tex\nRecSplitFile=true\nRecSplitFileType=Manual\n\n",
 			"[Video]\nBaseCX=2560\nBaseCY=1440\nOutputCX=2560\nOutputCY=1440\nFPSType=0\nFPSCommon=60\n",
 		},
 		context.temp_allocator,
 	)
 	testing.expect_value(t, profile, want_profile)
-	testing.expect_value(t, read_text(user_ini), "[BasicWindow]\nSysTrayEnabled=true\nGeometry=abc\n")
+	want_user_ini := "[BasicWindow]\nSysTrayEnabled=true\nGeometry=abc\n\n[General]\nFirstRun=true\n"
+	testing.expect_value(t, read_text(user_ini), want_user_ini)
+	want_encoder := `{"rate_control":"CQP","cqp":16,"preset":"p6","keyint_sec":1}`
+	testing.expect_value(t, read_text(obs.record_encoder_path(root, context.temp_allocator)), want_encoder)
 	global_ini, _ := os.join_path({root, "global.ini"}, context.temp_allocator)
 	testing.expect(t, !os.exists(global_ini), "global.ini was created")
 
@@ -342,6 +345,58 @@ profile_setup_writes_profile_collection_and_tray :: proc(t: ^testing.T) {
 }
 
 @(test)
+profile_setup_skips_the_wizard_of_an_obs_that_never_ran :: proc(t: ^testing.T) {
+	root, ok := temp_root(t)
+	if !ok {
+		return
+	}
+	defer remove_root(root)
+	outcome, _ := obs.setup_clipmos_profile(root, fixture, never_running)
+	testing.expect_value(t, outcome, obs.Setup_Outcome.Changed)
+	user_ini, _ := os.join_path({root, "user.ini"}, context.temp_allocator)
+	testing.expect_value(t, read_text(user_ini), "[General]\nFirstRun=true\n\n[BasicWindow]\nSysTrayEnabled=true\n")
+	global_ini, _ := os.join_path({root, "global.ini"}, context.temp_allocator)
+	testing.expect(t, !os.exists(global_ini), "global.ini was created")
+}
+
+@(test)
+profile_setup_rewrites_the_encoder_settings_for_a_new_quality :: proc(t: ^testing.T) {
+	root, ok := temp_root(t)
+	if !ok {
+		return
+	}
+	defer remove_root(root)
+	encoder_path := obs.record_encoder_path(root, context.temp_allocator)
+	if !write_text(t, encoder_path, `{"rate_control":"CBR","bitrate":6000}`) {
+		return
+	}
+	settings := fixture
+	settings.quality = .Compact
+	outcome, _ := obs.setup_clipmos_profile(root, settings, never_running)
+	testing.expect_value(t, outcome, obs.Setup_Outcome.Changed)
+	testing.expect_value(t, read_text(encoder_path), `{"rate_control":"CQP","cqp":26,"preset":"p5","keyint_sec":1}`)
+	again, _ := obs.setup_clipmos_profile(root, settings, never_running)
+	testing.expect_value(t, again, obs.Setup_Outcome.Unchanged)
+}
+
+@(test)
+encoder_settings_follow_the_encoder_and_quality :: proc(t: ^testing.T) {
+	cases := []struct {
+		encoder: string,
+		quality: obs.Recording_Quality,
+		want:    string,
+	} {
+		{obs.ENCODER_NVENC, .Balanced, `{"rate_control":"CQP","cqp":23,"preset":"p5","keyint_sec":1}`},
+		{obs.ENCODER_AMF, .High, `{"rate_control":"CQP","cqp":16,"keyint_sec":1}`},
+		{obs.ENCODER_QSV, .Compact, `{"rate_control":"CQP","cqp":26,"keyint_sec":1}`},
+		{obs.ENCODER_X264, .High, `{"rate_control":"CRF","crf":16,"keyint_sec":1}`},
+	}
+	for c in cases {
+		testing.expect_value(t, obs.record_encoder_json(c.encoder, c.quality, context.temp_allocator), c.want)
+	}
+}
+
+@(test)
 profile_setup_merges_an_existing_profile_and_keeps_the_collection :: proc(t: ^testing.T) {
 	root, ok := temp_root(t)
 	if !ok {
@@ -383,6 +438,7 @@ profile_setup_refuses_while_obs_runs :: proc(t: ^testing.T) {
 	testing.expect_value(t, message, obs.OBS_RUNNING_TEXT)
 	testing.expect(t, !os.exists(obs.profile_ini_path(root, context.temp_allocator)))
 	testing.expect(t, !os.exists(obs.collection_json_path(root, context.temp_allocator)))
+	testing.expect(t, !os.exists(obs.record_encoder_path(root, context.temp_allocator)))
 }
 
 @(test)

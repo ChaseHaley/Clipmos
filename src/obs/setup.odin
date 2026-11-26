@@ -1,8 +1,9 @@
 #+build windows
-// Writing OBS's own settings for Clipmos's one-click setup: the dedicated Clipmos profile, its scene
-// collection and the tray icon setting (the WebSocket settings writer sits beside its reader in
-// websocket_config.odin). Everything here runs only while OBS is closed, since OBS rewrites its settings
-// when it exits, and only touches the files named below, never the user's other profiles or collections.
+// Writing OBS's own settings for Clipmos's one-click setup: the dedicated Clipmos profile, its recording
+// encoder settings and scene collection, and the app settings it needs (the WebSocket settings writer sits
+// beside its reader in websocket_config.odin). Everything here runs only while OBS is closed, since OBS
+// rewrites its settings when it exits, and only touches the files named below, never the user's other
+// profiles or collections.
 package obs
 
 import "base:runtime"
@@ -40,15 +41,46 @@ Ini_Entry :: struct {
 
 /*
 What the Clipmos profile and scene collection are made for: the folder OBS records into, the recording
-encoder id (encoder_for_vendor), the canvas and output size in pixels and the Display Capture monitor
-(a monitor device id OBS's monitor_capture accepts; "" leaves the choice to the user).
+encoder id (encoder_for_vendor) and quality, the canvas and output size in pixels and the Display Capture
+monitor (a monitor device id OBS's monitor_capture accepts; "" leaves the choice to the user).
 */
 Profile_Settings :: struct {
 	buffer_dir:    string,
 	encoder:       string,
+	quality:       Recording_Quality,
 	width, height: int,
 	monitor_id:    string,
 }
+
+// How well the Clipmos profile records, against how much disk its rolling buffer takes. High is the
+// default; the others trade detail in fast motion for smaller files.
+Recording_Quality :: enum u8 {
+	High,
+	Balanced,
+	Compact,
+}
+
+// A recording quality as encoder settings: the constant quality level (CQP for the hardware encoders, CRF
+// for x264; lower is better and larger) and the NVENC preset (p1 fastest to p7 best).
+@(private = "file")
+Quality_Level :: struct {
+	quality:      int,
+	nvenc_preset: string,
+}
+
+@(private = "file")
+QUALITY_LEVELS := [Recording_Quality]Quality_Level {
+	.High     = {16, "p6"},
+	.Balanced = {23, "p5"},
+	.Compact  = {26, "p5"},
+}
+
+/*
+The seconds between keyframes in recordings. Clip export copies the video without re-encoding, so a clip
+starts at the keyframe at or before its in point, and OBS splits a segment only at a keyframe; OBS's own
+default (0, which the encoders take as 250 frames, over 4 s at 60 fps) would start clips seconds early.
+*/
+KEYFRAME_INTERVAL_SECS :: 1
 
 // The video size used when the primary monitor cannot be measured.
 DEFAULT_CANVAS_WIDTH :: 1920
@@ -184,11 +216,13 @@ config_root :: proc(allocator := context.allocator) -> (root: string, ok: bool) 
 }
 
 /*
-Creates or updates the Clipmos profile, creates the Clipmos scene collection when it is missing, and turns
-on OBS's tray icon, all under OBS's settings folder `root` (config_root in production, a temporary folder
-in tests). Refuses with .Obs_Running when `is_running` reports OBS. The profile's basic.ini only has the
-keys profile_ini_entries names set (every other key is kept); an existing Clipmos.json is never replaced,
-so the user's edits to it survive. `message` is a static sentence, set for .Obs_Running and .Failed.
+Creates or updates the Clipmos profile and its recording encoder settings, creates the Clipmos scene
+collection when it is missing, and sets the app settings set_app_settings names, all under OBS's settings
+folder `root` (config_root in production, a temporary folder in tests). Refuses with .Obs_Running when
+`is_running` reports OBS. The profile's basic.ini only has the keys profile_ini_entries names set (every
+other key is kept), and its recordEncoder.json is Clipmos's (record_encoder_json); an existing Clipmos.json
+is never replaced, so the user's edits to it survive. `message` is a static sentence, set for .Obs_Running
+and .Failed.
 */
 @(require_results)
 setup_clipmos_profile :: proc(
@@ -209,6 +243,12 @@ setup_clipmos_profile :: proc(
 	if !profile_ok {
 		return .Failed, "Could not write the Clipmos OBS profile."
 	}
+	encoder_path := record_encoder_path(root, context.temp_allocator)
+	encoder_text := record_encoder_json(settings.encoder, settings.quality, context.temp_allocator)
+	encoder_changed, encoder_ok := replace_file(encoder_path, encoder_text)
+	if !encoder_ok {
+		return .Failed, "Could not write the Clipmos OBS recording settings."
+	}
 	collection_path := collection_json_path(root, context.temp_allocator)
 	collection_changed := false
 	if !os.exists(collection_path) {
@@ -218,11 +258,11 @@ setup_clipmos_profile :: proc(
 		}
 		collection_changed = true
 	}
-	tray_changed, tray_ok := enable_tray_icon(root)
-	if !tray_ok {
-		return .Failed, "Could not turn on OBS's tray icon."
+	app_changed, app_ok := set_app_settings(root)
+	if !app_ok {
+		return .Failed, "Could not change OBS's app settings."
 	}
-	if profile_changed || collection_changed || tray_changed {
+	if profile_changed || encoder_changed || collection_changed || app_changed {
 		return .Changed, ""
 	}
 	return .Unchanged, ""
@@ -234,6 +274,13 @@ profile_ini_path :: proc(root: string, allocator := context.allocator) -> string
 	return path
 }
 
+// `<root>\basic\profiles\Clipmos\recordEncoder.json`, the profile's recording encoder settings, allocated
+// with `allocator`.
+record_encoder_path :: proc(root: string, allocator := context.allocator) -> string {
+	path, _ := os.join_path({root, "basic", "profiles", CLIPMOS_PROFILE, "recordEncoder.json"}, allocator)
+	return path
+}
+
 // `<root>\basic\scenes\Clipmos.json`, allocated with `allocator`.
 collection_json_path :: proc(root: string, allocator := context.allocator) -> string {
 	path, _ := os.join_path({root, "basic", "scenes", CLIPMOS_PROFILE + ".json"}, allocator)
@@ -242,21 +289,22 @@ collection_json_path :: proc(root: string, allocator := context.allocator) -> st
 
 /*
 The basic.ini keys of the Clipmos profile: its name; Advanced output mode recording Hybrid MP4 into
-`buffer_dir` with `encoder`; file splitting on in Manual mode, because the recorder ends each segment
-itself with SplitRecordFile on its own timer and OBS splitting by time or size as well would cut segments
-twice; the canvas and output at `width` x `height`, at 60 fps. The slice and the numbers' text are
-allocated with `allocator`; the other strings are `settings`' and constants.
+`buffer_dir` (ini_escape'd) with `encoder`; file splitting on in Manual mode, because the recorder ends each
+segment itself with SplitRecordFile on its own timer and OBS splitting by time or size as well would cut
+segments twice; the canvas and output at `width` x `height`, at 60 fps. The slice, the folder's and the
+numbers' text are allocated with `allocator`; the other strings are `settings`' and constants.
 */
 profile_ini_entries :: proc(settings: Profile_Settings, allocator := context.allocator) -> []Ini_Entry {
 	width := fmt.aprintf("%d", settings.width, allocator = allocator)
 	height := fmt.aprintf("%d", settings.height, allocator = allocator)
+	buffer_dir := ini_escape(settings.buffer_dir, allocator)
 	entries := make([dynamic]Ini_Entry, 0, 16, allocator)
 	append(
 		&entries,
 		Ini_Entry{"General", "Name", CLIPMOS_PROFILE},
 		Ini_Entry{"Output", "Mode", "Advanced"},
 		Ini_Entry{"AdvOut", "RecType", "Standard"},
-		Ini_Entry{"AdvOut", "RecFilePath", settings.buffer_dir},
+		Ini_Entry{"AdvOut", "RecFilePath", buffer_dir},
 		Ini_Entry{"AdvOut", "RecFormat2", "hybrid_mp4"},
 		Ini_Entry{"AdvOut", "RecEncoder", settings.encoder},
 		Ini_Entry{"AdvOut", "RecSplitFile", "true"},
@@ -269,6 +317,29 @@ profile_ini_entries :: proc(settings: Profile_Settings, allocator := context.all
 		Ini_Entry{"Video", "FPSCommon", "60"},
 	)
 	return entries[:]
+}
+
+/*
+`value` as OBS writes an ini value: a backslash doubled, and a carriage return and a line feed as `\r` and
+`\n`, since OBS reads those three escapes back (so a lone `\n`, as in `C:\Users\nick`, would become a line
+break). Allocated with `allocator`.
+*/
+@(private = "file")
+ini_escape :: proc(value: string, allocator := context.allocator) -> string {
+	b := strings.builder_make(0, len(value) + 8, allocator)
+	for i in 0 ..< len(value) {
+		switch value[i] {
+		case '\\':
+			strings.write_string(&b, `\\`)
+		case '\r':
+			strings.write_string(&b, `\r`)
+		case '\n':
+			strings.write_string(&b, `\n`)
+		case:
+			strings.write_byte(&b, value[i])
+		}
+	}
+	return strings.to_string(b)
 }
 
 // The Clipmos scene collection's JSON for `settings` (COLLECTION_TEMPLATE), allocated with `allocator`.
@@ -284,17 +355,54 @@ scene_collection_json :: proc(settings: Profile_Settings, allocator := context.a
 }
 
 /*
-Turns on OBS's tray icon ([BasicWindow] SysTrayEnabled=true) in each of `<root>\user.ini` (OBS 31 and
-later) and `<root>\global.ini` (older OBS, which OBS 31 copies to user.ini on its first start) that
-exists, keeping every other key. When neither exists OBS has never run and its default already shows
-the icon. `changed` tells whether a file was written; false `ok` means a write failed.
+The recording encoder settings (the profile's recordEncoder.json) for `encoder` at `quality`: constant
+quality (CRF for x264, CQP for the hardware encoders; QUALITY_LEVELS), NVENC's preset, and a keyframe
+every KEYFRAME_INTERVAL_SECS. Every other setting stays at the encoder's default. Allocated with
+`allocator`.
+*/
+record_encoder_json :: proc(
+	encoder: string,
+	quality: Recording_Quality,
+	allocator := context.allocator,
+) -> string {
+	level := QUALITY_LEVELS[quality]
+	b := strings.builder_make(allocator)
+	if encoder == ENCODER_X264 {
+		strings.write_string(&b, `{"rate_control":"CRF","crf":`)
+	} else {
+		strings.write_string(&b, `{"rate_control":"CQP","cqp":`)
+	}
+	strings.write_int(&b, level.quality)
+	if encoder == ENCODER_NVENC {
+		strings.write_string(&b, `,"preset":"`)
+		strings.write_string(&b, level.nvenc_preset)
+		strings.write_byte(&b, '"')
+	}
+	strings.write_string(&b, `,"keyint_sec":`)
+	strings.write_int(&b, KEYFRAME_INTERVAL_SECS)
+	strings.write_byte(&b, '}')
+	return strings.to_string(b)
+}
+
+/*
+Sets the OBS app settings the Clipmos profile needs, keeping every other key: the tray icon on ([BasicWindow]
+SysTrayEnabled=true), since Clipmos starts OBS minimised to the tray, and [General] FirstRun=true, which
+OBS sets after its first start, when it opens the Auto-Configuration Wizard; the wizard would switch the
+Clipmos profile to Simple output. Each of `<root>\user.ini` (OBS 31 and later) and `<root>\global.ini`
+(older OBS, which OBS 31 copies to user.ini on its first start) that exists gets them; when neither exists
+OBS has never run, and user.ini is created. `changed` tells whether a file was written; false `ok` means a
+write failed.
 */
 @(require_results)
-enable_tray_icon :: proc(root: string) -> (changed: bool, ok: bool) {
+set_app_settings :: proc(root: string) -> (changed: bool, ok: bool) {
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
-	entries := []Ini_Entry{{"BasicWindow", "SysTrayEnabled", "true"}}
-	for name in ([]string{"user.ini", "global.ini"}) {
-		path, _ := os.join_path({root, name}, context.temp_allocator)
+	entries := []Ini_Entry{{"General", "FirstRun", "true"}, {"BasicWindow", "SysTrayEnabled", "true"}}
+	user_ini, _ := os.join_path({root, "user.ini"}, context.temp_allocator)
+	global_ini, _ := os.join_path({root, "global.ini"}, context.temp_allocator)
+	if !os.is_file(user_ini) && !os.is_file(global_ini) {
+		return merge_ini_file(user_ini, entries)
+	}
+	for path in ([]string{user_ini, global_ini}) {
 		if !os.is_file(path) {
 			continue
 		}
@@ -328,6 +436,26 @@ merge_ini_file :: proc(path: string, entries: []Ini_Entry) -> (changed: bool, ok
 		return false, true
 	}
 	written, _ := fsx.write_atomic(path, transmute([]u8)merged)
+	return written, written
+}
+
+/*
+Writes `text` to the file at `path` atomically, creating its folders, unless the file already holds
+exactly `text`. False `ok` when the file exists but cannot be read, or cannot be written.
+*/
+@(require_results)
+replace_file :: proc(path, text: string) -> (changed: bool, ok: bool) {
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+	if os.exists(path) {
+		data, read_err := os.read_entire_file(path, context.temp_allocator)
+		if read_err != nil {
+			return false, false
+		}
+		if string(data) == text {
+			return false, true
+		}
+	}
+	written, _ := fsx.write_atomic(path, transmute([]u8)text)
 	return written, written
 }
 
@@ -421,14 +549,19 @@ ini_insert_missing :: proc(
 }
 
 /*
-The Clipmos profile settings for this machine: `buffer_dir`, the hardware H.264 encoder of the first
-hardware graphics adapter (encoder_for_vendor), and the primary monitor's size and device id (1920 x 1080
-and no monitor when it cannot be read). `buffer_dir` and `monitor_id` are allocated with `allocator`.
+The Clipmos profile settings for this machine at `quality`: `buffer_dir`, the hardware H.264 encoder of the
+first hardware graphics adapter (encoder_for_vendor), and the primary monitor's size and device id (1920 x
+1080 and no monitor when it cannot be read). `buffer_dir` and `monitor_id` are allocated with `allocator`.
 */
-detect_profile_settings :: proc(buffer_dir: string, allocator := context.allocator) -> Profile_Settings {
+detect_profile_settings :: proc(
+	buffer_dir: string,
+	quality: Recording_Quality,
+	allocator := context.allocator,
+) -> Profile_Settings {
 	settings := Profile_Settings {
 		buffer_dir = strings.clone(buffer_dir, allocator),
 		encoder    = primary_adapter_encoder(),
+		quality    = quality,
 		width      = DEFAULT_CANVAS_WIDTH,
 		height     = DEFAULT_CANVAS_HEIGHT,
 	}

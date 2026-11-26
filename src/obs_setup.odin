@@ -11,17 +11,18 @@ import "cosmos:host"
 
 /*
 The one-click OBS setup (Settings' Set Up OBS button, and the setup checklist): it turns on OBS's WebSocket
-server and, when asked, creates the dedicated Clipmos profile and scene collection, then saves the WebSocket
-port and password into Clipmos's settings. It writes OBS's files only while OBS is closed. The work runs on
-a short thread of its own, since it scans the processes and asks DXGI and Windows about the graphics
-adapter and the monitor, and its one result comes back through `results`. `root` and `buffer_dir` are owned
-and only read by the thread while it runs.
+server and, when asked, creates the dedicated Clipmos profile at a recording quality and its scene
+collection, then saves the WebSocket port and password into Clipmos's settings. It writes OBS's files only
+while OBS is closed. The work runs on a short thread of its own, since it scans the processes and asks DXGI
+and Windows about the graphics adapter and the monitor, and its one result comes back through `results`.
+`root` and `buffer_dir` are owned and only read by the thread while it runs.
 */
 Obs_Setup :: struct {
 	thread:       ^thread.Thread,
 	root:         string,
 	buffer_dir:   string,
 	with_profile: bool,
+	quality:      obs.Recording_Quality,
 	results:      host.Inbox(Obs_Setup_Result),
 	// Whether `results` was initialised (on the first run).
 	inbox_ready:  bool,
@@ -29,7 +30,7 @@ Obs_Setup :: struct {
 
 // What a setup run did. `message` is the toast text and `password` the WebSocket password, both owned;
 // `connect` tells that `port` and `password` hold OBS's WebSocket settings, and `profile` that the
-// Clipmos profile and scene collection are in place.
+// Clipmos profile and scene collection are in place, recording at `quality`.
 Obs_Setup_Result :: struct {
 	message:  string,
 	ok:       bool,
@@ -37,15 +38,31 @@ Obs_Setup_Result :: struct {
 	port:     int,
 	password: string,
 	profile:  bool,
+	quality:  obs.Recording_Quality,
+}
+
+// config.Config.obs_recording_quality's name for each recording quality.
+RECORDING_QUALITY_NAMES := [obs.Recording_Quality]string {
+	.High     = config.QUALITY_HIGH,
+	.Balanced = config.QUALITY_BALANCED,
+	.Compact  = config.QUALITY_COMPACT,
+}
+
+// The recording quality a config.Config.obs_recording_quality name stands for; High for any other name.
+recording_quality_from_name :: proc(name: string) -> obs.Recording_Quality {
+	for quality_name, quality in RECORDING_QUALITY_NAMES {
+		if name == quality_name {return quality}
+	}
+	return .High
 }
 
 /*
 Starts the one-click OBS setup unless a run is still going: it enables OBS's WebSocket server and, with
-`with_profile`, sets up the Clipmos profile and scene collection for the configured buffer folder. The
-result is toasted, and the WebSocket port and password (and, after a profile setup, launching OBS with the
-Clipmos profile) are saved into the settings, when it comes back.
+`with_profile`, sets up the Clipmos profile at `quality` and its scene collection for the configured buffer
+folder. The result is toasted, and the WebSocket port and password (and, after a profile setup, launching
+OBS with the Clipmos profile and its quality) are saved into the settings, when it comes back.
 */
-obs_setup_run :: proc(a: ^App, with_profile: bool) {
+obs_setup_run :: proc(a: ^App, with_profile: bool, quality: obs.Recording_Quality) {
 	setup := &a.obs_setup
 	if setup.thread != nil {return}
 	root, found := obs.config_root()
@@ -62,6 +79,7 @@ obs_setup_run :: proc(a: ^App, with_profile: bool) {
 	setup.root = root
 	setup.buffer_dir = strings.clone(a.config.buffer_dir)
 	setup.with_profile = with_profile
+	setup.quality = quality
 	setup.thread = thread.create(obs_setup_thread)
 	if setup.thread == nil {
 		notify(a, .Error, "Could not start the OBS setup")
@@ -111,15 +129,18 @@ obs_setup_destroy :: proc(a: ^App) {
 
 /*
 Saves the WebSocket port and password a setup run found, and after a profile setup that OBS is launched
-with the Clipmos profile, into the settings; the recorder gets the new settings, and an open settings
-panel's draft shows them. False after a failed save, which is toasted here.
+with the Clipmos profile and the quality it was set up with, into the settings; the recorder gets the new
+settings, and an open settings panel's draft shows them. False after a failed save, which is toasted here.
 */
 @(private = "file")
 obs_setup_save :: proc(a: ^App, result: Obs_Setup_Result) -> bool {
 	c := config.config_clone(a.config, context.temp_allocator)
 	c.obs_port = result.port
 	c.obs_password = result.password
-	if result.profile {c.use_clipmos_obs_profile = true}
+	if result.profile {
+		c.use_clipmos_obs_profile = true
+		c.obs_recording_quality = RECORDING_QUALITY_NAMES[result.quality]
+	}
 	if message, ok := config.config_save(c, a.paths); !ok {
 		notify(a, .Error, fmt.tprintf("OBS is set up, but saving its settings failed: %s", message))
 		return false
@@ -167,7 +188,7 @@ obs_setup_thread :: proc(t: ^thread.Thread) {
 		result.ok = true
 		result.message = strings.clone("OBS WebSocket is enabled")
 		if setup.with_profile {
-			settings := obs.detect_profile_settings(setup.buffer_dir)
+			settings := obs.detect_profile_settings(setup.buffer_dir, setup.quality)
 			defer obs.profile_settings_destroy(&settings)
 			profile_outcome, profile_message := obs.setup_clipmos_profile(setup.root, settings)
 			delete(result.message)
@@ -180,6 +201,7 @@ obs_setup_thread :: proc(t: ^thread.Thread) {
 				result.message = strings.clone(profile_message)
 			case .Changed, .Unchanged:
 				result.profile = true
+				result.quality = setup.quality
 				result.message = strings.clone("OBS is set up with the Clipmos profile and scene")
 			}
 		}

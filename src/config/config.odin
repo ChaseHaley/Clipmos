@@ -27,6 +27,12 @@ DEFAULT_FRAME_HOLD_SPEED_PCT :: 25
 STYLE_GLASSY :: "glassy"
 STYLE_OPAQUE :: "opaque"
 DEFAULT_APPEARANCE_STYLE :: STYLE_GLASSY
+// The recording quality the Clipmos OBS profile is set up with: "high", "balanced" or "compact"
+// (obs.Recording_Quality).
+QUALITY_HIGH :: "high"
+QUALITY_BALANCED :: "balanced"
+QUALITY_COMPACT :: "compact"
+DEFAULT_OBS_RECORDING_QUALITY :: QUALITY_HIGH
 DEFAULT_AMBIENT_BRIGHTNESS :: 55
 DEFAULT_AMBIENT_SOFTNESS :: 100
 DEFAULT_GLASS_FROST :: 35
@@ -78,8 +84,10 @@ Config :: struct {
 	gsi_port:                int,
 	auto_record:             bool,
 	auto_launch_obs:         bool,
-	// Whether Clipmos launches OBS with the dedicated Clipmos profile and scene collection.
+	// Whether Clipmos launches OBS with the dedicated Clipmos profile and scene collection, and the
+	// recording quality (QUALITY_HIGH, QUALITY_BALANCED or QUALITY_COMPACT) Set Up OBS gives that profile.
 	use_clipmos_obs_profile: bool,
+	obs_recording_quality:   string,
 	auto_stop_delay_secs:    int,
 	watched_games:           [dynamic]string,
 	multikill_window_secs:   int,
@@ -132,6 +140,7 @@ config_default :: proc(paths: Paths, allocator := context.allocator) -> Config {
 		auto_record = true,
 		auto_launch_obs = true,
 		use_clipmos_obs_profile = false,
+		obs_recording_quality = strings.clone(DEFAULT_OBS_RECORDING_QUALITY, allocator),
 		auto_stop_delay_secs = DEFAULT_AUTO_STOP_DELAY_SECS,
 		watched_games = make([dynamic]string, allocator),
 		multikill_window_secs = DEFAULT_MULTIKILL_WINDOW_SECS,
@@ -217,6 +226,12 @@ config_clamp :: proc(c: ^Config) {
 		delete(c.appearance_style, c.watched_games.allocator)
 		c.appearance_style = strings.clone(DEFAULT_APPEARANCE_STYLE, c.watched_games.allocator)
 	}
+	switch c.obs_recording_quality {
+	case QUALITY_HIGH, QUALITY_BALANCED, QUALITY_COMPACT:
+	case:
+		delete(c.obs_recording_quality, c.watched_games.allocator)
+		c.obs_recording_quality = strings.clone(DEFAULT_OBS_RECORDING_QUALITY, c.watched_games.allocator)
+	}
 
 	allocator := c.watched_games.allocator
 	kept := 0
@@ -278,6 +293,7 @@ config_clone :: proc(c: Config, allocator := context.allocator) -> Config {
 	copied.buffer_dir = strings.clone(c.buffer_dir, allocator)
 	copied.clips_dir = strings.clone(c.clips_dir, allocator)
 	copied.appearance_style = strings.clone(c.appearance_style, allocator)
+	copied.obs_recording_quality = strings.clone(c.obs_recording_quality, allocator)
 	copied.watched_games = make([dynamic]string, 0, len(c.watched_games), allocator)
 	for name in c.watched_games {
 		append(&copied.watched_games, strings.clone(name, allocator))
@@ -299,6 +315,7 @@ config_destroy :: proc(c: ^Config) {
 		delete(c.buffer_dir, allocator)
 		delete(c.clips_dir, allocator)
 		delete(c.appearance_style, allocator)
+		delete(c.obs_recording_quality, allocator)
 		for name in c.watched_games {
 			delete(name, allocator)
 		}
@@ -352,6 +369,7 @@ decode :: proc(text: string, c: ^Config, allocator: runtime.Allocator) -> bool {
 	read_bool(object, "auto_record", &c.auto_record) or_return
 	read_bool(object, "auto_launch_obs", &c.auto_launch_obs) or_return
 	read_bool(object, "use_clipmos_obs_profile", &c.use_clipmos_obs_profile) or_return
+	read_string(object, "obs_recording_quality", &c.obs_recording_quality, allocator) or_return
 	read_int(object, "auto_stop_delay_secs", &c.auto_stop_delay_secs, COUNT_FIELD_MAX) or_return
 	read_string_list(object, "watched_games", &c.watched_games, allocator) or_return
 	read_int(object, "multikill_window_secs", &c.multikill_window_secs, COUNT_FIELD_MAX) or_return
@@ -484,6 +502,8 @@ encode :: proc(c: Config, allocator: runtime.Allocator) -> string {
 	strings.write_string(&b, "true" if c.auto_launch_obs else "false")
 	write_key(&b, "use_clipmos_obs_profile", first = false)
 	strings.write_string(&b, "true" if c.use_clipmos_obs_profile else "false")
+	write_key(&b, "obs_recording_quality", first = false)
+	write_json_string(&b, c.obs_recording_quality)
 	write_key(&b, "auto_stop_delay_secs", first = false)
 	strings.write_int(&b, c.auto_stop_delay_secs)
 	write_key(&b, "watched_games", first = false)

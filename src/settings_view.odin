@@ -6,6 +6,7 @@ import "core:os"
 import "core:strconv"
 import "core:strings"
 import "clipmos:config"
+import "clipmos:obs"
 import "clipmos:startup"
 import "cosmos:platform"
 import "cosmos:ui"
@@ -48,6 +49,7 @@ Settings_View :: struct {
 	auto_record:      bool,
 	auto_launch_obs:  bool,
 	obs_profile:      bool,
+	obs_quality:      obs.Recording_Quality,
 	// Start with Windows as the Run value showed it on open, and its draft; Save changes the value only when
 	// they differ, so a value another Clipmos executable owns is left alone.
 	with_windows:     bool,
@@ -100,6 +102,7 @@ settings_open :: proc(a: ^App) {
 	s.auto_record = c.auto_record
 	s.auto_launch_obs = c.auto_launch_obs
 	s.obs_profile = c.use_clipmos_obs_profile
+	s.obs_quality = recording_quality_from_name(c.obs_recording_quality)
 	s.with_windows = settings_with_windows()
 	s.with_windows_was = s.with_windows
 	s.to_tray = c.minimize_to_tray
@@ -320,6 +323,9 @@ settings_form :: proc(a: ^App, r: Rect, submit: ^bool) {
 
 	settings_section(a, &f, "OBS")
 	settings_check(a, &f, "settings.obs_profile", "Use a dedicated Clipmos OBS profile", &s.obs_profile)
+	if s.obs_profile {
+		settings_quality_field(a, settings_row(&f, field_h))
+	}
 	left, right = settings_columns(a, settings_row(&f, field_h))
 	settings_field(a, "settings.obs_host", left, "WebSocket Host", &s.obs_host, "127.0.0.1", submit)
 	settings_field(a, "settings.obs_port", right, "WebSocket Port", &s.obs_port, "1–65535", submit, true)
@@ -332,7 +338,7 @@ settings_form :: proc(a: ^App, r: Rect, submit: ^bool) {
 	setup_tip := "Turns on OBS's WebSocket, and the Clipmos profile when ticked. Close OBS first."
 	setup_id := id_of("settings.setup_obs")
 	if button(a, setup_id, setup_rect, "Set Up OBS", enabled = !obs_setup_running(a), tooltip = setup_tip) {
-		obs_setup_run(a, s.obs_profile)
+		obs_setup_run(a, s.obs_profile, s.obs_quality)
 	}
 	row := settings_row(&f, field_h)
 	settings_path_field(a, "settings.obs_exe_path", row, "OBS Executable", .Obs_Exe, submit)
@@ -395,6 +401,44 @@ settings_form :: proc(a: ^App, r: Rect, submit: ^bool) {
 @(private = "file")
 settings_field_h :: proc(a: ^App) -> f32 {
 	return dp(a, SETTINGS_LABEL_H) + dp(a, SETTINGS_LABEL_GAP) + dp(a, SETTINGS_CONTROL_H)
+}
+
+// The recording quality choices' labels and tooltips.
+@(private = "file")
+SETTINGS_QUALITY_LABELS := [obs.Recording_Quality]string {
+	.High     = "High",
+	.Balanced = "Balanced",
+	.Compact  = "Compact",
+}
+@(private = "file")
+SETTINGS_QUALITY_TIPS := [obs.Recording_Quality]string {
+	.High     = "Near-lossless detail for montages; the largest files.",
+	.Balanced = "Good detail with much smaller files.",
+	.Compact  = "The smallest files; fast motion looks softer.",
+}
+
+// Draws the Clipmos profile's recording quality as segment buttons under their label, which notes that Set
+// Up OBS applies the choice.
+@(private = "file")
+settings_quality_field :: proc(a: ^App, r: Rect) {
+	s := &a.settings
+	pal := palette(a)
+	r := r
+	label_rect := cut_top(&r, dp(a, SETTINGS_LABEL_H))
+	text(a, label_rect, "Recording Quality", .Small, pal.muted)
+	text(a, label_rect, "Applied by Set Up OBS", .Small, pal.muted, .Right)
+	_ = cut_top(&r, dp(a, SETTINGS_LABEL_GAP))
+	for quality in obs.Recording_Quality {
+		label := SETTINGS_QUALITY_LABELS[quality]
+		chip := cut_left(&r, button_width(a, label, .None, .Segment))
+		id := id_of("settings.obs_quality", int(quality))
+		tip := SETTINGS_QUALITY_TIPS[quality]
+		if button(a, id, chip, label, .Segment, selected = s.obs_quality == quality, tooltip = tip) {
+			s.obs_quality = quality
+			a.dirty = true
+		}
+		_ = cut_left(&r, dp(a, 2))
+	}
 }
 
 // Draws a pill-styled segmented button group (Glassy | Opaque) whose accent pill slides smoothly.
@@ -584,6 +628,7 @@ settings_save :: proc(a: ^App) {
 	c.auto_record = s.auto_record
 	c.auto_launch_obs = s.auto_launch_obs
 	c.use_clipmos_obs_profile = s.obs_profile
+	c.obs_recording_quality = RECORDING_QUALITY_NAMES[s.obs_quality]
 	c.minimize_to_tray = s.to_tray
 	c.auto_clip_bounds = s.auto_clip
 	c.appearance_style = config.STYLE_OPAQUE if s.style_opaque else config.STYLE_GLASSY
