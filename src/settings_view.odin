@@ -55,9 +55,6 @@ Settings_View :: struct {
 	to_tray:            bool,
 	auto_clip:          bool,
 	style_opaque:       bool,
-	style_menu_open:    bool,
-	style_menu_anchor:  Rect,
-	style_menu_seen:    bool,
 	ambient_brightness: f64,
 	ambient_softness:   f64,
 	glass_frost:        f64,
@@ -107,7 +104,6 @@ settings_open :: proc(a: ^App) {
 	s.to_tray = c.minimize_to_tray
 	s.auto_clip = c.auto_clip_bounds
 	s.style_opaque = c.appearance_style == config.STYLE_OPAQUE
-	s.style_menu_open = false
 	s.ambient_brightness = f64(c.ambient_brightness)
 	s.ambient_softness = f64(c.ambient_softness)
 	s.glass_frost = f64(c.glass_frost)
@@ -168,9 +164,7 @@ settings_draw :: proc(a: ^App) {
 		settings_close(a)
 		return
 	}
-	if s.style_menu_open && key_pressed(a, .Escape) {
-		s.style_menu_open = false
-	} else if s.games_menu.open && key_pressed(a, .Escape) {
+	if s.games_menu.open && key_pressed(a, .Escape) {
 		games_menu_close(&s.games_menu)
 	} else if key_pressed(a, .Escape) {
 		settings_close(a)
@@ -182,7 +176,7 @@ settings_draw :: proc(a: ^App) {
 	height := max(0, min(dp(a, SETTINGS_MAX_HEIGHT), window.height - 2 * margin))
 	x := math.round((window.width - width) / 2)
 	panel := Rect{x, math.round((window.height - height) / 2), width, height}
-	radius := ui.RADIUS_OVERLAY * a.scale
+	radius := dp(a, ISLAND_RADIUS)
 	glow(a, panel, pal.scrim, radius, dp(a, 20))
 	glass_overlay(a, panel, radius)
 	// The panel swallows clicks on its background so they never reach the scrim.
@@ -208,8 +202,8 @@ settings_draw :: proc(a: ^App) {
 	}
 
 	_ = interact(a, id_of("settings.footer"), footer)
-	// A solid frosted band with the panel's bottom corners so scrolled fields never bleed into the footer.
-	footer_bg := rail_alpha(pal.surface_raised, 0.96)
+	// Subtle translucent footer band in Glassy mode (render.clip_push keeps scrolled fields out of it).
+	footer_bg := pal.surface_raised if glass_is_opaque(a) else rail_alpha(pal.text, 0.04)
 	fill(a, footer, footer_bg, radius)
 	fill(a, {footer.x, footer.y, footer.width, min(radius, footer.height)}, footer_bg)
 	line_h(a, footer.x, footer.x + footer.width, footer.y, pal.border)
@@ -224,7 +218,6 @@ settings_draw :: proc(a: ^App) {
 	if button(a, id_of("settings.save"), save_rect, "Save Settings", .Primary) {submit = true}
 	stroke(a, panel, pal.border, radius)
 	games_menu_draw(a)
-	settings_style_menu_draw(a)
 	if submit {settings_save(a)}
 }
 
@@ -390,9 +383,8 @@ settings_form :: proc(a: ^App, r: Rect, submit: ^bool) {
 	settings_check(a, &f, "settings.with_windows", "Start Clipmos with Windows", &s.with_windows)
 	settings_check(a, &f, "settings.to_tray", "Minimize to system tray when closed", &s.to_tray)
 
-	// Any popup open over the form has the wheel.
-	wheel := !s.games_menu.open && !s.style_menu_open
-	scroll_end(a, scroll_id, &s.scroll, r, f.y - f.gap + pad_y - origin, wheel = wheel)
+	// The picker open over the form has the wheel.
+	scroll_end(a, scroll_id, &s.scroll, r, f.y - f.gap + pad_y - origin, wheel = !s.games_menu.open)
 }
 
 // The height of a labelled field: label, gap, control.
@@ -401,89 +393,34 @@ settings_field_h :: proc(a: ^App) -> f32 {
 	return dp(a, SETTINGS_LABEL_H) + dp(a, SETTINGS_LABEL_GAP) + dp(a, SETTINGS_CONTROL_H)
 }
 
-// Draws the Style picker button (Glassy or Opaque) under its label; a click toggles the popup menu.
+// Draws a pill-styled segmented button group (Glassy | Opaque) under the Style label; previews live.
 @(private = "file")
 settings_style_field :: proc(a: ^App, r: Rect) {
 	s := &a.settings
 	r := r
 	text(a, cut_top(&r, dp(a, SETTINGS_LABEL_H)), "Style", .Small, palette(a).muted)
 	_ = cut_top(&r, dp(a, SETTINGS_LABEL_GAP))
-	w := max(button_width(a, "Glassy", .Down), button_width(a, "Opaque", .Down), dp(a, 140))
-	btn := cut_left(&r, min(w, r.width))
-	label := "Opaque" if s.style_opaque else "Glassy"
-	if button(a, id_of("settings.style"), btn, label, .Normal, .Down, selected = s.style_menu_open) {
-		s.style_menu_open = !s.style_menu_open
-		games_menu_close(&s.games_menu)
-	}
-	s.style_menu_anchor, s.style_menu_seen = btn, true
-}
-
-// Draws the open Style dropdown above the Settings panel: Glassy and Opaque with descriptions.
-@(private = "file")
-settings_style_menu_draw :: proc(a: ^App) {
-	s := &a.settings
-	seen := s.style_menu_seen
-	s.style_menu_seen = false
-	if !s.style_menu_open {return}
-	if !seen {
-		s.style_menu_open = false
-		return
-	}
-	pal := palette(a)
-	Option :: struct {
-		opaque: bool,
-		name:   string,
-		hint:   string,
-	}
-	options := [2]Option {
-		{false, "Glassy", "Ambient glow and frosted islands"},
-		{true, "Opaque", "Solid surfaces without ambient glow"},
-	}
-	pad, row_h, check, gap := dp(a, 5), dp(a, 26), dp(a, 14), dp(a, 12)
-	name_w, hint_w: f32
-	for opt in options {
-		name_w = max(name_w, text_width(a, opt.name, .Body))
-		hint_w = max(hint_w, text_width(a, opt.hint, .Small))
-	}
-	width := max(s.style_menu_anchor.width, pad * 2 + dp(a, 16) + check + dp(a, 6) + name_w + gap + hint_w)
-	height := pad * 2 + f32(len(options)) * row_h
-	x := clamp(s.style_menu_anchor.x, 0, max(0, f32(a.width) - width))
-	y := s.style_menu_anchor.y + s.style_menu_anchor.height + dp(a, 4)
-	if y + height > f32(a.height) {y = max(0, s.style_menu_anchor.y - dp(a, 4) - height)}
-	panel := Rect{math.round(x), math.round(y), width, height}
-
-	layer_push(a, Rect{0, 0, f32(a.width), f32(a.height)})
-	defer layer_pop(a)
-	radius := ui.RADIUS_OVERLAY * a.scale
-	glow(a, panel, pal.scrim, radius, dp(a, 12))
-	fill(a, panel, pal.surface_raised, radius)
-	stroke(a, panel, pal.border, radius, 1)
-	_ = interact(a, id_of("settings.style_menu.panel"), panel)
-	body := rect_inset(panel, pad, pad)
-	for opt, i in options {
-		row := cut_top(&body, row_h)
-		hit := interact(a, id_of("settings.style_menu.item", i), row, .Hand)
-		if hit.hovered {
-			fill(a, row, pal.selection, ui.RADIUS_CONTROL * a.scale)
-		}
-		content := rect_inset(row, dp(a, 8), 0)
-		mark := cut_left(&content, check)
-		if opt.opaque == s.style_opaque {
-			mark_r := Rect{mark.x, math.round(row.y + (row.height - check) / 2), check, check}
-			glyph_draw(a, .Check, mark_r, pal.accent)
-		}
-		_ = cut_left(&content, dp(a, 6))
-		text(a, cut_left(&content, name_w + gap), opt.name, .Body, pal.text)
-		text(a, content, opt.hint, .Small, pal.muted)
-		if hit.clicked {
-			s.style_opaque = opt.opaque
-			s.style_menu_open = false
+	pad := dp(a, TOPBAR_SEGMENT_PAD)
+	glassy_w := max(button_width(a, "Glassy", .None, .Segment), dp(a, 78))
+	opaque_w := max(button_width(a, "Opaque", .None, .Segment), dp(a, 78))
+	group := Rect{r.x, r.y, glassy_w + opaque_w + pad * 3, r.height}
+	track := GLASS_TRACK if !glass_is_opaque(a) else palette(a).window
+	fill(a, group, track, ui.pill_radius(group))
+	stroke(a, group, palette(a).border, ui.pill_radius(group), 1)
+	inner := Rect{group.x + pad, group.y + pad, glassy_w, group.height - pad * 2}
+	if button(a, id_of("settings.style.glassy"), inner, "Glassy", .Segment, selected = !s.style_opaque) {
+		if s.style_opaque {
+			s.style_opaque = false
 			a.dirty = true
 		}
 	}
-	pressed := a.ui.mouse_pressed != {}
-	if pressed && !rect_contains(panel, a.ui.pointer) && !rect_contains(s.style_menu_anchor, a.ui.pointer) {
-		s.style_menu_open = false
+	inner.x += glassy_w + pad
+	inner.width = opaque_w
+	if button(a, id_of("settings.style.opaque"), inner, "Opaque", .Segment, selected = s.style_opaque) {
+		if !s.style_opaque {
+			s.style_opaque = true
+			a.dirty = true
+		}
 	}
 }
 
@@ -614,7 +551,6 @@ settings_close :: proc(a: ^App) {
 		s.pick = nil
 	}
 	s.open = false
-	s.style_menu_open = false
 	games_menu_close(&s.games_menu)
 	focus_clear(a)
 	a.dirty = true

@@ -116,16 +116,13 @@ event_filter_popup_draw :: proc(a: ^App) {
 
 	layer_push(a, Rect{0, 0, f32(a.width), f32(a.height)})
 	defer layer_pop(a)
-	radius := ui.RADIUS_OVERLAY * a.scale
-	glow(a, panel, pal.scrim, radius, dp(a, 12))
-	fill(a, panel, pal.surface_raised, radius)
-	stroke(a, panel, pal.border, radius, 1)
+	glass_popup(a, panel)
 	_ = interact(a, id_of("event_filter.panel"), panel)
 	body := rect_inset(panel, pad, pad)
 	for i in -1 ..< len(events.Category) {
 		row := cut_top(&body, row_h)
 		hit := interact(a, id_of("event_filter.item", i), row, .Hand)
-		if hit.hovered {fill(a, row, pal.selection, ui.RADIUS_CONTROL * a.scale)}
+		if hit.hovered {fill(a, row, pal.selection, ui.pill_radius(row))}
 		content := rect_inset(row, dp(a, 8), 0)
 		mark := cut_left(&content, box)
 		mark_r := Rect{mark.x, math.round(row.y + (row.height - box) / 2), box, box}

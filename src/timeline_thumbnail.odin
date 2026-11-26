@@ -23,7 +23,6 @@ import "core:log"
 import "core:math"
 import "cosmos:host"
 import "cosmos:render"
-import "cosmos:ui"
 import "clipmos:mpv"
 
 // THUMBNAIL_IMAGE_KEY plus a picture's serial names that picture's image: image_upload keys never name
@@ -210,11 +209,8 @@ thumbnail_draw :: proc(a: ^App) {
 
 	layer_push(a, Rect{0, 0, f32(a.width), f32(a.height)})
 	defer layer_pop(a)
-	radius := ui.RADIUS_OVERLAY * a.scale
-	glow(a, card, pal.scrim, radius, dp(a, 12))
-	fill(a, card, pal.surface_raised, radius)
-	stroke(a, card, pal.border, radius, 1)
-	picture_radius := ui.RADIUS_CONTROL * a.scale
+	glass_popup(a, card)
+	picture_radius := dp(a, CARD_RADIUS)
 	fill(a, picture, pal.video_bg, picture_radius)
 	if image := &t.player.picture; image.serial != 0 {
 		// The picture fits the box with its aspect kept, centred; one from before a DPI change is scaled

@@ -138,14 +138,14 @@ topbar_draw :: proc(a: ^App, r: Rect) {
 		min_center := left_pill.x + left_pill.width + pill_gap
 		max_center := right_pill.x - pill_gap - center_w
 		center_pill := Rect{clamp(ideal_center, min_center, max_center), r.y, center_w, r.height}
-		glass_island(a, left_pill)
-		glass_island(a, center_pill)
-		glass_island(a, right_pill)
+		glass_island(a, left_pill, ui.pill_radius(left_pill))
+		glass_island(a, center_pill, ui.pill_radius(center_pill))
+		glass_island(a, right_pill, ui.pill_radius(right_pill))
 		left_x = left_pill.x + pad_x
 		center_x = center_pill.x + pad_x
 		right_x = right_pill.x + pad_x
 	} else {
-		glass_island(a, r)
+		glass_island(a, r, ui.pill_radius(r))
 		left_x = r.x + pad_x
 		center_x = left_x + brand_btn_w + gap + seg_w + gap
 		right_x = r.x + r.width - right_w + pad_x
@@ -166,7 +166,8 @@ topbar_draw :: proc(a: ^App, r: Rect) {
 	text(a, {face.x + inset + icon + icon_gap, face.y, brand_w, face.height}, "Clipmos", .Strong, pal.text)
 	x += brand_btn_w + gap
 
-	fill(a, {x, y, seg_w, h}, GLASS_TRACK, ui.RADIUS_CONTROL * a.scale)
+	seg_rect := Rect{x, y, seg_w, h}
+	fill(a, seg_rect, GLASS_TRACK, ui.pill_radius(seg_rect))
 	inner := Rect{x + seg_pad, y + seg_pad, buffer_w, h - seg_pad * 2}
 	if button(a, id_of("topbar.mode.buffer"), inner, "Buffer", .Segment, selected = a.mode == .Buffer) {
 		if live && a.mode != .Buffer {app_set_mode(a, .Buffer)}
@@ -277,17 +278,14 @@ topbar_menu_draw :: proc(a: ^App) {
 
 	layer_push(a, Rect{0, 0, f32(a.width), f32(a.height)})
 	defer layer_pop(a)
-	radius := ui.RADIUS_OVERLAY * a.scale
-	glow(a, panel, pal.scrim, radius, dp(a, 12))
-	fill(a, panel, pal.surface_raised, radius)
-	stroke(a, panel, pal.border, radius, 1)
+	glass_popup(a, panel)
 	_ = interact(a, id_of("topbar.menu.panel"), panel)
 	body := rect_inset(panel, pad, pad)
 	for label, item in labels {
 		row := cut_top(&body, row_h)
 		hit := interact(a, id_of("topbar.menu.item", int(item)), row, .Hand)
 		if hit.hovered {
-			fill(a, row, pal.selection, ui.RADIUS_CONTROL * a.scale)
+			fill(a, row, pal.selection, ui.pill_radius(row))
 		}
 		text(a, rect_inset(row, inset, 0), label, .Body, pal.text)
 		if hit.clicked {

@@ -582,10 +582,7 @@ editor_master_popup_draw :: proc(a: ^App) {
 
 	layer_push(a, Rect{0, 0, f32(a.width), f32(a.height)})
 	defer layer_pop(a)
-	radius := ui.RADIUS_OVERLAY * a.scale
-	glow(a, panel, pal.scrim, radius, dp(a, 12))
-	fill(a, panel, pal.surface_raised, radius)
-	stroke(a, panel, pal.border, radius, 1)
+	glass_popup(a, panel, ui.pill_radius(panel))
 	_ = interact(a, id_of("editor.master_popup"), panel)
 	row := rect_inset(panel, pad, pad)
 	tip := "Unmute" if editor_master_muted(a) else "Mute"

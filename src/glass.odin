@@ -3,11 +3,12 @@ package main
 import "core:math"
 import "clipmos:config"
 import "cosmos:render"
-import "cosmos:ui"
 
 // Shared frosted-glass and ambient-glow parameters, in DIPs. Both windowed islands and fullscreen overlays
 // draw with the same material so the whole app speaks one visual language.
 ISLAND_GAP :: 10
+ISLAND_RADIUS :: 14
+CARD_RADIUS :: 10
 GLASS_BLUR :: 24
 GLASS_SATURATE :: 0.5
 GLASS_CARD_ALPHA :: 0.07
@@ -108,12 +109,18 @@ glass_cover_uv :: proc(dst: Rect, src: [2]int) -> Rect {
 	return {u0 + du, v0 + dv, (u1 - u0) - 2 * du, (v1 - v0) - 2 * dv}
 }
 
+// Whether the active appearance style is solid Opaque (no ambient glow, 100% opaque surfaces).
+glass_is_opaque :: proc(a: ^App) -> bool {
+	_, _, frost := glass_levels(a)
+	return frost >= 1
+}
+
 // Draws a frosted-glass island at `island` over the windowed ambient backdrop (already blurred once by
 // glass_backdrop, so each island avoids a redundant full blur pass).
 glass_island :: proc(a: ^App, island: Rect, radius: f32 = -1) {
 	p := palette(a)
 	_, _, frost := glass_levels(a)
-	rad := ui.RADIUS_OVERLAY * a.scale if radius < 0 else radius
+	rad := dp(a, ISLAND_RADIUS) if radius < 0 else radius
 	fill(a, island, rail_alpha(p.surface, frost), rad)
 	stroke(a, island, p.border, rad)
 }
@@ -124,7 +131,7 @@ glass_island :: proc(a: ^App, island: Rect, radius: f32 = -1) {
 glass_overlay :: proc(a: ^App, island: Rect, radius: f32 = -1) {
 	p := palette(a)
 	_, _, frost := glass_levels(a)
-	rad := ui.RADIUS_OVERLAY * a.scale if radius < 0 else radius
+	rad := dp(a, ISLAND_RADIUS) if radius < 0 else radius
 	if frost < 1 {
 		_ = render.push_backdrop_blur(&a.list, island, dp(a, GLASS_BLUR), rad, GLASS_SATURATE)
 	}
@@ -133,4 +140,12 @@ glass_overlay :: proc(a: ^App, island: Rect, radius: f32 = -1) {
 	if frost < 1 {
 		_ = render.push_layer(&a.list, a.ui.clips[a.ui.clip_depth])
 	}
+}
+
+// Draws a floating popup/menu/popover card: a soft shadow behind a frosted-glass overlay.
+glass_popup :: proc(a: ^App, panel: Rect, radius: f32 = -1) {
+	p := palette(a)
+	rad := dp(a, ISLAND_RADIUS) if radius < 0 else radius
+	glow(a, panel, p.scrim, rad, dp(a, 14))
+	glass_overlay(a, panel, rad)
 }

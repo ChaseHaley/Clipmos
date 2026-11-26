@@ -129,10 +129,7 @@ timeline_menu_draw :: proc(a: ^App) {
 	full := Rect{0, 0, f32(a.width), f32(a.height)}
 	layer_push(a, full)
 	defer layer_pop(a)
-	radius := ui.RADIUS_OVERLAY * a.scale
-	glow(a, panel, pal.scrim, radius, dp(a, 12))
-	fill(a, panel, pal.surface_raised, radius)
-	stroke(a, panel, pal.border, radius, 1)
+	glass_popup(a, panel)
 	// The panel takes the pointer so the content under it does not react to presses inside it.
 	_ = interact(a, id_of("timeline_menu.panel"), panel)
 
@@ -151,7 +148,7 @@ timeline_menu_draw :: proc(a: ^App) {
 		}
 		hit := interact(a, id_of("timeline_menu.item", int(item)), row, .Hand)
 		if hit.hovered {
-			fill(a, row, pal.selection, ui.RADIUS_CONTROL * a.scale)
+			fill(a, row, pal.selection, ui.pill_radius(row))
 		}
 		label, glyph := timeline_menu_item_text(item)
 		content := rect_inset(row, dp(a, 10), 0)
@@ -238,10 +235,7 @@ speed_menu_draw :: proc(a: ^App) {
 
 	layer_push(a, Rect{0, 0, f32(a.width), f32(a.height)})
 	defer layer_pop(a)
-	radius := ui.RADIUS_OVERLAY * a.scale
-	glow(a, panel, pal.scrim, radius, dp(a, 12))
-	fill(a, panel, pal.surface_raised, radius)
-	stroke(a, panel, pal.border, radius, 1)
+	glass_popup(a, panel)
 	_ = interact(a, id_of("speed_menu.panel"), panel)
 	body := rect_inset(panel, pad, pad)
 	current := viewer_speed(a)
@@ -251,7 +245,7 @@ speed_menu_draw :: proc(a: ^App) {
 		row := cut_top(&body, row_h)
 		hit := interact(a, id_of("speed_menu.item", i), row, .Hand)
 		if hit.hovered {
-			fill(a, row, pal.selection, ui.RADIUS_CONTROL * a.scale)
+			fill(a, row, pal.selection, ui.pill_radius(row))
 		}
 		content := rect_inset(row, dp(a, 8), 0)
 		mark := cut_left(&content, check)
@@ -302,10 +296,7 @@ volume_menu_draw :: proc(a: ^App) {
 
 	layer_push(a, Rect{0, 0, f32(a.width), f32(a.height)})
 	defer layer_pop(a)
-	radius := ui.RADIUS_OVERLAY * a.scale
-	glow(a, panel, pal.scrim, radius, dp(a, 12))
-	fill(a, panel, pal.surface_raised, radius)
-	stroke(a, panel, pal.border, radius, 1)
+	glass_popup(a, panel, ui.pill_radius(panel))
 	_ = interact(a, id_of("volume_menu.panel"), panel)
 	row := rect_inset(panel, pad, pad)
 	mute_r := cut_left(&row, h)

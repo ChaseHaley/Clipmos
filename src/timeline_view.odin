@@ -685,10 +685,7 @@ timeline_popover_draw :: proc(a: ^App) {
 
 	layer_push(a, Rect{0, 0, f32(a.width), f32(a.height)})
 	defer layer_pop(a)
-	radius := ui.RADIUS_OVERLAY * a.scale
-	glow(a, panel, pal.scrim, radius, dp(a, 12))
-	fill(a, panel, pal.surface_raised, radius)
-	stroke(a, panel, pal.border, radius, 1)
+	glass_popup(a, panel)
 	_ = interact(a, id_of("timeline.popover"), panel)
 	body := rect_inset(panel, pad, pad)
 	scroll_id := id_of("timeline.popover.scroll")
@@ -703,7 +700,7 @@ timeline_popover_draw :: proc(a: ^App) {
 		append(&tl.popover_rows, Timeline_Popover_Row{row, m.ms})
 		if hit.hovered {
 			tl.group_hover_row = i
-			fill(a, row, pal.selection, ui.RADIUS_CONTROL * a.scale)
+			fill(a, row, pal.selection, ui.pill_radius(row))
 		}
 		content := rect_inset(row, dp(a, 8), 0)
 		glyph_r := cut_left(&content, icon)

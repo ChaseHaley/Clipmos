@@ -778,16 +778,17 @@ button_surface :: proc(
 	pointer := a.ui.pointer
 	switch kind {
 	case .Normal, .Ghost:
+		pill_r := ui.pill_radius(r)
 		b := ui.Button {
 			rect     = r,
 			hover    = h,
 			press    = p,
-			radius   = ui.RADIUS_CONTROL,
+			radius   = pill_r / a.scale,
 			selected = selected,
 			disabled = !enabled,
 		}
 		face, ink, _ = ui.button_draw(&a.list, t, b, a.scale, pointer)
-		if kind == .Normal {stroke(a, face, t.border, ui.RADIUS_CONTROL * a.scale, 1)}
+		if kind == .Normal {stroke(a, face, t.border, ui.pill_radius(face), 1)}
 	case .Primary, .Hero, .Danger:
 		color := kind == .Danger ? t.error : t.accent
 		face, ink = button_filled(a, r, color, kind == .Hero, h, p, enabled)
@@ -820,9 +821,10 @@ button_surface :: proc(
 			line_h(a, r.x, r.x + r.width, r.y + r.height - thickness, t.accent, thickness)
 		}
 	case .Segment:
+		pill_r := ui.pill_radius(r)
 		if selected {
 			face = r
-			fill(a, r, t.accent, ui.RADIUS_CONTROL * a.scale)
+			fill(a, r, t.accent, pill_r)
 			ink = t.accent_text
 			if !enabled {ink.a *= ui.DISABLED_ALPHA}
 		} else {
@@ -830,7 +832,7 @@ button_surface :: proc(
 				rect     = r,
 				hover    = h,
 				press    = p,
-				radius   = ui.RADIUS_CONTROL,
+				radius   = pill_r / a.scale,
 				surface  = .Flat,
 				disabled = !enabled,
 			}
@@ -854,7 +856,7 @@ button_filled :: proc(
 	ink: [4]f32,
 ) {
 	t := a.theme
-	radius := ui.RADIUS_CONTROL * a.scale
+	radius := ui.pill_radius(r)
 	fill_color := color
 	ink = t.accent_text
 	if !enabled {
@@ -954,7 +956,8 @@ pill_width :: proc(a: ^App, label: string, dot: Dot = .None, glyph: Glyph = .Non
 // An inert status pill: a rounded capsule with an optional status dot or glyph and a label.
 pill :: proc(a: ^App, r: Rect, label: string, dot: Dot = .None, tooltip := "", glyph: Glyph = .None) {
 	if tooltip != "" {tooltip_set(a, id_of("pill", int(r.x) * 65536 + int(r.y)), r, tooltip)}
-	fill(a, r, a.colors.surface_raised, ui.pill_radius(r))
+	bg := a.colors.surface_raised if glass_is_opaque(a) else rail_alpha(a.colors.text, GLASS_CARD_ALPHA)
+	fill(a, r, bg, ui.pill_radius(r))
 	stroke(a, r, a.colors.border, ui.pill_radius(r), 1)
 	x := r.x + BUTTON_PADDING * a.scale
 	if dot != .None {

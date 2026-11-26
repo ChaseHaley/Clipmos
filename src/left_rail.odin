@@ -5,7 +5,6 @@ import "core:math"
 import "core:strings"
 import "clipmos:events"
 import "clipmos:timeline"
-import "cosmos:ui"
 
 // Shared rail metrics in DIPs (spec-buffer-ui 2.1): the fixed rail-head, the scrolling rail-body's padding
 // and item gap, and the line heights the cards and rows lay their text out on.
@@ -308,7 +307,7 @@ left_rail_card :: proc(a: ^App, id: Id, r: Rect, clip: Rect, card: Left_Rail_Car
 	if card.de_emphasised && !card.selected {
 		emphasis = LEFT_RAIL_MENU_ALPHA
 	}
-	radius := ui.RADIUS_CONTROL * a.scale
+	radius := dp(a, CARD_RADIUS)
 	outline := pal.faint if card.de_emphasised else pal.border
 	if card.selected || (interaction.hovered && !excluded) {
 		outline = pal.accent
@@ -341,7 +340,7 @@ left_rail_rounds :: proc(a: ^App, session: ^events.Session_Block, area: Rect, cl
 	pad_y := dp(a, LEFT_RAIL_TILE_PAD_Y)
 	tile_h := 2 * pad_y + dp(a, RAIL_LINE_SMALL)
 	column_w := (area.width - gap) / 2
-	radius := ui.RADIUS_CONTROL * a.scale
+	radius := dp(a, CARD_RADIUS)
 	// The round the playhead is in gets the session card's accent bar, as an outline marks its section.
 	playhead, has_playhead := viewer_current_ms(a)
 	if viewer_previewing(a) {has_playhead = false}

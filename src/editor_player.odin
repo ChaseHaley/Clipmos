@@ -7,7 +7,6 @@ import "core:strings"
 import "cosmos:host"
 import "cosmos:platform"
 import "cosmos:render"
-import "cosmos:ui"
 import "clipmos:montage"
 import "clipmos:mpv"
 
@@ -434,7 +433,7 @@ editor_preview_draw :: proc(a: ^App, slot: Rect) {
 	pal := palette(a)
 	box := render.rect_fit(slot, 16.0 / 9.0)
 	ep.slot_size = {int(box.width), int(box.height)}
-	radius := ui.RADIUS_OVERLAY * a.scale
+	radius := dp(a, ISLAND_RADIUS)
 	glow(a, box, pal.scrim, radius, dp(a, 16))
 	fill(a, box, pal.video_bg, radius)
 	// A click on the picture plays or pauses, as on a video site.

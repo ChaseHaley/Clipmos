@@ -6,7 +6,6 @@ import "core:strings"
 import "clipmos:events"
 import "clipmos:montage"
 import "clipmos:timeline"
-import "cosmos:ui"
 
 // Right-rail metrics in DIPs (spec-buffer-ui 2.4 and 5): the montage section's share of the rail height
 // (flex 1 against the events section's 1.15), montage cards, speed chips, tabs, filter chips and list rows.
@@ -135,7 +134,7 @@ right_rail_queue :: proc(a: ^App, body: Rect) {
 	row_h := dp(a, RIGHT_RAIL_CARD_ROW)
 	row_gap := dp(a, RIGHT_RAIL_ROW_GAP)
 	chip_h := dp(a, RIGHT_RAIL_CHIP_HEIGHT)
-	radius := ui.RADIUS_CONTROL * a.scale
+	radius := dp(a, CARD_RADIUS)
 	edit: Right_Rail_Edit
 
 	for part, i in a.montage.parts {
@@ -496,7 +495,7 @@ right_rail_row :: proc(
 	title, sub: string,
 ) -> bool {
 	pal := palette(a)
-	radius := ui.RADIUS_CONTROL * a.scale
+	radius := dp(a, CARD_RADIUS)
 	interaction: Interaction
 	if visible, ok := rail_clip(row, clip); ok {
 		interaction = interact(a, id, visible)

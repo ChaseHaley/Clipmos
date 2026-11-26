@@ -160,7 +160,7 @@ confirm_draw :: proc(a: ^App) {
 		width,
 		height,
 	}
-	_ = ui.panel_draw(&a.list, ui.dialog_panel(panel, a.scale), a.theme)
+	glass_popup(a, panel)
 	_ = interact(a, id_of("confirm.panel"), panel)
 	body := Rect{panel.x + padding, panel.y + padding, body_width, body_height}
 	_ = text_wrap(a, body, o.confirm_text, .Body, a.colors.text)
@@ -224,7 +224,8 @@ tooltip_draw :: proc(a: ^App) {
 	card := Rect{math.round(x), math.round(y), width, height}
 	layer_push(a, {0, 0, f32(a.width), f32(a.height)})
 	defer layer_pop(a)
-	_ = ui.panel_draw(&a.list, ui.popover_panel(card, a.scale), a.theme)
+	single_tip := lines <= a.ui.styles[.Small].line_height
+	glass_popup(a, card, ui.pill_radius(card) if single_tip else dp(a, CARD_RADIUS))
 	layer_push(a, card)
 	body := Rect{card.x + inset, card.y + (height - lines) / 2, content, lines}
 	overlay_text(a, body, label, .Small, a.colors.text, .Left)
@@ -270,9 +271,7 @@ toast_draw :: proc(a: ^App) {
 	single := lines <= a.ui.styles[.Body].line_height
 	layer_push(a, {0, 0, f32(a.width), f32(a.height)})
 	defer layer_pop(a)
-	panel := ui.popover_panel(card, a.scale)
-	if single {panel.radius = ui.pill_radius(card)}
-	_ = ui.panel_draw(&a.list, panel, a.theme)
+	glass_popup(a, card, ui.pill_radius(card) if single else dp(a, ISLAND_RADIUS))
 	x := card.x + padding_x
 	if dot {
 		size := dp(a, TOAST_DOT)

@@ -88,10 +88,7 @@ games_menu_draw :: proc(a: ^App) {
 		a.dirty = true
 		return
 	}
-	radius := ui.RADIUS_OVERLAY * a.scale
-	glow(a, panel, pal.scrim, radius, dp(a, 12))
-	fill(a, panel, pal.surface_raised, radius)
-	stroke(a, panel, pal.border, radius, 1)
+	glass_popup(a, panel)
 	_ = interact(a, id_of("settings.games_menu.panel"), panel)
 
 	body := rect_inset(panel, pad, pad)
@@ -131,7 +128,7 @@ games_menu_draw :: proc(a: ^App) {
 games_menu_row :: proc(a: ^App, id: Id, r: Rect, label, detail: string) -> bool {
 	pal := palette(a)
 	hit := interact(a, id, r, .Hand)
-	if hit.hovered {fill(a, r, pal.selection, ui.RADIUS_CONTROL * a.scale)}
+	if hit.hovered {fill(a, r, pal.selection, ui.pill_radius(r))}
 	content := rect_inset(r, dp(a, 8), 0)
 	if detail != "" {
 		detail_rect := cut_right(&content, min(text_width(a, detail, .Small), content.width / 2))
