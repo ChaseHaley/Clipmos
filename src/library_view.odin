@@ -161,8 +161,7 @@ library_draw :: proc(a: ^App, r: Rect) {
 	}
 
 	if len(a.library) == 0 {
-		_ = text_wrap(a, area, "Imported YouTube & local tracks are saved here for 1-click reuse.", .Small,
-			pal.faint)
+		_ = text_wrap(a, area, "No tracks.", .Small, pal.faint)
 		return
 	}
 	library_list_draw(a, area)

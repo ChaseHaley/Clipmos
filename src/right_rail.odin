@@ -2,7 +2,6 @@ package main
 
 import "core:fmt"
 import "core:math"
-import "core:strings"
 import "clipmos:events"
 import "clipmos:montage"
 import "clipmos:timeline"
@@ -14,7 +13,6 @@ RIGHT_RAIL_ROW_GAP :: 5
 RIGHT_RAIL_CARD_ROW :: 20
 RIGHT_RAIL_CHIP_HEIGHT :: 20
 RIGHT_RAIL_CHIP_GAP :: 3
-RIGHT_RAIL_EMPTY_LINE :: 17
 RIGHT_RAIL_TAB_HEIGHT :: 30
 RIGHT_RAIL_TAB_UNDERLINE :: 2
 RIGHT_RAIL_FILTER_TOP :: 6
@@ -94,7 +92,7 @@ right_rail_montage :: proc(a: ^App, r: Rect) {
 			montage_changed(a)
 		}
 	}
-	text(a, inner, fmt.tprintf("Montage & Speed (%d)", count), .Caption, pal.muted)
+	text(a, inner, fmt.tprintf("Montage (%d)", count), .Caption, pal.muted)
 
 	_ = interact(a, id_of("right_rail.montage_footer"), footer)
 	line_h(a, footer.x, footer.x + footer.width, footer.y, pal.border)
@@ -123,8 +121,9 @@ right_rail_queue :: proc(a: ^App, body: Rect) {
 	y := origin + pad
 
 	if len(a.montage.parts) == 0 {
-		y += right_rail_empty_text(a, Rect{x, y, w, 0})
-		scroll_end(a, scroll_id, scroll, body, y + pad - origin)
+		line_h := dp(a, RAIL_LINE_SMALL)
+		text(a, Rect{x, y, w, line_h}, "No clips queued.", .Small, pal.muted)
+		scroll_end(a, scroll_id, scroll, body, y + line_h + pad - origin)
 		return
 	}
 
@@ -220,76 +219,6 @@ right_rail_queue :: proc(a: ^App, body: Rect) {
 		montage.set_speed(&a.montage, change.id, change.speed)
 		montage_changed(a)
 	}
-}
-
-// One word of the empty-queue text; glued words follow the previous one without a space.
-@(private = "file")
-Right_Rail_Word :: struct {
-	text:     string,
-	emphasis: bool,
-	glued:    bool,
-}
-
-// Draws the empty-queue text, wrapped to area's width with "0.5x – 8x" emphasised, and returns its height.
-@(private = "file")
-right_rail_empty_text :: proc(a: ^App, area: Rect) -> f32 {
-	pal := palette(a)
-	runs := [?]struct {
-		text:     string,
-		emphasis: bool,
-	} {
-		{"Queue multiple clips here to stitch them together or speed up rotations (", false},
-		{"0.5x – 8x", true},
-		{"). Or leave empty to export a single clip directly.", false},
-	}
-	words := make([dynamic]Right_Rail_Word, 0, 32, context.temp_allocator)
-	for run, run_index in runs {
-		rest := run.text
-		first := true
-		for piece in strings.split_iterator(&rest, " ") {
-			if len(piece) > 0 {
-				glued := first && run_index > 0 && !strings.has_suffix(runs[run_index - 1].text, " ")
-				append(&words, Right_Rail_Word{piece, run.emphasis, glued})
-			}
-			first = false
-		}
-	}
-
-	line_height := dp(a, RIGHT_RAIL_EMPTY_LINE)
-	space := text_width(a, " ", .Body)
-	x := area.x
-	y := area.y
-	for i := 0; i < len(words); {
-		// Measure the glued group starting at i so it wraps as one unit.
-		end := i + 1
-		group_w := right_rail_word_width(a, words[i])
-		for end < len(words) && words[end].glued {
-			group_w += right_rail_word_width(a, words[end])
-			end += 1
-		}
-		if i > 0 {
-			if x + space + group_w > area.x + area.width && x > area.x {
-				x = area.x
-				y += line_height
-			} else {
-				x += space
-			}
-		}
-		for word in words[i:end] {
-			word_w := right_rail_word_width(a, word)
-			kind := Text_Kind.Strong if word.emphasis else Text_Kind.Body
-			color := pal.text if word.emphasis else pal.muted
-			text(a, Rect{x, y, word_w + 1, line_height}, word.text, kind, color)
-			x += word_w
-		}
-		i = end
-	}
-	return y + line_height - area.y
-}
-
-@(private = "file")
-right_rail_word_width :: proc(a: ^App, word: Right_Rail_Word) -> f32 {
-	return text_width(a, word.text, Text_Kind.Strong if word.emphasis else Text_Kind.Body)
 }
 
 // Draws the Events / Clips half: tabs, the filter chips (Events only), the list and the shared footer.

@@ -256,8 +256,7 @@ editor_music_lane_draw :: proc(a: ^App, lane: Rect, total: f64) {
 	pal := palette(a)
 	radius := ui.RADIUS_CONTROL * a.scale
 	if !montage.has_music(a.montage) {
-		placeholder := "+ Click to add background music (.mp3 / .wav / .m4a)"
-		if button(a, id_of("editor.music.add"), lane, placeholder, .Ghost) {library_pick_file(a)}
+		if button(a, id_of("editor.music.add"), lane, "+ Add music", .Ghost) {library_pick_file(a)}
 		stroke(a, lane, pal.border, radius)
 		return
 	}

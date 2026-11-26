@@ -961,31 +961,19 @@ viewer_empty_card :: proc(a: ^App, box: Rect) {
 	if card_w <= 2 * pad {
 		return
 	}
-	heading := "Armed & waiting for your game"
-	body := ""
+	heading := "Auto-record is off"
 	if a.config.auto_record {
 		games := "cs2.exe"
 		if len(a.config.watched_games) > 0 {
 			games = strings.join(a.config.watched_games[:], ", ", context.temp_allocator)
 		}
-		minutes := a.config.rolling_minutes if a.config.rolling_minutes > 0 else 120
-		body = fmt.tprintf(
-			"With Auto: Armed on, launching %s automatically connects OBS and rolls your %d-minute buffer.",
-			games,
-			minutes,
-		)
-	} else {
-		heading = "Auto-Record is off — press Record or turn on Auto"
+		heading = fmt.tprintf("Waiting for %s", games)
 	}
 	mark := render.draw_mark(&a.list)
 	x := math.round(box.x + (box.width - card_w) / 2)
 	top := math.round(box.y + box.height / 2)
 	inner := Rect{x + pad, top + pad, card_w - 2 * pad, 0}
 	used := text_wrap(a, {inner.x, inner.y, inner.width, box.height}, heading, .Title, pal.text)
-	if body != "" {
-		used += dp(a, 8)
-		used += text_wrap(a, {inner.x, inner.y + used, inner.width, box.height}, body, .Body, pal.muted)
-	}
 	card := Rect{x, top, card_w, used + 2 * pad}
 	// Rects draw before text within a layer, so the card fills behind the text drawn above.
 	fill(a, card, pal.surface_raised, ui.RADIUS_OVERLAY * a.scale)

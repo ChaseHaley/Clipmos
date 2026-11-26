@@ -4,7 +4,6 @@ import "core:fmt"
 import "core:log"
 import "core:math"
 import "clipmos:appicon"
-import "clipmos:timeline"
 import "cosmos:host"
 import "cosmos:platform"
 import "cosmos:render"
@@ -105,40 +104,29 @@ topbar_draw :: proc(a: ^App, r: Rect) {
 	seg_w := buffer_w + editor_w + seg_pad * 3
 	left_w := pad_x + brand_btn_w + gap + seg_w + pad_x
 
-	// Measure the centre pill: Auto-Record + OBS status + Connect/Disconnect + Record/Stop.
-	auto_label := "Auto: Off"
+	// Measure the centre pill: Auto-Record + OBS connect button with live dot + Record/Stop.
+	auto_label := "Auto"
 	if a.config.auto_record {
-		game := a.has_snapshot ? a.snapshot.detected_game : ""
-		auto_label = game != "" ? fmt.tprintf("Auto: %s", game) : "Auto: Armed"
+		if game := a.has_snapshot ? a.snapshot.detected_game : ""; game != "" {
+			auto_label = fmt.tprintf("Auto: %s", game)
+		}
 	}
 	auto_w := button_width(a, auto_label, .Gamepad)
 	connected := a.has_snapshot && a.snapshot.obs.connected
 	recording := connected && a.snapshot.obs.recording
-	obs_label, obs_dot := "OBS Offline", Dot.Muted
-	if recording {
-		obs_label, obs_dot = fmt.tprintf("REC %s", a.snapshot.obs.record_timecode), .Danger
-	} else if connected {
-		obs_label, obs_dot = "OBS Ready", .Ok
-	}
+	obs_dot := Dot.Ok if connected else Dot.Muted
+	if recording {obs_dot = .Danger}
+	obs_label := "OBS"
 	obs_w := pill_width(a, obs_label, obs_dot)
-	connect_label, connect_glyph := "Connect OBS", Glyph.Unplug
-	if connected {connect_label, connect_glyph = "Disconnect", .Plug}
-	connect_w := button_width(a, connect_label, connect_glyph)
 	record_label, record_glyph, record_kind := "Record", Glyph.Record, Button_Kind.Primary
-	if recording {record_label, record_glyph, record_kind = "Stop", .Stop, .Danger}
+	if recording {
+		record_label = fmt.tprintf("Stop %s", a.snapshot.obs.record_timecode)
+		record_glyph, record_kind = .Stop, .Danger
+	}
 	record_w := button_width(a, record_label, record_glyph, record_kind)
-	center_w := pad_x + auto_w + gap + obs_w + gap + connect_w + gap + record_w + pad_x
+	center_w := pad_x + auto_w + gap + obs_w + gap + record_w + pad_x
 
-	// Measure the right pill: Buffer stats + CS2 GSI status + CS2 GSI installer + Settings gear.
-	duration_buf: [16]u8
-	total_secs, total_size, _ := services_rolling_totals(a)
-	stats := fmt.tprintf(
-		"%s / %dm · %s",
-		timeline.format_duration(total_secs, duration_buf[:]),
-		a.config.rolling_minutes,
-		topbar_format_bytes(total_size),
-	)
-	stats_w := pill_width(a, stats, .None, .Film)
+	// Measure the right pill: plain GSI status readout + Settings gear.
 	status := a.gsi_status
 	gsi_dot := Dot.Muted
 	if status.last_packet_ms > 0 && a.now_ms - status.last_packet_ms < TOPBAR_GSI_FRESH_MS {
@@ -148,13 +136,15 @@ topbar_draw :: proc(a: ^App, r: Rect) {
 	}
 	gsi_label: string
 	if status.current_map != "" {
-		gsi_label = fmt.tprintf("CS2: %s", status.current_map)
+		gsi_label = status.current_map
 	} else {
 		gsi_label = fmt.tprintf("GSI :%d", status.port != 0 ? status.port : a.config.gsi_port)
 	}
-	gsi_pill_w := pill_width(a, gsi_label, gsi_dot)
-	gsi_w := button_width(a, "CS2 GSI", .Wrench)
-	right_w := pad_x + stats_w + right_gap + gsi_pill_w + right_gap + gsi_w + right_gap + h + pad_x
+	gsi_dot_size := dp(a, 6)
+	gsi_gap := dp(a, 6)
+	gsi_pad := dp(a, 4)
+	gsi_w := gsi_pad + gsi_dot_size + gsi_gap + math.ceil(text_width(a, gsi_label, .Small)) + gsi_pad
+	right_w := pad_x + gsi_w + right_gap + h + pad_x
 
 	split := left_w + pill_gap + center_w + pill_gap + right_w <= app_r.width
 	left_x, center_x, right_x: f32
@@ -219,7 +209,7 @@ topbar_draw :: proc(a: ^App, r: Rect) {
 	if pick_buf && a.mode != .Buffer {app_set_mode(a, .Buffer)}
 	if pick_ed && a.mode != .Editor {app_set_mode(a, .Editor)}
 
-	// Centre pill controls: Auto-Record, OBS status, Connect/Disconnect, Record/Stop.
+	// Centre pill controls: Auto-Record, OBS connect (with status dot), Record/Stop.
 	x = center_x
 	auto_tip := "Auto-record rolling buffer whenever a watched game runs"
 	auto_clicked := button(
@@ -237,33 +227,38 @@ topbar_draw :: proc(a: ^App, r: Rect) {
 	}
 	x += auto_w + gap
 
-	obs_tip := a.has_snapshot ? a.snapshot.obs.last_error : ""
-	pill(a, {x, y, obs_w, h}, obs_label, obs_dot, obs_tip)
-	x += obs_w + gap
-
-	if button(a, id_of("topbar.connect"), {x, y, connect_w, h}, connect_label, .Normal, connect_glyph,
-		   enabled = a.recorder_running) && live {
+	obs_tip := "Disconnect OBS" if connected else "Connect OBS"
+	if a.has_snapshot && a.snapshot.obs.last_error != "" {obs_tip = a.snapshot.obs.last_error}
+	obs_r := Rect{x, y, obs_w, h}
+	obs_clicked, obs_face, obs_ink := button_face(
+		a,
+		id_of("topbar.connect"),
+		obs_r,
+		.Normal,
+		enabled = a.recorder_running,
+		tooltip = obs_tip,
+	)
+	topbar_dot_label(a, obs_face, obs_label, obs_dot, obs_ink)
+	if obs_clicked && live {
 		services_connect_toggle(a)
 	}
-	x += connect_w + gap
+	x += obs_w + gap
 
 	if button(a, id_of("topbar.record"), {x, y, record_w, h}, record_label, record_kind, record_glyph,
 		   enabled = connected) && live {
 		services_record_toggle(a)
 	}
 
-	// Right pill controls: Buffer stats, CS2 GSI status, CS2 GSI install, Settings gear.
+	// Right pill controls: plain GSI status readout, Settings gear.
 	x = right_x
-	pill(a, {x, y, stats_w, h}, stats, .None, "", .Film)
-	x += stats_w + right_gap
-
-	pill(a, {x, y, gsi_pill_w, h}, gsi_label, gsi_dot, status.bind_error)
-	x += gsi_pill_w + right_gap
-
-	if button(a, id_of("topbar.gsi.install"), {x, y, gsi_w, h}, "CS2 GSI", .Normal, .Wrench,
-		   tooltip = "Write CS2 GSI .cfg file") && live {
-		services_install_gsi(a)
-	}
+	gsi_r := Rect{x, y, gsi_w, h}
+	if status.bind_error != "" {tooltip_set(a, id_of("topbar.gsi"), gsi_r, status.bind_error)}
+	dot_y := math.round(gsi_r.y + (gsi_r.height - gsi_dot_size) / 2)
+	dot_r := Rect{math.round(gsi_r.x + gsi_pad), dot_y, gsi_dot_size, gsi_dot_size}
+	fill(a, dot_r, topbar_dot_color(a, gsi_dot), ui.pill_radius(dot_r))
+	label_x := dot_r.x + gsi_dot_size + gsi_gap
+	label_r := Rect{label_x, gsi_r.y, max(0, gsi_r.x + gsi_r.width - label_x), gsi_r.height}
+	text(a, label_r, gsi_label, .Small, pal.muted)
 	x += gsi_w + right_gap
 
 	if icon_button(a, id_of("topbar.settings"), {x, y, h, h}, .Gear, "Settings") && live {
@@ -417,15 +412,32 @@ topbar_menu_draw :: proc(a: ^App) {
 	}
 }
 
-// Bytes as the prototype showed them: whole KB below 1 MB, one decimal MB below 1 GB, else two decimal GB.
 @(private = "file")
-topbar_format_bytes :: proc(bytes: i64) -> string {
-	b := f64(bytes)
-	switch {
-	case b < 1024 * 1024:
-		return fmt.tprintf("%.0f KB", b / 1024)
-	case b < 1024 * 1024 * 1024:
-		return fmt.tprintf("%.1f MB", b / (1024 * 1024))
+topbar_dot_color :: proc(a: ^App, dot: Dot) -> [4]f32 {
+	switch dot {
+	case .None:
+	case .Ok:
+		return a.colors.success
+	case .Warning:
+		return a.colors.warning
+	case .Danger:
+		return a.colors.danger
+	case .Muted:
+		return a.colors.faint
 	}
-	return fmt.tprintf("%.2f GB", b / (1024 * 1024 * 1024))
+	return {}
+}
+
+// Draws a status dot and label centred inside `face`.
+@(private = "file")
+topbar_dot_label :: proc(a: ^App, face: Rect, label: string, dot: Dot, ink: [4]f32) {
+	dot_size := dp(a, 6)
+	gap := dp(a, 6)
+	label_w := text_width(a, label, .Small)
+	total := dot_size + gap + label_w
+	x := face.x + max(dp(a, 8), (face.width - total) / 2)
+	mark := Rect{math.round(x), math.round(face.y + (face.height - dot_size) / 2), dot_size, dot_size}
+	fill(a, mark, topbar_dot_color(a, dot), ui.pill_radius(mark))
+	text_x := math.round(x + dot_size + gap)
+	text(a, {text_x, face.y, max(0, face.x + face.width - text_x), face.height}, label, .Small, ink)
 }

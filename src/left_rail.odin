@@ -32,8 +32,6 @@ LEFT_RAIL_TILE_PAD_X :: 6
 LEFT_RAIL_TILE_PAD_Y :: 5
 LEFT_RAIL_TILE_GAP :: 4
 LEFT_RAIL_TILE_GLYPH :: 12
-LEFT_RAIL_NOTE_PAD_X :: 4
-LEFT_RAIL_NOTE_PAD_Y :: 6
 LEFT_RAIL_MENU_ALPHA :: 0.65
 
 // The confirmation text of the Clear Buffer button (spec-buffer-ui 3.4).
@@ -131,16 +129,15 @@ left_rail_body :: proc(a: ^App, body: Rect) {
 	card_h := left_rail_card_height(a)
 	y := origin + pad
 
-	// The Full Rolling Buffer card sums the buffer and fits all of it; it never seeks. Kept sessions are not
-	// part of its total.
+	// The Full Buffer card sums the buffer and fits all of it; it never seeks. Kept sessions are not part of
+	// its total.
 	rolling_secs, _, kept_secs := services_rolling_totals(a)
 	duration_buf, kept_buf: [32]u8
-	rolling := timeline.format_duration(rolling_secs, duration_buf[:])
-	sub := fmt.tprintf("%d segs · %s", len(services_segments(a)), rolling)
+	sub := timeline.format_duration(rolling_secs, duration_buf[:])
 	if kept_secs > 0 {sub = fmt.tprintf("%s · %s kept", sub, timeline.format_duration(kept_secs, kept_buf[:]))}
 	full := Rect{x, y, w, card_h}
 	full_card := Left_Rail_Card {
-		title       = "Full Rolling Buffer",
+		title       = "Full Buffer",
 		sub         = sub,
 		title_color = pal.accent,
 		tooltip     = "Fit the whole buffer (0)",
@@ -233,12 +230,6 @@ left_rail_body :: proc(a: ^App, body: Rect) {
 			text(a, rect_inset(header, dp(a, RAIL_HEAD_INSET), 0), caption, .Caption, pal.muted)
 			y += header.height + dp(a, LEFT_RAIL_ROUNDS_MARGIN_BOTTOM)
 			y = left_rail_rounds(a, active, Rect{x, y, w, 0}, body)
-		} else {
-			note := fmt.tprintf("Continuous mode (%s) — scrub & zoom freely on the timeline.", active.subtitle)
-			pad_x := dp(a, LEFT_RAIL_NOTE_PAD_X)
-			pad_y := dp(a, LEFT_RAIL_NOTE_PAD_Y)
-			area := Rect{x + pad_x, y + pad_y, w - 2 * pad_x, body.height}
-			y += text_wrap(a, area, note, .Small, pal.muted) + 2 * pad_y
 		}
 	}
 	scroll_end(a, scroll_id, scroll, body, y + pad - origin)

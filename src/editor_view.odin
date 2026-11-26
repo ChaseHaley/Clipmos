@@ -169,7 +169,7 @@ editor_split :: proc(a: ^App) {
 	editor_select(a, a.montage.parts[index + 1].id)
 	e.label_for = 0
 	montage_changed(a)
-	notify(a, .Success, "Split clip at playhead — you can now change each half's speed!")
+	notify(a, .Success, "Split clip")
 }
 
 // Removes the selected part; the part that takes its place is selected next.
@@ -232,17 +232,15 @@ editor_back :: proc(a: ^App) {
 @(private = "file")
 editor_empty_draw :: proc(a: ^App, r: Rect) {
 	pal := palette(a)
-	w := min(dp(a, 420), r.width - dp(a, 2 * EDITOR_PAD_X))
-	h := dp(a, 168)
+	w := min(dp(a, 320), r.width - dp(a, 2 * EDITOR_PAD_X))
+	h := dp(a, 128)
 	card := Rect{r.x + (r.width - w) / 2, r.y + (r.height - h) / 2, w, h}
 	glass_island(a, card)
 	inner := rect_inset(card, dp(a, 20), dp(a, 18))
-	text(a, cut_top(&inner, dp(a, 24)), "Montage Editor is empty", .Title, pal.text, .Center)
-	_ = cut_top(&inner, dp(a, 8))
-	help :: "Go to Buffer, mark Start clip and End clip (or right-click the timeline), then click Add to " +
-		"Montage. Even one long clip works: split it and change each part's speed here."
-	used := text_wrap(a, inner, help, .Body, pal.muted)
-	_ = cut_top(&inner, used + dp(a, 14))
+	text(a, cut_top(&inner, dp(a, 24)), "No clips in montage", .Title, pal.text, .Center)
+	_ = cut_top(&inner, dp(a, 6))
+	text(a, cut_top(&inner, dp(a, 20)), "Add clips from Buffer.", .Body, pal.muted, .Center)
+	_ = cut_top(&inner, dp(a, 14))
 	label :: "Back to Buffer"
 	bw := button_width(a, label, .Left, .Primary)
 	row := cut_top(&inner, dp(a, EDITOR_ROW_H))
@@ -385,7 +383,6 @@ editor_inspector_draw :: proc(a: ^App, r: Rect) {
 		text(a, head, editor_speed_label(part.speed), .Mono, pal.muted, .Right)
 		_ = cut_top(&inner, small_gap)
 
-		text(a, cut_top(&inner, dp(a, EDITOR_CAPTION_H)), "Clip Label", .Caption, pal.muted)
 		if e.label_for != part.id {
 			field_set(&e.label_field, part.label)
 			e.label_for = part.id
@@ -404,7 +401,6 @@ editor_inspector_draw :: proc(a: ^App, r: Rect) {
 		editor_speed_fine_draw(a, cut_top(&inner, dp(a, EDITOR_ROW_H)), part.id)
 		_ = cut_top(&inner, gap)
 
-		text(a, cut_top(&inner, dp(a, EDITOR_CAPTION_H)), "Fine Trim", .Caption, pal.muted)
 		trims := cut_top(&inner, dp(a, EDITOR_ROW_H))
 		trim_w := (trims.width - small_gap * 3) / 4
 		Trim :: struct {
@@ -427,7 +423,6 @@ editor_inspector_draw :: proc(a: ^App, r: Rect) {
 		}
 		_ = cut_top(&inner, gap)
 
-		text(a, cut_top(&inner, dp(a, EDITOR_CAPTION_H)), "Clip Actions", .Caption, pal.muted)
 		actions := cut_top(&inner, dp(a, EDITOR_ROW_H))
 		mute_label := "Unmute" if part.muted else "Mute"
 		mute_glyph: Glyph = .Volume if part.muted else .Mute

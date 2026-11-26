@@ -454,13 +454,6 @@ editor_preview_draw :: proc(a: ^App, slot: Rect) {
 	} else if index >= 0 && !covered {
 		text(a, box, "Footage pruned", .Strong, pal.warning, .Center)
 	}
-	if index < 0 {return}
-	part := a.montage.parts[index]
-	badge := fmt.tprintf("Part %d/%d · %s", index + 1, len(a.montage.parts), editor_speed_label(part.speed))
-	if part.muted {badge = fmt.tprintf("%s · MUTED", badge)}
-	pad := dp(a, 10)
-	h := dp(a, 24)
-	pill(a, {box.x + pad, box.y + pad, pill_width(a, badge), h}, badge)
 }
 
 // Makes the video players on first use: software decoding on WARP or a device without video support, and no

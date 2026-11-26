@@ -192,8 +192,8 @@ layer_pop :: proc(a: ^App) {
 	}
 }
 
-// What text looks like. Caption is the tiny size in capitals with letter spacing; Mono sets timecodes in
-// the monospaced family so digits keep their columns.
+// What text looks like. Caption is the section-heading weight; Mono sets timecodes in the monospaced family
+// so digits keep their columns.
 Text_Kind :: enum {
 	Body,
 	Small,
@@ -217,22 +217,17 @@ ui_styles_rebuild :: proc(a: ^App) {
 	s[.Body] = a.text
 	s[.Small] = ui.text_mono(&a.text, a.text.family)
 	s[.Tiny] = ui.text_styled(&a.text, .Detail)
-	s[.Caption] = s[.Tiny]
 	s[.Strong] = ui.text_styled(&a.text, .Strong)
+	s[.Caption] = s[.Strong]
 	s[.Title] = ui.text_styled(&a.text, .Title)
 	s[.Mono] = ui.text_mono(&a.text, a.mono_family)
 }
-
-// The letter spacing of captions, as a share of their size.
-@(private = "file")
-CAPTION_TRACKING :: f32(0.06)
 
 // One line of `s` in `r`, centred vertically, aligned horizontally and elided where it does not fit.
 text :: proc(a: ^App, r: Rect, s: string, kind: Text_Kind, color: [4]f32, align: Align = .Left) {
 	if s == "" || r.width <= 0 {return}
 	t := &a.ui.styles[kind]
 	shown := ui.clip_bytes(s, ui.CLIP_BYTES)
-	if kind == .Caption {shown = strings.to_upper(shown, context.temp_allocator)}
 	width := min(text_width(a, shown, kind), r.width)
 	x := r.x
 	switch align {
@@ -243,30 +238,15 @@ text :: proc(a: ^App, r: Rect, s: string, kind: Text_Kind, color: [4]f32, align:
 		x += r.width - width
 	}
 	baseline := ui.baseline_in(r.y, r.height, t)
-	if kind != .Caption {
-		// Text that fits by text_width's measure; the extra pixel keeps a sub-pixel difference from eliding it.
-		_ = ui.draw_text(t, &a.list, shown, math.round(x), baseline, color, r.width + 1)
-		return
-	}
-	// Captions draw rune by rune to space their letters; what passes the rect's end is left out.
-	tracking := CAPTION_TRACKING * t.size_px
-	pen := math.round(x)
-	for ch, offset in shown {
-		piece := shown[offset:offset + utf8.rune_size(ch)]
-		advance := ui.text_width(t, piece)
-		if pen + advance > r.x + r.width + 0.5 {break}
-		_ = ui.draw_text(t, &a.list, piece, pen, baseline, color)
-		pen += advance + tracking
-	}
+	// Text that fits by text_width's measure; the extra pixel keeps a sub-pixel difference from eliding it.
+	_ = ui.draw_text(t, &a.list, shown, math.round(x), baseline, color, r.width + 1)
 }
 
 // How wide one line of `s` is in `kind`, in pixels.
 text_width :: proc(a: ^App, s: string, kind: Text_Kind) -> f32 {
 	t := &a.ui.styles[kind]
 	shown := ui.clip_bytes(s, ui.CLIP_BYTES)
-	if kind != .Caption {return ui.text_width(t, shown)}
-	upper := strings.to_upper(shown, context.temp_allocator)
-	return ui.text_width(t, upper) + CAPTION_TRACKING * t.size_px * f32(max(0, utf8.rune_count(upper) - 1))
+	return ui.text_width(t, shown)
 }
 
 // Draws `s` wrapped at spaces to the width of `r`, from its top, and returns the height the lines take.

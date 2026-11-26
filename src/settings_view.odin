@@ -284,36 +284,39 @@ settings_form :: proc(a: ^App, r: Rect, submit: ^bool) {
 	field_h := settings_field_h(a)
 
 	settings_section(a, &f, "Recording")
-	label_auto := "Auto-record rolling buffer whenever a watched game is running"
-	settings_check(a, &f, "settings.auto_record", label_auto, &s.auto_record)
-	label_launch := "Auto-launch OBS minimized if not running"
-	settings_check(a, &f, "settings.auto_launch_obs", label_launch, &s.auto_launch_obs)
+	settings_check(a, &f, "settings.auto_record", "Auto-record watched games", &s.auto_record)
+	settings_check(a, &f, "settings.auto_launch_obs", "Launch OBS minimized", &s.auto_launch_obs)
 	settings_games_field(a, settings_row(&f, field_h), submit)
 	left, right := settings_columns(a, settings_row(&f, field_h))
-	label_delay := "Auto-Stop Delay After Game Exits (secs)"
-	settings_field(a, "settings.auto_stop", left, label_delay, &s.auto_stop_delay, "0–300", submit, true)
-	label_window := "Multikill Window (secs)"
-	settings_field(a, "settings.multikill", right, label_window, &s.multikill_window, "3–60", submit, true)
+	settings_field(
+		a, "settings.auto_stop", left, "Auto-stop delay (s)", &s.auto_stop_delay, "0–300", submit, true,
+	)
+	settings_field(
+		a, "settings.multikill", right, "Multikill window (s)", &s.multikill_window, "3–60", submit, true,
+	)
 	left, right = settings_columns(a, settings_row(&f, field_h))
-	label_rolling := "Rolling Buffer Length (minutes)"
-	settings_field(a, "settings.rolling", left, label_rolling, &s.rolling_minutes, "1–600", submit, true)
-	label_segment := "Segment Split Interval (seconds)"
-	settings_field(a, "settings.segment", right, label_segment, &s.segment_seconds, "15–600", submit, true)
+	settings_field(
+		a, "settings.rolling", left, "Rolling buffer (min)", &s.rolling_minutes, "1–600", submit, true,
+	)
+	settings_field(
+		a, "settings.segment", right, "Segment length (s)", &s.segment_seconds, "15–600", submit, true,
+	)
 
 	settings_section(a, &f, "Clips & Playback")
-	label_clip := "Set the clip range for me (clicked rounds, a default end after Start clip)"
-	settings_check(a, &f, "settings.auto_clip", label_clip, &s.auto_clip)
+	settings_check(a, &f, "settings.auto_clip", "Auto-set clip range", &s.auto_clip)
 	left, right = settings_columns(a, settings_row(&f, field_h))
-	label_limit := "Clipboard Copy Limit (MB, 0 = none)"
-	settings_field(a, "settings.copy_limit", left, label_limit, &s.copy_limit, "0–10000", submit, true)
-	label_hold := "Hold , / . Playback Speed (%)"
-	settings_field(a, "settings.frame_hold", right, label_hold, &s.frame_hold, "10–100", submit, true)
+	settings_field(
+		a, "settings.copy_limit", left, "Clipboard limit (MB)", &s.copy_limit, "0–10000", submit, true,
+	)
+	settings_field(
+		a, "settings.frame_hold", right, "Frame-hold speed (%)", &s.frame_hold, "10–100", submit, true,
+	)
 	hide := "Off" if s.cursor_hide <= 0 else fmt.tprintf("%.2f s", s.cursor_hide)
 	settings_slider(
 		a,
 		"settings.cursor_hide",
 		settings_row(&f, field_h),
-		"Hide Cursor Over Video After",
+		"Hide cursor after",
 		&s.cursor_hide,
 		f64(config.CURSOR_HIDE_MS_MIN) / 1000,
 		f64(config.CURSOR_HIDE_MS_MAX) / 1000,
@@ -322,17 +325,17 @@ settings_form :: proc(a: ^App, r: Rect, submit: ^bool) {
 	)
 
 	settings_section(a, &f, "OBS")
-	settings_check(a, &f, "settings.obs_profile", "Use a dedicated Clipmos OBS profile", &s.obs_profile)
+	settings_check(a, &f, "settings.obs_profile", "Use Clipmos OBS profile", &s.obs_profile)
 	if s.obs_profile {
 		settings_quality_field(a, settings_row(&f, field_h))
 	}
 	left, right = settings_columns(a, settings_row(&f, field_h))
-	settings_field(a, "settings.obs_host", left, "WebSocket Host", &s.obs_host, "127.0.0.1", submit)
-	settings_field(a, "settings.obs_port", right, "WebSocket Port", &s.obs_port, "1–65535", submit, true)
+	settings_field(a, "settings.obs_host", left, "WebSocket host", &s.obs_host, "127.0.0.1", submit)
+	settings_field(a, "settings.obs_port", right, "WebSocket port", &s.obs_port, "1–65535", submit, true)
 	left, right = settings_columns(a, settings_row(&f, field_h))
 	secret := &s.obs_password
-	settings_field(a, "settings.obs_password", left, "WebSocket Password", secret, "", submit, password = true)
-	text(a, cut_top(&right, dp(a, SETTINGS_LABEL_H)), "OBS Setup", .Small, palette(a).muted)
+	settings_field(a, "settings.obs_password", left, "WebSocket password", secret, "", submit, password = true)
+	text(a, cut_top(&right, dp(a, SETTINGS_LABEL_H)), "OBS setup", .Small, palette(a).muted)
 	_ = cut_top(&right, dp(a, SETTINGS_LABEL_GAP))
 	setup_rect := cut_left(&right, button_width(a, "Set Up OBS"))
 	setup_tip := "Turns on OBS's WebSocket, and the Clipmos profile when ticked. Close OBS first."
@@ -341,7 +344,7 @@ settings_form :: proc(a: ^App, r: Rect, submit: ^bool) {
 		obs_setup_run(a, s.obs_profile, s.obs_quality)
 	}
 	row := settings_row(&f, field_h)
-	settings_path_field(a, "settings.obs_exe_path", row, "OBS Executable", .Obs_Exe, submit)
+	settings_path_field(a, "settings.obs_exe_path", row, "OBS executable", .Obs_Exe, submit)
 
 	settings_section(a, &f, "Appearance")
 	settings_style_field(a, settings_row(&f, field_h))
@@ -350,7 +353,7 @@ settings_form :: proc(a: ^App, r: Rect, submit: ^bool) {
 			a,
 			"settings.ambient_brightness",
 			settings_row(&f, field_h),
-			"Ambient Glow Brightness",
+			"Ambient glow brightness",
 			&s.ambient_brightness,
 			f64(config.AMBIENT_BRIGHTNESS_MIN),
 			f64(config.AMBIENT_BRIGHTNESS_MAX),
@@ -359,7 +362,7 @@ settings_form :: proc(a: ^App, r: Rect, submit: ^bool) {
 			a,
 			"settings.ambient_softness",
 			settings_row(&f, field_h),
-			"Ambient Glow Softness",
+			"Ambient glow softness",
 			&s.ambient_softness,
 			f64(config.AMBIENT_SOFTNESS_MIN),
 			f64(config.AMBIENT_SOFTNESS_MAX),
@@ -368,14 +371,14 @@ settings_form :: proc(a: ^App, r: Rect, submit: ^bool) {
 			a,
 			"settings.glass_frost",
 			settings_row(&f, field_h),
-			"Glass Island Frost",
+			"Glass frost",
 			&s.glass_frost,
 			f64(config.GLASS_FROST_MIN),
 			f64(config.GLASS_FROST_MAX),
 		)
 		reset_row := settings_row(&f, dp(a, SETTINGS_CONTROL_H))
-		reset_rect := cut_left(&reset_row, button_width(a, "Reset Appearance"))
-		if button(a, id_of("settings.appearance_reset"), reset_rect, "Reset Appearance") {
+		reset_rect := cut_left(&reset_row, button_width(a, "Reset appearance"))
+		if button(a, id_of("settings.appearance_reset"), reset_rect, "Reset appearance") {
 			s.ambient_brightness = f64(config.DEFAULT_AMBIENT_BRIGHTNESS)
 			s.ambient_softness = f64(config.DEFAULT_AMBIENT_SOFTNESS)
 			s.glass_frost = f64(config.DEFAULT_GLASS_FROST)
@@ -385,13 +388,13 @@ settings_form :: proc(a: ^App, r: Rect, submit: ^bool) {
 
 	settings_section(a, &f, "Folders")
 	row = settings_row(&f, field_h)
-	settings_path_field(a, "settings.buffer_dir", row, "Rolling Buffer", .Buffer_Dir, submit)
+	settings_path_field(a, "settings.buffer_dir", row, "Rolling buffer", .Buffer_Dir, submit)
 	row = settings_row(&f, field_h)
-	settings_path_field(a, "settings.clips_dir", row, "Saved Clips", .Clips_Dir, submit)
+	settings_path_field(a, "settings.clips_dir", row, "Saved clips", .Clips_Dir, submit)
 
 	settings_section(a, &f, "Windows")
-	settings_check(a, &f, "settings.with_windows", "Start Clipmos with Windows", &s.with_windows)
-	settings_check(a, &f, "settings.to_tray", "Minimize to system tray when closed", &s.to_tray)
+	settings_check(a, &f, "settings.with_windows", "Start with Windows", &s.with_windows)
+	settings_check(a, &f, "settings.to_tray", "Minimize to tray on close", &s.to_tray)
 
 	// The picker open over the form has the wheel.
 	scroll_end(a, scroll_id, &s.scroll, r, f.y - f.gap + pad_y - origin, wheel = !s.games_menu.open)
@@ -529,7 +532,7 @@ settings_field :: proc(
 settings_games_field :: proc(a: ^App, r: Rect, submit: ^bool) {
 	s := &a.settings
 	r := r
-	label := "Watched Game Executables (comma-separated)"
+	label := "Watched games"
 	text(a, cut_top(&r, dp(a, SETTINGS_LABEL_H)), label, .Small, palette(a).muted)
 	_ = cut_top(&r, dp(a, SETTINGS_LABEL_GAP))
 	add_rect := cut_right(&r, button_width(a, "Add Running...", .Plus))

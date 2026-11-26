@@ -203,31 +203,22 @@ dock_meta_row :: proc(a: ^App, r: Rect) {
 			timeline_fit_session(a)
 		}
 	}
-	// The hint gives way first when the status text needs the room (narrow windows, fullscreen overlay).
 	_ = cut_right(&row, dp(a, 8))
-	status := dock_status_text(a)
-	hint := "Right-click to Start/End clip · Ctrl+Scroll to zoom"
-	hint_w := text_width(a, hint, .Small)
-	if text_width(a, status, .Small) + dp(a, 8) + hint_w <= row.width {
-		text(a, cut_right(&row, hint_w), hint, .Small, pal.muted, .Right)
-		_ = cut_right(&row, dp(a, 8))
+	if status := dock_status_text(a); status != "" {
+		text(a, row, status, .Small, pal.muted)
 	}
-	text(a, row, status, .Small, pal.muted)
 }
 
-// dock_status_text: "Seg <n>/<count> · <clock>" or "Timeline idle", plus the clip length when the range is
-// valid (4.1).
+// dock_status_text: "<clock>" when there is footage, plus the clip length when the range is valid.
 @(private = "file")
 dock_status_text :: proc(a: ^App) -> string {
-	status := "Timeline idle"
+	status := ""
 	if ms, ok := viewer_current_ms(a); ok {
-		item, _ := timeline.locate_abs(a.track, ms)
-		count := len(a.track.items)
-		status = fmt.tprintf("Seg %d/%d · %s", a.track.items[item].segment + 1, count, timeline_clock_text(ms))
+		status = timeline_clock_text(ms)
 	}
 	if range_valid(a) {
 		clip := timeline_duration_text(f64(a.buf.out_ms - a.buf.in_ms) / 1000)
-		status = fmt.tprintf("%s · Clip: %s", status, clip)
+		status = fmt.tprintf("%s · %s", status, clip) if status != "" else clip
 	}
 	return status
 }
