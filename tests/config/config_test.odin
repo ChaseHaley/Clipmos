@@ -81,6 +81,7 @@ expect_same_config :: proc(t: ^testing.T, got, want: config.Config) {
 	testing.expect_value(t, got.ambient_brightness, want.ambient_brightness)
 	testing.expect_value(t, got.ambient_softness, want.ambient_softness)
 	testing.expect_value(t, got.glass_frost, want.glass_frost)
+	testing.expect_value(t, got.cursor_hide_ms, want.cursor_hide_ms)
 }
 
 @(private = "file")
@@ -580,7 +581,8 @@ test_saved_json_layout :: proc(t: ^testing.T) {
 			`  "appearance_style": "glassy",`, "\n",
 			`  "ambient_brightness": 55,`, "\n",
 			`  "ambient_softness": 100,`, "\n",
-			`  "glass_frost": 35`, "\n",
+			`  "glass_frost": 35,`, "\n",
+			`  "cursor_hide_ms": 2000`, "\n",
 			"}",
 		},
 	)

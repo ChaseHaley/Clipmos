@@ -30,6 +30,8 @@ DEFAULT_APPEARANCE_STYLE :: STYLE_GLASSY
 DEFAULT_AMBIENT_BRIGHTNESS :: 55
 DEFAULT_AMBIENT_SOFTNESS :: 100
 DEFAULT_GLASS_FROST :: 35
+// How long the pointer rests over the Buffer view's video before it hides, in milliseconds; 0 never hides it.
+DEFAULT_CURSOR_HIDE_MS :: 2000
 // The game watched when the list is left empty.
 DEFAULT_WATCHED_GAME :: "cs2.exe"
 
@@ -59,6 +61,8 @@ AMBIENT_SOFTNESS_MIN :: 0
 AMBIENT_SOFTNESS_MAX :: 100
 GLASS_FROST_MIN :: 10
 GLASS_FROST_MAX :: 100
+CURSOR_HIDE_MS_MIN :: 0
+CURSOR_HIDE_MS_MAX :: 2000
 
 // The settings. Field order is the key order of config.json. Every string and both lists are allocated with
 // the allocator watched_games carries, which config_destroy frees them with.
@@ -108,6 +112,9 @@ Config :: struct {
 	ambient_brightness:      int,
 	ambient_softness:        int,
 	glass_frost:             int,
+	// How long the pointer rests over the Buffer view's video, windowed or fullscreen, before it hides, in
+	// milliseconds; 0 never hides it.
+	cursor_hide_ms:          int,
 }
 
 // The default settings; the buffer and clips folders sit under paths.videos_root.
@@ -142,6 +149,7 @@ config_default :: proc(paths: Paths, allocator := context.allocator) -> Config {
 		ambient_brightness = DEFAULT_AMBIENT_BRIGHTNESS,
 		ambient_softness = DEFAULT_AMBIENT_SOFTNESS,
 		glass_frost = DEFAULT_GLASS_FROST,
+		cursor_hide_ms = DEFAULT_CURSOR_HIDE_MS,
 	}
 	append(&c.watched_games, strings.clone(DEFAULT_WATCHED_GAME, allocator))
 	return c
@@ -204,6 +212,7 @@ config_clamp :: proc(c: ^Config) {
 	c.ambient_brightness = clamp(c.ambient_brightness, AMBIENT_BRIGHTNESS_MIN, AMBIENT_BRIGHTNESS_MAX)
 	c.ambient_softness = clamp(c.ambient_softness, AMBIENT_SOFTNESS_MIN, AMBIENT_SOFTNESS_MAX)
 	c.glass_frost = clamp(c.glass_frost, GLASS_FROST_MIN, GLASS_FROST_MAX)
+	c.cursor_hide_ms = clamp(c.cursor_hide_ms, CURSOR_HIDE_MS_MIN, CURSOR_HIDE_MS_MAX)
 	if c.appearance_style != STYLE_GLASSY && c.appearance_style != STYLE_OPAQUE {
 		delete(c.appearance_style, c.watched_games.allocator)
 		c.appearance_style = strings.clone(DEFAULT_APPEARANCE_STYLE, c.watched_games.allocator)
@@ -360,6 +369,7 @@ decode :: proc(text: string, c: ^Config, allocator: runtime.Allocator) -> bool {
 	read_int(object, "ambient_brightness", &c.ambient_brightness, COUNT_FIELD_MAX) or_return
 	read_int(object, "ambient_softness", &c.ambient_softness, COUNT_FIELD_MAX) or_return
 	read_int(object, "glass_frost", &c.glass_frost, COUNT_FIELD_MAX) or_return
+	read_int(object, "cursor_hide_ms", &c.cursor_hide_ms, COUNT_FIELD_MAX) or_return
 	return true
 }
 
@@ -508,6 +518,8 @@ encode :: proc(c: Config, allocator: runtime.Allocator) -> string {
 	strings.write_int(&b, c.ambient_softness)
 	write_key(&b, "glass_frost", first = false)
 	strings.write_int(&b, c.glass_frost)
+	write_key(&b, "cursor_hide_ms", first = false)
+	strings.write_int(&b, c.cursor_hide_ms)
 	strings.write_string(&b, "\n}")
 	return strings.to_string(b)
 }

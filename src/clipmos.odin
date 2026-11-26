@@ -334,14 +334,14 @@ app_animating :: proc(a: ^App) -> bool {
 }
 
 // Sleeps until an OS event, a worker's wake, the swap chain's room for a wanted frame or the next timer:
-// the tooltip, the caret, the toast, the fullscreen cursor's hide and the heartbeat.
+// the tooltip, the caret, the toast, the resting cursor's hide over the video and the heartbeat.
 app_wait :: proc(a: ^App) {
 	waits: host.Frame_Waits
 	drawable := a.width > 0 && a.height > 0 && !a.tray.hidden
 	host.frame_waits_add(&waits, a.surface, drawable, a.dirty, app_animating(a))
 	deadline, found := ui_deadline(a)
 	if t, ok := overlays_deadline(a); ok {deadline, found = host.earliest(deadline, found, t)}
-	if t, ok := fullscreen_deadline(a); ok {deadline, found = host.earliest(deadline, found, t)}
+	if t, ok := viewer_cursor_deadline(a); ok {deadline, found = host.earliest(deadline, found, t)}
 	deadline, found = host.earliest(deadline, found, a.heartbeat)
 	timeout := host.frame_wait_ms(waits, deadline, found, host.clock_now(&a.clock))
 	if host.frame_wait(&a.desktop, &waits, timeout) != .None {log.error("waiting for events failed")}
@@ -361,7 +361,7 @@ app_tick :: proc(a: ^App, wait_frames := false) {
 	now := host.clock_now(&a.clock)
 	if ui_tick(a, now) {a.dirty = true}
 	if overlays_tick(a, now) {a.dirty = true}
-	if t, ok := fullscreen_deadline(a); ok && time.tick_diff(t, now) >= 0 {a.dirty = true}
+	if t, ok := viewer_cursor_deadline(a); ok && time.tick_diff(t, now) >= 0 {a.dirty = true}
 	if time.tick_diff(a.heartbeat, now) >= 0 {
 		a.dirty = true
 		a.heartbeat = time.tick_add(now, HEARTBEAT)
@@ -421,7 +421,7 @@ app_event :: proc(a: ^App, event: platform.Event) {
 		}
 		ui_styles_rebuild(a)
 	case input.Mouse_Move_Event:
-		fullscreen_pointer_moved(a)
+		viewer_pointer_moved(a)
 		ui_event(a, event)
 	case:
 		ui_event(a, event)
@@ -516,7 +516,7 @@ app_frame :: proc(a: ^App, wait := false) {
 	shortcuts_frame(a)
 	fullscreen_update(a)
 	built := host.frame_build(&a.list, a.device, a, app_build)
-	if fullscreen_cursor_hidden(a) {a.ui.cursor = .Hidden}
+	if viewer_cursor_hidden(a) {a.ui.cursor = .Hidden}
 	ui_frame_end(a)
 	if !built {
 		a.dirty = true

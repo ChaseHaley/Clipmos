@@ -2,7 +2,6 @@ package main
 
 import "core:math"
 import "core:time"
-import "cosmos:host"
 import "cosmos:platform"
 import "cosmos:render"
 import "cosmos:ui"
@@ -15,9 +14,6 @@ import "cosmos:ui"
 // How long a panel slides in or out.
 @(private = "file")
 FULLSCREEN_SLIDE :: 150 * time.Millisecond
-// How long the pointer rests over the video, playing or paused, before it hides.
-@(private = "file")
-FULLSCREEN_CURSOR_IDLE :: 2 * time.Second
 // The space around and between the islands in DIPs: the dock's own padding, so every island sits as far
 // from the screen's edges as the dock does.
 @(private = "file")
@@ -35,11 +31,9 @@ Fullscreen_Panel :: enum {
 
 // Whether fullscreen is on and, per panel, whether it shows and how far it has slid in (0 hidden, 1 shown).
 Fullscreen :: struct {
-	on:       bool,
-	shown:    [Fullscreen_Panel]bool,
-	slide:    [Fullscreen_Panel]ui.Motion,
-	// When the pointer last moved, for hiding it while it rests over the video.
-	moved_at: time.Tick,
+	on:    bool,
+	shown: [Fullscreen_Panel]bool,
+	slide: [Fullscreen_Panel]ui.Motion,
 }
 
 // Whether the Buffer view is fullscreen.
@@ -68,16 +62,12 @@ app_toggle_fullscreen :: proc(a: ^App) {
 		return
 	}
 	f^ = {
-		on       = !f.on,
-		moved_at = host.clock_now(&a.clock),
+		on = !f.on,
 	}
+	// The cursor stays for the whole hide delay after the switch.
+	viewer_pointer_moved(a)
 	timeline_menu_close(a)
 	a.dirty = true
-}
-
-// Notes pointer movement, which brings the cursor back.
-fullscreen_pointer_moved :: proc(a: ^App) {
-	a.fullscreen.moved_at = host.clock_now(&a.clock)
 }
 
 // Decides, before the frame draws, which panels show: one whose area holds the pointer, one that holds a
@@ -115,36 +105,14 @@ fullscreen_wanted :: proc(a: ^App, panel: Fullscreen_Panel) -> bool {
 	return text_focused(a) || modal_open(a)
 }
 
-// When the resting pointer hides, so the loop wakes for it with nothing else to do.
-fullscreen_deadline :: proc(a: ^App) -> (deadline: time.Tick, found: bool) {
+// Whether a panel other than a pinned dock is out over the video, even partly, which keeps the cursor.
+fullscreen_panel_out :: proc(a: ^App) -> bool {
 	f := &a.fullscreen
-	if !f.on {return}
-	if fullscreen_cursor_may_hide(a) && !fullscreen_cursor_hidden(a) {
-		deadline, found = time.tick_add(f.moved_at, FULLSCREEN_CURSOR_IDLE), true
-	}
-	return
-}
-
-// Whether the cursor should hide: a pointer resting over the video, playing or paused, with no panel out but
-// a pinned dock.
-fullscreen_cursor_hidden :: proc(a: ^App) -> bool {
-	idle := time.tick_diff(a.fullscreen.moved_at, a.ui.now)
-	return fullscreen_cursor_may_hide(a) && idle >= FULLSCREEN_CURSOR_IDLE
-}
-
-// Whether the pointer is over the fullscreen video with no panel out but a pinned dock, so resting there
-// hides it.
-@(private = "file")
-fullscreen_cursor_may_hide :: proc(a: ^App) -> bool {
-	f := &a.fullscreen
-	if !f.on || !a.ui.pointer_inside {return false}
-	pinned := fullscreen_dock_pinned(a)
-	if pinned && rect_contains(fullscreen_panel_area(a, .Bottom), a.ui.pointer) {return false}
 	for panel in Fullscreen_Panel {
-		if panel == .Bottom && pinned {continue}
-		if f.slide[panel].value > 0 {return false}
+		if panel == .Bottom && fullscreen_dock_pinned(a) {continue}
+		if f.slide[panel].value > 0 {return true}
 	}
-	return true
+	return false
 }
 
 // The area `panel` covers when fully shown, which is also where the pointer brings it out: the dock across

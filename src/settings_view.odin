@@ -28,6 +28,8 @@ SETTINGS_LABEL_GAP :: 4
 SETTINGS_CONTROL_H :: 28
 SETTINGS_CHECK_H :: 22
 SETTINGS_BUTTON_GAP :: 8
+// The Hide Cursor slider's step in seconds.
+SETTINGS_CURSOR_HIDE_STEP :: 0.25
 
 // Which path field a running file dialog fills.
 Settings_Pick_Target :: enum {
@@ -59,6 +61,8 @@ Settings_View :: struct {
 	ambient_brightness: f64,
 	ambient_softness:   f64,
 	glass_frost:        f64,
+	// Hide Cursor Over Video, in seconds.
+	cursor_hide:        f64,
 	watched_games:      Field,
 	games_menu:       Games_Menu,
 	auto_stop_delay:  Field,
@@ -107,6 +111,7 @@ settings_open :: proc(a: ^App) {
 	s.ambient_brightness = f64(c.ambient_brightness)
 	s.ambient_softness = f64(c.ambient_softness)
 	s.glass_frost = f64(c.glass_frost)
+	s.cursor_hide = f64(c.cursor_hide_ms) / 1000
 	field_set(&s.watched_games, strings.join(c.watched_games[:], ", ", context.temp_allocator))
 	field_set(&s.auto_stop_delay, fmt.tprintf("%d", c.auto_stop_delay_secs))
 	field_set(&s.multikill_window, fmt.tprintf("%d", c.multikill_window_secs))
@@ -303,6 +308,18 @@ settings_form :: proc(a: ^App, r: Rect, submit: ^bool) {
 	settings_field(a, "settings.copy_limit", left, label_limit, &s.copy_limit, "0–10000", submit, true)
 	label_hold := "Hold , / . Playback Speed (%)"
 	settings_field(a, "settings.frame_hold", right, label_hold, &s.frame_hold, "10–100", submit, true)
+	hide := "Off" if s.cursor_hide <= 0 else fmt.tprintf("%.2f s", s.cursor_hide)
+	settings_slider(
+		a,
+		"settings.cursor_hide",
+		settings_row(&f, field_h),
+		"Hide Cursor Over Video After",
+		&s.cursor_hide,
+		f64(config.CURSOR_HIDE_MS_MIN) / 1000,
+		f64(config.CURSOR_HIDE_MS_MAX) / 1000,
+		SETTINGS_CURSOR_HIDE_STEP,
+		hide,
+	)
 
 	settings_section(a, &f, "OBS")
 	settings_check(a, &f, "settings.obs_profile", "Use a dedicated Clipmos OBS profile", &s.obs_profile)
@@ -470,17 +487,27 @@ settings_style_menu_draw :: proc(a: ^App) {
 	}
 }
 
-// Draws a label with its live percentage readout above a continuous slider; changes preview immediately.
+// Draws a label with its live readout (a percentage unless `readout` is given) above a slider moving in
+// `step`s; changes preview immediately.
 @(private = "file")
-settings_slider :: proc(a: ^App, key: string, r: Rect, label: string, value: ^f64, lo, hi: f64) {
+settings_slider :: proc(
+	a: ^App,
+	key: string,
+	r: Rect,
+	label: string,
+	value: ^f64,
+	lo, hi: f64,
+	step: f64 = 1,
+	readout := "",
+) {
 	pal := palette(a)
 	r := r
 	label_rect := cut_top(&r, dp(a, SETTINGS_LABEL_H))
 	text(a, label_rect, label, .Small, pal.muted)
-	readout := fmt.tprintf("%.0f%%", value^)
-	text(a, label_rect, readout, .Mono, pal.text, .Right)
+	shown := readout if len(readout) > 0 else fmt.tprintf("%.0f%%", value^)
+	text(a, label_rect, shown, .Mono, pal.text, .Right)
 	_ = cut_top(&r, dp(a, SETTINGS_LABEL_GAP))
-	if slider(a, id_of(key), r, value, lo, hi, 1) {
+	if slider(a, id_of(key), r, value, lo, hi, step) {
 		a.dirty = true
 	}
 }
@@ -618,6 +645,7 @@ settings_save :: proc(a: ^App) {
 	c.ambient_brightness = int(math.round(s.ambient_brightness))
 	c.ambient_softness = int(math.round(s.ambient_softness))
 	c.glass_frost = int(math.round(s.glass_frost))
+	c.cursor_hide_ms = int(math.round(s.cursor_hide * 1000))
 	c.watched_games = make([dynamic]string, context.temp_allocator)
 	for name in strings.split(field_text(&s.watched_games), ",", context.temp_allocator) {
 		trimmed := strings.trim_space(name)

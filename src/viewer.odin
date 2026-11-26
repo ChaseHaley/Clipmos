@@ -10,6 +10,7 @@ import "core:fmt"
 import "core:log"
 import "core:math"
 import "core:strings"
+import "core:time"
 import "cosmos:host"
 import "cosmos:platform"
 import "cosmos:render"
@@ -121,6 +122,10 @@ Viewer :: struct {
 	// counted from while the playhead leads up to it.
 	event_ms:           i64,
 	has_event:          bool,
+	// Whether the pointer was on the bare video (no control or popup over it) at the last viewer_draw, and
+	// when it last moved: resting there for config.cursor_hide_ms hides it (viewer_cursor_hidden).
+	hovered:            bool,
+	pointer_moved_at:   time.Tick,
 }
 
 // A press that plays fast while held: whether it is down and since when, whether it has turned into fast
@@ -327,6 +332,7 @@ viewer_render :: proc(a: ^App) {
 viewer_draw :: proc(a: ^App, slot: Rect) {
 	v := &a.viewer
 	pal := palette(a)
+	v.hovered = false
 	h := min(slot.height, slot.width * 9 / 16)
 	w := math.floor(h * 16 / 9 / 2) * 2
 	h = math.round(w * 9 / 16)
@@ -359,6 +365,7 @@ viewer_draw :: proc(a: ^App, slot: Rect) {
 		// double-click toggles fullscreen (its two clicks leave the play state where it was). The preview
 		// badge registers later, so its clicks stay its own.
 		hit := interact(a, id_of("viewer.video"), box)
+		v.hovered = hit.hovered
 		if viewer_fast_hold(a, &v.click_hold, hit.pressed, hit.dragging || hit.pressed) {
 			viewer_toggle_play(a)
 		}
@@ -372,6 +379,35 @@ viewer_draw :: proc(a: ^App, slot: Rect) {
 	if v.preview {
 		viewer_preview_badge(a, box)
 	}
+}
+
+// Notes pointer movement, which brings a hidden cursor back.
+viewer_pointer_moved :: proc(a: ^App) {
+	a.viewer.pointer_moved_at = host.clock_now(&a.clock)
+}
+
+// Whether the cursor hides now: it has rested on the video for the Hide Cursor setting.
+viewer_cursor_hidden :: proc(a: ^App) -> bool {
+	delay, ok := viewer_cursor_delay(a)
+	return ok && time.tick_diff(a.viewer.pointer_moved_at, a.ui.now) >= delay
+}
+
+// When the resting cursor hides, so the loop wakes for it with nothing else to do.
+viewer_cursor_deadline :: proc(a: ^App) -> (deadline: time.Tick, found: bool) {
+	delay := viewer_cursor_delay(a) or_return
+	if viewer_cursor_hidden(a) {return}
+	return time.tick_add(a.viewer.pointer_moved_at, delay), true
+}
+
+// How long the pointer must rest before it hides, windowed or fullscreen. Not ok when it never hides: the
+// setting is off, the pointer is not on the Buffer view's bare video, or a fullscreen panel other than a
+// pinned dock is out.
+@(private = "file")
+viewer_cursor_delay :: proc(a: ^App) -> (delay: time.Duration, ok: bool) {
+	ms := a.config.cursor_hide_ms
+	if ms <= 0 || a.mode != .Buffer || !a.viewer.hovered {return}
+	if app_fullscreen(a) && fullscreen_panel_out(a) {return}
+	return time.Duration(ms) * time.Millisecond, true
 }
 
 viewer_wants_frames :: proc(a: ^App) -> bool {

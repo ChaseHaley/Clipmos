@@ -181,6 +181,7 @@ run_scenario :: proc(t: ^testing.T, root, media: string, scenario: Scenario) {
 		case .Zoomed:
 			app.timeline_zoom(a, 6, app.viewer_position_secs(a))
 		case .Buffer_Loaded:
+			windowed_cursor(t, a, name)
 			app.notify(a, .Success, "Selected Round 1")
 		case .Fullscreen:
 			app.app_toggle_fullscreen(a)
@@ -192,7 +193,7 @@ run_scenario :: proc(t: ^testing.T, root, media: string, scenario: Scenario) {
 			middle := [2]i32{a.width / 2, a.height / 2}
 			app.app_event(a, input.Mouse_Move_Event{window = a.window, x = middle.x, y = middle.y})
 			pump(a, 40, nil)
-			_, wakes := app.fullscreen_deadline(a)
+			_, wakes := app.viewer_cursor_deadline(a)
 			testing.expectf(t, wakes, "%s: nothing wakes the loop to hide the cursor", name)
 			hidden :: proc(a: ^app.App) -> bool {return a.ui.cursor == .Hidden}
 			testing.expectf(t, pump(a, 400, hidden), "%s: the resting cursor did not hide while paused", name)
@@ -277,6 +278,32 @@ filter_restarts :: proc(t: ^testing.T, root: string) {
 		free(a)
 		free_all(context.temp_allocator)
 	}
+}
+
+// Windowed, the cursor resting on the video hides after the Hide Cursor delay and comes back when it moves.
+// Resting on the timeline, or with the setting at Off, it stays.
+@(private = "file")
+windowed_cursor :: proc(t: ^testing.T, a: ^app.App, name: string) {
+	hidden :: proc(a: ^app.App) -> bool {return a.ui.cursor == .Hidden}
+	move :: proc(a: ^app.App, at: [2]f32) {
+		app.app_event(a, input.Mouse_Move_Event{window = a.window, x = i32(at.x), y = i32(at.y)})
+	}
+	app.viewer_set_playing(a, false)
+	defer a.config.cursor_hide_ms = config.DEFAULT_CURSOR_HIDE_MS
+	a.config.cursor_hide_ms = 250
+	box := a.viewer.box
+	video := [2]f32{box.x + box.width / 2, box.y + box.height / 2}
+	move(a, video)
+	if !testing.expectf(t, pump(a, 400, hidden), "%s: the cursor resting on the video did not hide", name) {return}
+	move(a, video + {4, 0})
+	pump(a, 1, nil)
+	testing.expectf(t, !hidden(a), "%s: moving did not bring the cursor back", name)
+	track := a.timeline.track
+	move(a, {track.x + track.width / 2, track.y + track.height / 2})
+	testing.expectf(t, !pump(a, 60, hidden), "%s: the cursor hid on the timeline", name)
+	a.config.cursor_hide_ms = 0
+	move(a, video)
+	testing.expectf(t, !pump(a, 60, hidden), "%s: the cursor hid with the setting off", name)
 }
 
 // Ends the de_dust2 session at a menu marker 8 s in and fits the timeline to it, as clicking its card does:
