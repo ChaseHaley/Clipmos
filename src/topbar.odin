@@ -126,25 +126,29 @@ topbar_draw :: proc(a: ^App, r: Rect) {
 	record_w := button_width(a, record_label, record_glyph, record_kind)
 	center_w := pad_x + auto_w + gap + obs_w + gap + record_w + pad_x
 
-	// Measure the right pill: plain GSI status readout + Settings gear.
+	// Measure the right pill: live game/GSI readout (only when active or errored) + Settings gear.
 	status := a.gsi_status
+	gsi_fresh := status.last_packet_ms > 0 && a.now_ms - status.last_packet_ms < TOPBAR_GSI_FRESH_MS
 	gsi_dot := Dot.Muted
-	if status.last_packet_ms > 0 && a.now_ms - status.last_packet_ms < TOPBAR_GSI_FRESH_MS {
-		gsi_dot = .Ok
-	} else if status.listening {
-		gsi_dot = .Warning
-	}
-	gsi_label: string
-	if status.current_map != "" {
+	gsi_label := ""
+	switch {
+	case status.bind_error != "":
+		gsi_label, gsi_dot = "CS2 error", .Danger
+	case status.current_map != "":
 		gsi_label = status.current_map
-	} else {
-		gsi_label = fmt.tprintf("GSI :%d", status.port != 0 ? status.port : a.config.gsi_port)
+		gsi_dot = .Ok if gsi_fresh else .Warning
+	case gsi_fresh:
+		gsi_label, gsi_dot = "CS2", .Ok
 	}
 	gsi_dot_size := dp(a, 6)
 	gsi_gap := dp(a, 6)
 	gsi_pad := dp(a, 4)
-	gsi_w := gsi_pad + gsi_dot_size + gsi_gap + math.ceil(text_width(a, gsi_label, .Small)) + gsi_pad
-	right_w := pad_x + gsi_w + right_gap + h + pad_x
+	gsi_w: f32
+	right_w := pad_x + h + pad_x
+	if gsi_label != "" {
+		gsi_w = gsi_pad + gsi_dot_size + gsi_gap + math.ceil(text_width(a, gsi_label, .Small)) + gsi_pad
+		right_w += gsi_w + right_gap
+	}
 
 	split := left_w + pill_gap + center_w + pill_gap + right_w <= app_r.width
 	left_x, center_x, right_x: f32
@@ -249,17 +253,19 @@ topbar_draw :: proc(a: ^App, r: Rect) {
 		services_record_toggle(a)
 	}
 
-	// Right pill controls: plain GSI status readout, Settings gear.
+	// Right pill controls: live game/GSI readout (when active), Settings gear.
 	x = right_x
-	gsi_r := Rect{x, y, gsi_w, h}
-	if status.bind_error != "" {tooltip_set(a, id_of("topbar.gsi"), gsi_r, status.bind_error)}
-	dot_y := math.round(gsi_r.y + (gsi_r.height - gsi_dot_size) / 2)
-	dot_r := Rect{math.round(gsi_r.x + gsi_pad), dot_y, gsi_dot_size, gsi_dot_size}
-	fill(a, dot_r, topbar_dot_color(a, gsi_dot), ui.pill_radius(dot_r))
-	label_x := dot_r.x + gsi_dot_size + gsi_gap
-	label_r := Rect{label_x, gsi_r.y, max(0, gsi_r.x + gsi_r.width - label_x), gsi_r.height}
-	text(a, label_r, gsi_label, .Small, pal.muted)
-	x += gsi_w + right_gap
+	if gsi_label != "" {
+		gsi_r := Rect{x, y, gsi_w, h}
+		if status.bind_error != "" {tooltip_set(a, id_of("topbar.gsi"), gsi_r, status.bind_error)}
+		dot_y := math.round(gsi_r.y + (gsi_r.height - gsi_dot_size) / 2)
+		dot_r := Rect{math.round(gsi_r.x + gsi_pad), dot_y, gsi_dot_size, gsi_dot_size}
+		fill(a, dot_r, topbar_dot_color(a, gsi_dot), ui.pill_radius(dot_r))
+		label_x := dot_r.x + gsi_dot_size + gsi_gap
+		label_r := Rect{label_x, gsi_r.y, max(0, gsi_r.x + gsi_r.width - label_x), gsi_r.height}
+		text(a, label_r, gsi_label, .Small, pal.muted)
+		x += gsi_w + right_gap
+	}
 
 	if icon_button(a, id_of("topbar.settings"), {x, y, h, h}, .Gear, "Settings") && live {
 		settings_open(a)
