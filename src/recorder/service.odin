@@ -582,12 +582,14 @@ scan_processes :: proc(s: ^Service) -> (game_running: bool) {
 	return game != ""
 }
 
-// Launches OBS after a failed connect when auto-launch is on, no OBS process runs and the cooldown has
-// passed. Launch errors are ignored, as in the prototype.
+// Launches OBS after a failed connect when auto-launch is on, no OBS process runs, the cooldown has passed
+// and OBS's WebSocket server is on. With it off (as before OBS first ran) Clipmos could not connect, and the
+// running OBS would keep Set Up OBS from turning it on. Launch errors are ignored, as in the prototype.
 @(private)
 maybe_launch_obs :: proc(s: ^Service) {
 	if !s.cfg.auto_launch_obs || s.obs_process_running {return}
 	if s.launched && time.tick_since(s.last_launch) < LAUNCH_COOLDOWN {return}
+	if !obs.websocket_enabled() {return}
 	// Any message text the launch allocates is scratch.
 	context.allocator = context.temp_allocator
 	_, _ = obs.launch_obs(s.cfg.obs_exe_path, s.cfg.obs_port, s.cfg.use_clipmos_obs_profile)

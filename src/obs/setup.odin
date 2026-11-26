@@ -398,10 +398,10 @@ set_app_settings :: proc(root: string) -> (changed: bool, ok: bool) {
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	entries := []Ini_Entry{{"General", "FirstRun", "true"}, {"BasicWindow", "SysTrayEnabled", "true"}}
 	user_ini, _ := os.join_path({root, "user.ini"}, context.temp_allocator)
-	global_ini, _ := os.join_path({root, "global.ini"}, context.temp_allocator)
-	if !os.is_file(user_ini) && !os.is_file(global_ini) {
+	if !has_run(root) {
 		return merge_ini_file(user_ini, entries)
 	}
+	global_ini, _ := os.join_path({root, "global.ini"}, context.temp_allocator)
 	for path in ([]string{user_ini, global_ini}) {
 		if !os.is_file(path) {
 			continue
@@ -413,6 +413,15 @@ set_app_settings :: proc(root: string) -> (changed: bool, ok: bool) {
 		changed ||= file_changed
 	}
 	return changed, true
+}
+
+// Whether OBS has ever run with its settings folder at `root`: its user.ini (OBS 31 and later) or
+// global.ini (older OBS) exists. An OBS that never ran has no profile or scenes of the user's to keep.
+has_run :: proc(root: string) -> bool {
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+	user_ini, _ := os.join_path({root, "user.ini"}, context.temp_allocator)
+	global_ini, _ := os.join_path({root, "global.ini"}, context.temp_allocator)
+	return os.is_file(user_ini) || os.is_file(global_ini)
 }
 
 /*

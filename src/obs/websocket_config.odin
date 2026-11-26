@@ -88,6 +88,15 @@ websocket_config_destroy :: proc(cfg: ^Websocket_Config) {
 	cfg^ = {}
 }
 
+// Whether OBS's WebSocket settings file (websocket_config_path), which is only read, has the server on.
+// False when the file is missing, as before OBS first ran, or unreadable.
+websocket_enabled :: proc() -> bool {
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+	path := websocket_config_path(context.temp_allocator) or_return
+	cfg := read_websocket_config(path, context.temp_allocator) or_return
+	return cfg.server_enabled
+}
+
 /*
 Turns on obs-websocket's server in its config.json under OBS's settings folder `root` (config_root in
 production, a temporary folder in tests). Refuses with .Obs_Running when `is_running` reports OBS, which

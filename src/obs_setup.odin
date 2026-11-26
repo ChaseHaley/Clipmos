@@ -130,7 +130,8 @@ obs_setup_destroy :: proc(a: ^App) {
 /*
 Saves the WebSocket port and password a setup run found, and after a profile setup that OBS is launched
 with the Clipmos profile and the quality it was set up with, into the settings; the recorder gets the new
-settings, and an open settings panel's draft shows them. False after a failed save, which is toasted here.
+settings, and an open settings panel's draft shows them all. False after a failed save, which is toasted
+here.
 */
 @(private = "file")
 obs_setup_save :: proc(a: ^App, result: Obs_Setup_Result) -> bool {
@@ -153,6 +154,10 @@ obs_setup_save :: proc(a: ^App, result: Obs_Setup_Result) -> bool {
 	if a.settings.open {
 		field_set(&a.settings.obs_port, fmt.tprintf("%d", result.port))
 		field_set(&a.settings.obs_password, result.password)
+		if result.profile {
+			a.settings.obs_profile = true
+			a.settings.obs_quality = result.quality
+		}
 	}
 	return true
 }
@@ -163,8 +168,9 @@ obs_setup_result_destroy :: proc(result: ^Obs_Setup_Result) {
 	delete(result.password)
 }
 
-// The setup thread: enables the WebSocket server, then sets up the profile when asked, and posts what
-// happened. Its strings are allocated with the starting thread's allocator.
+// The setup thread: enables the WebSocket server, then sets up the profile when asked or when OBS never ran
+// (so a new user's first OBS start is already set up for Clipmos, wizard and all), and posts what happened.
+// Its strings are allocated with the starting thread's allocator.
 @(private = "file")
 obs_setup_thread :: proc(t: ^thread.Thread) {
 	setup := (^Obs_Setup)(t.data)
@@ -175,6 +181,7 @@ obs_setup_thread :: proc(t: ^thread.Thread) {
 	context.temp_allocator = runtime.default_temp_allocator(&temp)
 
 	result: Obs_Setup_Result
+	with_profile := setup.with_profile || !obs.has_run(setup.root)
 	port, password, outcome, message := obs.enable_websocket(setup.root)
 	switch outcome {
 	case .Obs_Running:
@@ -187,7 +194,7 @@ obs_setup_thread :: proc(t: ^thread.Thread) {
 		result.password = password
 		result.ok = true
 		result.message = strings.clone("OBS WebSocket is enabled")
-		if setup.with_profile {
+		if with_profile {
 			settings := obs.detect_profile_settings(setup.buffer_dir, setup.quality)
 			defer obs.profile_settings_destroy(&settings)
 			profile_outcome, profile_message := obs.setup_clipmos_profile(setup.root, settings)
