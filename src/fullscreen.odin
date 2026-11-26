@@ -26,10 +26,13 @@ FULLSCREEN_GAP :: CENTER_PADDING_Y
 @(private = "file")
 FULLSCREEN_DOCK_MAX :: 1280
 // The glass, matching the prototype's frosted variant: the blur of the video under an island (a standard
-// deviation in DIPs; the renderer caps it at 24 px) and how opaque the pane colour laid over it is, light
-// enough that the blurred video's colours carry through.
+// deviation in DIPs; the renderer caps it at 24 px), the saturation it adds to the blurred video's colours
+// (CSS's saturate(150%)), and how opaque the pane colour laid over it is, light enough that those colours
+// carry through.
 @(private = "file")
 FULLSCREEN_BLUR :: 24
+@(private = "file")
+FULLSCREEN_SATURATE :: 0.5
 @(private = "file")
 FULLSCREEN_GLASS_ALPHA :: 0.42
 // On the glass, the rails' cards and hovers take this faint wash of the text colour instead of the opaque
@@ -290,7 +293,7 @@ fullscreen_islands :: proc(a: ^App, panel: Fullscreen_Panel, r: Rect) {
 fullscreen_glass :: proc(a: ^App, island: Rect) {
 	p := palette(a)
 	radius := ui.RADIUS_OVERLAY * a.scale
-	_ = render.push_backdrop_blur(&a.list, island, dp(a, FULLSCREEN_BLUR), radius)
+	_ = render.push_backdrop_blur(&a.list, island, dp(a, FULLSCREEN_BLUR), radius, FULLSCREEN_SATURATE)
 	fill(a, island, rail_alpha(p.surface, FULLSCREEN_GLASS_ALPHA), radius)
 	stroke(a, island, p.border, radius)
 	_ = render.push_layer(&a.list, a.ui.clips[a.ui.clip_depth])
