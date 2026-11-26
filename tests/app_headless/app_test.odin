@@ -330,6 +330,14 @@ editor_drags :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	}
 	testing.expectf(t, labels(a) == "Round 1,3K", "%s: the parts start as %s", name, labels(a))
 
+	// A click on Round 1's headshot marker, 2.2 s into its footage and so 1.2 s into the montage, puts the
+	// playhead on the headshot.
+	marker_y := lanes.y + app.dp(a, app.EDITOR_LANE_VIDEO_H) - app.dp(a, 19)
+	drag(a, {x(a, 1.2), marker_y}, {x(a, 1.2), marker_y})
+	playhead := a.editor.out_secs
+	testing.expectf(t, abs(playhead - 1.2) < 0.02, "%s: the marker click left the playhead at %.3f", name,
+		playhead)
+
 	// The 3K part (2 s to 5 s) dragged by its middle to the very start drops before Round 1.
 	drag(a, {x(a, 3.5), clips_y}, {x(a, 0.6), clips_y}, {.Alt}, hold = true)
 	capture(t, a, fmt.tprintf("%s_reorder", name))

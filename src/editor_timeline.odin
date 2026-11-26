@@ -5,7 +5,9 @@ import "core:math"
 import "core:strings"
 import "cosmos:render"
 import "cosmos:ui"
+import "clipmos:events"
 import "clipmos:montage"
+import "clipmos:timeline"
 
 // Layout of the Editor timeline, in DIPs.
 // The track headers are wide enough for a mute toggle, a name, a volume slider of at least
@@ -13,7 +15,11 @@ import "clipmos:montage"
 EDITOR_TRACK_HEAD_W :: 236
 EDITOR_SLIDER_MIN_W :: 56
 EDITOR_RULER_H :: 20
-EDITOR_LANE_VIDEO_H :: 54
+EDITOR_LANE_VIDEO_H :: 72
+// A part's block holds its label row, a status row for its muted or pruned mark, and its event markers
+// below them.
+EDITOR_PART_LABEL_H :: 18
+EDITOR_PART_STATUS_H :: 16
 EDITOR_LANE_AUDIO_H :: 44
 EDITOR_LANE_GAP :: 4
 EDITOR_ADD_ROW_H :: 26
@@ -613,10 +619,10 @@ editor_visible :: proc(block, lane: Rect) -> bool {
 	return block.x + block.width >= lane.x && block.x <= lane.x + lane.width
 }
 
-// The Clips lane: one block per part with its label, speed tag, muted mark and pruned flag. A press on a
-// block selects it and may start a reorder; its edges trim it; a right click opens its menu and a double
-// click brings the playhead to it. The selected block is outlined in the accent, a dragged one lifted
-// above the rest.
+// The Clips lane: one block per part with its label, speed tag, muted mark, pruned flag and event markers.
+// A press on a block selects it and may start a reorder; its edges trim it; a right click opens its menu and
+// a double click brings the playhead to it. The selected block is outlined in the accent, a dragged one
+// lifted above the rest.
 @(private = "file")
 editor_clips_lane :: proc(a: ^App, lane: Rect, boxes: []Editor_Box) {
 	e := &a.editor
@@ -637,6 +643,7 @@ editor_clips_lane :: proc(a: ^App, lane: Rect, boxes: []Editor_Box) {
 		if !editor_visible(block, lane) {continue}
 		editor_part_input(a, part, i, block, boxes[i])
 		editor_part_block_draw(a, part, block, montage.part_covered(part, segments))
+		editor_part_events(a, part, i, block, lane, boxes[i])
 		if part.id == e.selected {selected, has_selected = block, true}
 	}
 	if lifted >= 0 {
@@ -645,6 +652,7 @@ editor_clips_lane :: proc(a: ^App, lane: Rect, boxes: []Editor_Box) {
 		editor_part_input(a, part, lifted, block, boxes[lifted])
 		glow(a, block, {0, 0, 0, 0.45}, radius, dp(a, 8))
 		editor_part_block_draw(a, part, block, montage.part_covered(part, segments))
+		editor_part_events(a, part, lifted, block, lane, boxes[lifted])
 		if part.id == e.selected {selected, has_selected = block, true}
 	}
 	if has_selected {stroke(a, selected, pal.accent, radius, max(1, dp(a, 2)))}
@@ -731,14 +739,14 @@ editor_part_block_draw :: proc(a: ^App, part: montage.Part, block: Rect, covered
 	layer_push(a, body)
 	defer layer_pop(a)
 	content := rect_inset(body, dp(a, 6), dp(a, 5))
-	top := cut_top(&content, dp(a, 18))
+	top := cut_top(&content, dp(a, EDITOR_PART_LABEL_H))
 	speed := editor_speed_label(part.speed)
 	tag_w := text_width(a, speed, .Mono) + dp(a, 4)
 	if content.width > tag_w + dp(a, 16) {
 		text(a, cut_right(&top, tag_w), speed, .Mono, pal.accent if part.speed != 1 else pal.muted, .Right)
 	}
 	text(a, top, part.label, .Small, pal.text)
-	bottom := content
+	bottom := cut_top(&content, dp(a, EDITOR_PART_STATUS_H))
 	if !covered {
 		text(a, bottom, "Footage pruned", .Tiny, pal.warning)
 	} else if part.muted {
@@ -747,6 +755,131 @@ editor_part_block_draw :: proc(a: ^App, part: montage.Part, block: Rect, covered
 		_ = cut_left(&bottom, dp(a, 4))
 		text(a, bottom, "Muted", .Tiny, pal.muted)
 	}
+}
+
+// A part's event markers along the bottom of its block (WORK-678): every event in the part's footage at its
+// time on the timeline, as on the Buffer timeline, with a tick on the block's bottom edge for each kill.
+// Markers whose pills would overlap merge into one showing the strongest with a `+N` count; all stay clear of
+// the block's trim edges. Hovering a marker names its events; pressing it acts as pressing the block, and a
+// click that did not drag puts the playhead on its first event.
+@(private = "file")
+editor_part_events :: proc(a: ^App, part: montage.Part, index: int, block, lane: Rect, box: Editor_Box) {
+	tl := &a.editor.timeline
+	shown := rect_intersect(block, lane)
+	if shown.width <= 0 {return}
+	start_ms, end_ms := part.start_ms, part.end_ms
+	if tl.drag.kind == .Part_Trim && tl.drag.id == part.id {
+		if tl.drag.edge == .Start {start_ms = tl.drag.pending_ms} else {end_ms = tl.drag.pending_ms}
+	}
+	// The store is sorted by time; start at the part's first event.
+	all := a.event_store.events[:]
+	first, past := 0, len(all)
+	for first < past {
+		mid := (first + past) / 2
+		if all[mid].timestamp_ms < start_ms {first = mid + 1} else {past = mid}
+	}
+	speed := montage.part_speed(part)
+	found := make([dynamic]int, 0, 16, context.temp_allocator)
+	xs := make([dynamic]f32, 0, 16, context.temp_allocator)
+	widths := make([dynamic]f32, 0, 16, context.temp_allocator)
+	widest := dp(a, 19)
+	for i in first ..< len(all) {
+		e := all[i]
+		if e.timestamp_ms > end_ms {break}
+		if !events.filter_match(e.kind, {}) {continue}
+		// Kept inside the block, whose edges are rounded to whole pixels; events off screen are left out.
+		x := block.x + f32(f64(e.timestamp_ms - start_ms) / 1000 / speed * tl.px_per_sec)
+		x = min(x, block.x + block.width)
+		if x < lane.x || x > lane.x + lane.width {continue}
+		width := timeline_marker_rect(a, x, 0, events.kind_tier(e.kind), events.kind_tag(e.kind)).width
+		widest = max(widest, width)
+		append(&found, i)
+		append(&xs, x)
+		append(&widths, width)
+	}
+	if len(found) == 0 {return}
+
+	badge_w := timeline_badge_width(a)
+	gap := dp(a, 2)
+	pill := widest + badge_w + gap
+	grab := dp(a, EDITOR_EDGE_GRAB)
+	lo := max(block.x + grab, shown.x) + pill / 2
+	hi := min(block.x + block.width - grab, shown.x + shown.width) - pill / 2
+	span := TIMELINE_GROUP_SPAN * pill
+	clusters := timeline.cluster_markers(xs[:], widths[:], gap, badge_w, span, lo, hi, context.temp_allocator)
+
+	layer_push(a, block)
+	defer layer_pop(a)
+	bottom := block.y + block.height
+	for i, k in found {
+		kind := all[i].kind
+		if kind not_in events.KILL_KINDS {continue}
+		line_v(a, math.round(xs[k]), bottom - dp(a, 6), bottom, event_color(a, kind))
+	}
+	strip := rect_inset(block, 0, dp(a, 5))
+	_ = cut_top(&strip, dp(a, EDITOR_PART_LABEL_H + EDITOR_PART_STATUS_H))
+	centre_y := strip.y + strip.height / 2
+	markers := make([]Timeline_Marker, len(clusters), context.temp_allocator)
+	hovered := -1
+	for c, k in clusters {
+		members := found[c.first:][:c.count]
+		lead := members[0]
+		for i in members {
+			if events.kind_tier(all[i].kind) > events.kind_tier(all[lead].kind) {lead = i}
+		}
+		kind := all[lead].kind
+		marker := Timeline_Marker {
+			kind = kind,
+			tier = events.kind_tier(kind),
+			tag  = events.kind_tag(kind),
+			more = c.count - 1,
+		}
+		marker.rect = timeline_marker_rect(a, c.x, centre_y, marker.tier, marker.tag)
+		if c.count > 1 {
+			marker.rect.width += badge_w
+			marker.rect.x = math.round(c.x - marker.rect.width / 2)
+		}
+		earliest := all[members[0]]
+		id := id_of(fmt.tprintf("editor.event.%s", earliest.id), int(part.id))
+		hit := interact(a, id, marker.rect, .Hand)
+		if tl.drag.kind == .None {tooltip_set(a, id, marker.rect, editor_events_tip(all, members))}
+		if hit.pressed {
+			editor_select(a, part.id)
+			tl.drag = editor_part_drag(a, .Part_Press, part, index, box)
+		}
+		moved := abs(hit.pos.x - hit.press_pos.x) + abs(hit.pos.y - hit.press_pos.y)
+		if hit.clicked && moved < dp(a, EDITOR_DRAG_SLOP) {
+			editor_seek(a, box.at + f64(earliest.timestamp_ms - start_ms) / 1000 / speed, true)
+		}
+		if hit.right_clicked {
+			editor_select(a, part.id)
+			editor_menu_open(a, hit.pos, .Part, part.id)
+		}
+		if hit.hovered {
+			marker.hovered = true
+			// A hovered single marker grows, and draws last, over its neighbours.
+			if c.count == 1 {marker.rect = timeline_scale_rect(marker.rect, 1.25)}
+			hovered = k
+		}
+		markers[k] = marker
+	}
+	for marker, k in markers {
+		if k != hovered {timeline_draw_marker(a, marker)}
+	}
+	if hovered >= 0 {timeline_draw_marker(a, markers[hovered])}
+}
+
+// The tooltip of a marker for the events `members` (indices into `all`, oldest first): their labels and the
+// clock time of the first. Frame scratch.
+@(private = "file")
+editor_events_tip :: proc(all: []events.Event, members: []int) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	for i, k in members {
+		if k > 0 {strings.write_string(&b, " · ")}
+		strings.write_string(&b, all[i].label)
+	}
+	fmt.sbprintf(&b, " (%s)", timeline_clock_text(all[members[0]].timestamp_ms))
+	return strings.to_string(b)
 }
 
 // The Clip Audio lane: each part's own audio as a bar under its block, with its waveform, its volume line
