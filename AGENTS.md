@@ -43,4 +43,6 @@ read a note before changing it, never reuse an existing ID or filename, leave ot
 uncommitted changes alone, and commit your note changes in the vault before ending
 the turn.
 
+Always make changes in a git worktree on a dedicated branch rather than directly on `main`.
+
 Commit completed, validated work with Conventional Commits. Never push.
