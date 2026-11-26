@@ -59,6 +59,8 @@ Glyph :: enum {
 	Zoom_Out,
 	Step_Back,
 	Step_Forward,
+	Rewind,
+	Fast_Forward,
 	Fullscreen,
 	Exit_Fullscreen,
 	Pin,
@@ -120,6 +122,8 @@ GLYPH_ICONS := [Glyph]ui.Icon {
 	.Zoom_Out     = .None,
 	.Step_Back    = .None,
 	.Step_Forward = .None,
+	.Rewind       = .None,
+	.Fast_Forward = .None,
 	.Fullscreen   = .None,
 	.Exit_Fullscreen = .None,
 	.Pin          = .None,
@@ -392,6 +396,13 @@ glyph_paint :: proc(p: Glyph_Pen, g: Glyph) {
 	case .Step_Forward:
 		pen_path(p, {12.5, 3.5}, {12.5, 12.5})
 		pen_triangle(p, {10.5, 8}, {3.5, 3.5}, {3.5, 12.5})
+	case .Rewind:
+		// Two solid triangles pointing back, as video players mark a skip.
+		pen_triangle(p, {1.5, 8}, {7.5, 3.5}, {7.5, 12.5})
+		pen_triangle(p, {8.5, 8}, {14.5, 3.5}, {14.5, 12.5})
+	case .Fast_Forward:
+		pen_triangle(p, {14.5, 8}, {8.5, 3.5}, {8.5, 12.5})
+		pen_triangle(p, {7.5, 8}, {1.5, 3.5}, {1.5, 12.5})
 	case .Fullscreen:
 		// Four corners pointing out.
 		pen_path(p, {2, 6}, {2, 2}, {6, 2})

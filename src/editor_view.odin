@@ -462,14 +462,14 @@ editor_transport_draw :: proc(a: ^App, r: Rect) {
 	export_rect := cut_right(&row, export_w)
 	busy := jobs_busy(a)
 	if button(a, id_of("editor.export"), export_rect, export_label, .Primary, .Download, enabled = !busy) {
-		jobs_export_current(a, .Save)
+		jobs_export_editor(a, .Save)
 	}
 	_ = cut_right(&row, gap)
 	export_quality_button(a, id_of("editor.quality"), cut_right(&row, quality_w), false, true)
 	_ = cut_right(&row, gap)
 	copy_rect := cut_right(&row, icon)
 	if icon_button(a, id_of("editor.copy"), copy_rect, .Copy, "Copy to clipboard", !busy) {
-		jobs_export_current(a, .Copy)
+		jobs_export_editor(a, .Copy)
 	}
 	if exporting {
 		bar := Rect{export_rect.x, export_rect.y + export_rect.height - dp(a, 3), export_rect.width, dp(a, 3)}
