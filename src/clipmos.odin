@@ -184,7 +184,8 @@ app_init :: proc(a: ^App, driver: render.Driver, options: App_Options) -> bool {
 			break
 		}
 	}
-	a.theme = ui.theme_from(theme.default(), ui.HOVER_LIFT_DEFAULT, ui.HOVER_GLOSS_DEFAULT)
+	// No lift and no rim light: Clipmos hovers with a flat fill, as its window controls do.
+	a.theme = ui.theme_from(theme.default(), 0, 0)
 	a.colors = palette_from(a.theme)
 	a.list = render.draw_list_init()
 	ui_init(a)

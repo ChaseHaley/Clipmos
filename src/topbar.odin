@@ -298,7 +298,7 @@ topbar_window_controls :: proc(a: ^App, pill: Rect, y, h, pad, btn_w, btn_gap: f
 			if b.action == .Close {
 				fill(a, r, pal.danger, ui.pill_radius(r))
 			} else {
-				fill(a, r, rail_alpha(pal.text, GLASS_CARD_ALPHA * 1.8), ui.pill_radius(r))
+				fill(a, r, rail_alpha(pal.text, HOVER_FILL_ALPHA), ui.pill_radius(r))
 			}
 		}
 		ink := pal.accent_text if (b.action == .Close && hit.hovered) else (pal.text if hit.hovered else pal.muted)

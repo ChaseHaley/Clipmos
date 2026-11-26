@@ -13,6 +13,8 @@ GLASS_BLUR :: 24
 GLASS_SATURATE :: 0.5
 GLASS_CARD_ALPHA :: 0.07
 GLASS_TRACK :: [4]f32{0, 0, 0, 0.28}
+// The ink wash behind a hovered button, the window controls included.
+HOVER_FILL_ALPHA :: GLASS_CARD_ALPHA * 1.8
 
 // Ambient glow behind windowed views: the active video texture cover-fitted to the window, blurred and
 // saturated, then tempered by a dark veil whose strength follows the user's ambient_brightness setting.

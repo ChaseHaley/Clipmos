@@ -809,6 +809,8 @@ button_surface :: proc(
 	ink: [4]f32,
 ) {
 	t := a.theme
+	// Every button hovers as the window controls do: a flat wash of ink, without lift, seat or rim light.
+	t.hover = rail_alpha(t.text, HOVER_FILL_ALPHA)
 	pointer := a.ui.pointer
 	switch kind {
 	case .Normal, .Ghost:
@@ -876,7 +878,7 @@ button_surface :: proc(
 	return
 }
 
-// A button filled with `color`, lifted on hover as the Cosmos primary button; a Hero also glows.
+// A button filled with `color`, lightened in place on hover; a Hero also glows.
 @(private = "file")
 button_filled :: proc(
 	a: ^App,
@@ -900,13 +902,11 @@ button_filled :: proc(
 		return r, ink
 	}
 	face = r
-	face.y -= ui.hover_lift_at(t, hover, a.scale)
 	if hero {
 		halo := color
 		halo.a *= 0.35 + 0.25 * hover
 		glow(a, face, halo, radius, dp(a, 6))
 	}
-	if hover > 0 {_ = ui.hover_shadow_draw(&a.list, t, face, radius, hover, a.scale)}
 	fill(a, face, fill_color, radius)
 	lighten := ink
 	lighten.a *= FILLED_HOVER_ALPHA * hover
@@ -914,7 +914,6 @@ button_filled :: proc(
 	dim := t.pressed
 	dim.a *= press
 	fill(a, face, dim, radius)
-	if hover > 0 {_ = ui.hover_rim_draw(&a.list, t, face, radius, hover, a.scale, a.ui.pointer, false)}
 	return face, ink
 }
 
