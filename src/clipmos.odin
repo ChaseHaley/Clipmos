@@ -160,6 +160,7 @@ app_init :: proc(a: ^App, driver: render.Driver, options: App_Options) -> bool {
 
 	overlays_init(a)
 	jobs_init(a)
+	waveform_init(a)
 	// The recorder scans the buffer at once, so the first frame usually shows it.
 	services_init(a)
 	viewer_init(a)
@@ -284,6 +285,7 @@ app_destroy :: proc(a: ^App) {
 	if a.started {
 		services_destroy(a)
 		jobs_destroy(a)
+		waveform_destroy(a)
 		editor_destroy(a)
 		settings_destroy(a)
 		topbar_destroy(a)
@@ -379,9 +381,11 @@ app_tick :: proc(a: ^App, wait_frames := false) {
 	}
 	services_poll(a)
 	jobs_poll(a)
+	waveform_poll(a)
 	viewer_poll(a)
 	thumbnail_poll(a)
 	editor_poll(a)
+	history_poll(a)
 	tray_sync(a, now)
 	_, settle_error := host.surface_settle(&a.surface, a.device, platform.window_sizing(&a.desktop, a.window))
 	if settle_error == .Device_Lost {
@@ -664,7 +668,7 @@ app_editor_toast_area :: proc(a: ^App, body: Rect) -> Rect {
 	if len(a.montage.parts) == 0 {return body}
 	inner := body
 	gap := dp(a, ISLAND_GAP)
-	_ = cut_bottom(&inner, dp(a, EDITOR_TIMELINE_H) + gap + dp(a, EDITOR_TRANSPORT_H) + gap)
+	_ = cut_bottom(&inner, editor_timeline_h(a, body.height) + gap + dp(a, EDITOR_TRANSPORT_H) + gap)
 	_ = cut_right(&inner, dp(a, EDITOR_INSPECTOR_W) + gap)
 	return inner
 }

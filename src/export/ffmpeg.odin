@@ -49,7 +49,7 @@ Part_Encode :: struct {
 	pieces:      []Piece,
 	// Already clamped to [MIN_SPEED, MAX_SPEED].
 	speed:       f64,
-	// Clip audio gain in [0, 2]; ignored when muted.
+	// The part's audio gain in [0, 4]; ignored when muted.
 	volume:      f64,
 	muted:       bool,
 	// The output frame rate as ffprobe reports it ("30/1"); "" keeps the source timing. Every part gets
@@ -66,7 +66,7 @@ Part_Encode :: struct {
 	height:      int,
 }
 
-// The audio bitrate of re-encoded parts and the music mix, in kbit/s, unless an export asks for another.
+// The audio bitrate of re-encoded parts and the audio mix, in kbit/s, unless an export asks for another.
 @(private)
 DEFAULT_AUDIO_KBPS :: 192
 
@@ -261,38 +261,87 @@ audio_kbps_for :: proc(requested: int, c: Compression) -> int {
 	return preset.audio_kbps > 0 ? preset.audio_kbps : DEFAULT_AUDIO_KBPS
 }
 
+// Whether the audio mix plays `c` under a montage `video_secs` long: it lasts some time and starts before
+// the end.
+@(private)
+mix_plays :: proc(c: Audio_Clip, video_secs: f64) -> bool {
+	return c.length_secs > 0 && c.at_secs < video_secs
+}
+
 /*
-Lays the music under the stitched montage: the music is seeked to `offset_secs`, looped forever,
-scaled by `volume` and mixed with the clip audio without amix's halving (normalize=0), and the
-output stops with the video. A stitched file without audio gets the music alone. The video is
-copied; the audio is encoded at `audio_kbps` (0 = DEFAULT_AUDIO_KBPS). Allocated with `allocator`;
-use an arena.
+The filter graph that lays `clips` under the stitched montage, with one output [aout] exactly `video_secs`
+long. The base is the stitched audio padded with silence, or generated silence when the stitched file has
+none. Every clip the mix plays (mix_plays), input 1, 2, ... in order, is brought to 48 kHz stereo, scaled
+by its volume (clamped to [0, 4]), faded in from its start and out to its end over its fades (each only
+when above 0, at most its length), and delayed to at_secs; amix adds them to the base without halving
+(normalize=0) or a ramp when one ends, for as long as the base lasts. Allocated with `allocator`.
 */
-music_mix_argv :: proc(
-	stitched_path, music_path: string,
-	volume, offset_secs: f64,
+audio_mix_filter :: proc(
+	clips: []Audio_Clip,
 	stitched_has_audio: bool,
+	video_secs: f64,
+	allocator := context.allocator,
+) -> string {
+	b := strings.builder_make(allocator)
+	if stitched_has_audio {
+		strings.write_string(&b, "[0:a]aformat=sample_rates=48000:channel_layouts=stereo,apad,")
+	} else {
+		strings.write_string(&b, SILENCE + ",")
+	}
+	fmt.sbprintf(&b, "atrim=duration=%.3f", video_secs)
+	played := 0
+	for c in clips {
+		if mix_plays(c, video_secs) {played += 1}
+	}
+	if played == 0 {
+		strings.write_string(&b, "[aout]")
+		return strings.to_string(b)
+	}
+	strings.write_string(&b, "[base];")
+	input := 0
+	for c in clips {
+		if !mix_plays(c, video_secs) {continue}
+		input += 1
+		fmt.sbprintf(&b, "[%d:a]aformat=sample_rates=48000:channel_layouts=stereo,asetpts=PTS-STARTPTS", input)
+		fmt.sbprintf(&b, ",volume=%.3f", clamp(c.volume, 0, 4))
+		fade_in := min(c.fade_in_secs, c.length_secs)
+		if fade_in > 0 {fmt.sbprintf(&b, ",afade=t=in:st=0:d=%.3f", fade_in)}
+		fade_out := min(c.fade_out_secs, c.length_secs)
+		if fade_out > 0 {fmt.sbprintf(&b, ",afade=t=out:st=%.3f:d=%.3f", c.length_secs - fade_out, fade_out)}
+		fmt.sbprintf(&b, ",adelay=%d:all=1[c%d];", i64(max(c.at_secs, 0) * 1000 + 0.5), input)
+	}
+	strings.write_string(&b, "[base]")
+	for i in 1 ..= played {fmt.sbprintf(&b, "[c%d]", i)}
+	fmt.sbprintf(&b, "amix=inputs=%d:duration=first:dropout_transition=0:normalize=0[aout]", played + 1)
+	return strings.to_string(b)
+}
+
+/*
+Lays `clips` under the stitched montage with audio_mix_filter: each clip the mix plays is an input
+seeked to in_secs (clamped to >= 0) and cut to length_secs, after the stitched file. The video is copied
+and bounds the output; the audio is encoded at `audio_kbps` (0 = DEFAULT_AUDIO_KBPS). The caller leaves
+out clips whose file is missing. Allocated with `allocator`; use an arena.
+*/
+audio_mix_argv :: proc(
+	stitched_path: string,
+	clips: []Audio_Clip,
+	stitched_has_audio: bool,
+	video_secs: f64,
 	audio_kbps: int,
 	out_path: string,
 	allocator := context.allocator,
 ) -> []string {
-	filter: string
-	if stitched_has_audio {
-		filter = fmt.aprintf(
-			"[1:a]volume=%.3f[bg];[0:a][bg]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[aout]",
-			volume,
-			allocator = allocator,
-		)
-	} else {
-		filter = fmt.aprintf("[1:a]volume=%.3f[aout]", volume, allocator = allocator)
-	}
 	argv := ffmpeg_argv(allocator)
 	append(&argv, "-i", stitched_path)
-	append(&argv, "-ss", secs3(offset_secs, allocator), "-stream_loop", "-1", "-i", music_path)
+	for c in clips {
+		if !mix_plays(c, video_secs) {continue}
+		append(&argv, "-ss", secs3(max(c.in_secs, 0), allocator), "-t", secs3(c.length_secs, allocator))
+		append(&argv, "-i", c.path)
+	}
+	filter := audio_mix_filter(clips, stitched_has_audio, video_secs, allocator)
 	append(&argv, "-filter_complex", filter, "-map", "0:v:0", "-map", "[aout]")
 	audio := kbps(audio_kbps > 0 ? audio_kbps : DEFAULT_AUDIO_KBPS, allocator)
-	append(&argv, "-c:v", "copy", "-c:a", "aac", "-b:a", audio, "-shortest", "-movflags", "+faststart")
-	append(&argv, out_path)
+	append(&argv, "-c:v", "copy", "-c:a", "aac", "-b:a", audio, "-movflags", "+faststart", out_path)
 	return argv[:]
 }
 

@@ -100,7 +100,6 @@ rect_contains :: proc(r: Rect, p: [2]f32) -> bool {
 }
 
 // The overlap of two rects; empty when they do not meet.
-@(private = "file")
 rect_intersect :: proc(a, b: Rect) -> Rect {
 	x0, y0 := max(a.x, b.x), max(a.y, b.y)
 	x1, y1 := min(a.x + a.width, b.x + b.width), min(a.y + a.height, b.y + b.height)

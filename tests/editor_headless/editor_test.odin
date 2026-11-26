@@ -118,51 +118,121 @@ run :: proc(t: ^testing.T, root, media: string) {
 	testing.expectf(t, a.editor.out_secs == total, "stopped at %.3f of %.3f", a.editor.out_secs, total)
 }
 
-// The master volume scales the preview only: the active video player and the music player get the product of
-// the montage's level and the master level, the prerolled next part has it before the cut and keeps it
-// after taking over, muting silences both, and the montage's own levels (what export uses) stay as they were.
+// The master volume scales the preview only: the active video player and the audio track's player get the
+// product of the montage's levels and the master level, the prerolled next part has it before the cut and
+// keeps it after taking over, muting silences both, and the montage's own levels (what export uses) stay as
+// they were. Then check_audio_clip_start runs on the same tone.
 @(private = "file")
 check_master_volume :: proc(t: ^testing.T, a: ^app.App, root: string) {
-	music := fmt.tprintf("%s/music.m4a", root)
+	// Not in the temp allocator, which every turn of the app's loop frees.
+	music := fmt.aprintf("%s/music.m4a", root)
+	defer delete(music)
 	if !make_music(t, music) {return}
-	montage.set_music(&a.montage, {path = music, filename = "music.m4a", serve_name = "music.m4a"})
+	source := montage.Audio_Source{path = music, filename = "music.m4a", serve_name = "music.m4a"}
+	track = montage.add_track(&a.montage)
+	montage.add_audio_clip(&a.montage, track, source, 0, 0, 10, 10)
+	montage.set_track_volume(&a.montage, track, 0.5)
 	montage.set_clip_volume(&a.montage, 0.8)
-	montage.set_music_volume(&a.montage, 0.5)
 	next = 1
 	app.editor_seek(a, montage.out_of_part(a.montage, next) - LEAD_SECS, true)
 	if !testing.expect(t, wait_for(a, before_boundary), "master volume: the first part never showed") {return}
 	testing.expect(t, wait_for(a, prerolled), "master volume: the second part was never prerolled")
 
 	app.editor_set_master_volume(a, 50)
-	want_video, want_music = 40, 25
-	testing.expectf(t, wait_for(a, levels_applied), "master 50%%: video %.1f (prerolled %.1f), music %.1f",
-		active_volume(a), prerolled_volume(a), a.editor.player.music.state.volume)
+	want_video, want_audio = 40, 25
+	testing.expectf(t, wait_for(a, levels_applied), "master 50%%: video %.1f (prerolled %.1f), audio %.1f",
+		active_volume(a), prerolled_volume(a), audio_volume(a, track))
 	testing.expectf(t, wait_for(a, prerolled_level), "the prerolled part got volume %.1f", prerolled_volume(a))
 	app.editor_toggle_play(a)
 	crossed := wait_for(a, taken_over)
 	app.editor_set_playing(a, false)
 	if !testing.expect(t, crossed, "master volume: the second part never took over") {return}
-	testing.expectf(t, wait_for(a, levels_applied), "after the cut: video %.1f, music %.1f", active_volume(a),
-		a.editor.player.music.state.volume)
+	testing.expectf(t, wait_for(a, levels_applied), "after the cut: video %.1f, audio %.1f", active_volume(a),
+		audio_volume(a, track))
 
 	app.editor_set_master_muted(a, true)
-	want_video, want_music = 0, 0
-	testing.expectf(t, wait_for(a, levels_applied), "muted: video %.1f, music %.1f", active_volume(a),
-		a.editor.player.music.state.volume)
+	want_video, want_audio = 0, 0
+	testing.expectf(t, wait_for(a, levels_applied), "muted: video %.1f, audio %.1f", active_volume(a),
+		audio_volume(a, track))
 	app.editor_set_master_muted(a, false)
 	app.editor_set_master_volume(a, 100)
-	testing.expect(t, a.montage.clip_volume == 0.8 && a.montage.music_volume == 0.5,
+	audio := a.montage.tracks[0]
+	testing.expect(t, a.montage.clip_volume == 0.8 && audio.volume == 0.5 && audio.clips[0].volume == 1,
 		"the master volume changed the montage's own levels")
+
+	check_audio_clip_start(t, a, source)
 }
+
+// Where the clip check_audio_clip_start adds starts in output time, and where in its file it starts.
+@(private = "file")
+LATE_AT :: 1.0
+@(private = "file")
+LATE_IN :: 2.0
+
+// An audio clip starting LATE_AT into the montage: with the playhead paused half a second before it, its
+// track's player waits paused with the clip's file loaded at the clip's start, and playing into the clip
+// starts that player at the file position the output time maps to.
+@(private = "file")
+check_audio_clip_start :: proc(t: ^testing.T, a: ^app.App, source: montage.Audio_Source) {
+	late = montage.add_track(&a.montage)
+	testing.expect(t, montage.add_audio_clip(&a.montage, late, source, LATE_AT, LATE_IN, 3, 10) != 0,
+		"the late audio clip was not added")
+	app.editor_seek(a, LATE_AT - 0.5, true)
+	testing.expectf(t, wait_for(a, late_preloaded), "the audio clip was never preloaded: %v",
+		late_state(a))
+	app.editor_toggle_play(a)
+	started := wait_for(a, late_playing)
+	app.editor_set_playing(a, false)
+	testing.expectf(t, started, "the audio clip never played in step: at %.3f, %v", a.editor.out_secs,
+		late_state(a))
+}
+
+// The tracks check_master_volume and check_audio_clip_start add.
+@(private = "file")
+track, late: u64
 
 // The volumes check_master_volume waits for.
 @(private = "file")
-want_video, want_music: f64
+want_video, want_audio: f64
 
 @(private = "file")
 levels_applied :: proc(a: ^app.App) -> bool {
-	music := a.editor.player.music.state.volume
-	return abs(active_volume(a) - want_video) < 0.01 && abs(music - want_music) < 0.01
+	return abs(active_volume(a) - want_video) < 0.01 && abs(audio_volume(a, track) - want_audio) < 0.01
+}
+
+// The volume mpv reports for the player of the audio track with id `id`, or -1 without one.
+@(private = "file")
+audio_volume :: proc(a: ^app.App, id: u64) -> f64 {
+	p := app.editor_audio_player(a, id)
+	if p == nil {return -1}
+	return p.state.volume
+}
+
+// The late track's player state, for failure messages.
+@(private = "file")
+late_state :: proc(a: ^app.App) -> string {
+	p := app.editor_audio_player(a, late)
+	if p == nil {return "no player"}
+	return fmt.tprintf("loaded %v, paused %v, seeking %v, at %.3f", p.state.loaded, p.state.paused,
+		p.state.seeking, p.state.time_pos)
+}
+
+// The late clip waits before its start: loaded, paused and at its start in the file.
+@(private = "file")
+late_preloaded :: proc(a: ^app.App) -> bool {
+	p := app.editor_audio_player(a, late)
+	if p == nil || a.editor.out_secs >= LATE_AT {return false}
+	return p.state.loaded && p.state.paused && !p.state.seeking && abs(p.state.time_pos - LATE_IN) < 0.05
+}
+
+// The late clip plays, well into it, at about the file position the output time maps to.
+@(private = "file")
+late_playing :: proc(a: ^app.App) -> bool {
+	p := app.editor_audio_player(a, late)
+	out := a.editor.out_secs
+	if p == nil || out < LATE_AT + 0.2 {return false}
+	want := LATE_IN + (out - LATE_AT)
+	return p.state.loaded && !p.state.paused && !p.state.seeking && abs(p.state.time_pos - want) < 0.25
 }
 
 // The volume mpv reports for the active video player, or -1 without one.

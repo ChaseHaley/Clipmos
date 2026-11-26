@@ -67,21 +67,19 @@ Jobs :: struct {
 
 /*
 What an export needs from the UI, captured when the user asks for it, so edits made while it waits for
-OBS do not change what is exported. Strings and parts are owned. A copy goes to the clipboard folder and
-must fit `limit_bytes` (0 = any size); a save is compressed at `compression`.
+OBS do not change what is exported. Strings, parts and audio clips (with their paths) are owned. A copy
+goes to the clipboard folder and must fit `limit_bytes` (0 = any size); a save is compressed at
+`compression`.
 */
 Jobs_Plan :: struct {
-	kind:              Job_Kind,
-	target:            Export_Target,
-	parts:             [dynamic]export.Part,
-	title:             string,
-	clips_dir:         string,
-	clip_volume:       f64,
-	music_path:        string,
-	music_volume:      f64,
-	music_offset_secs: f64,
-	limit_bytes:       i64,
-	compression:       export.Compression,
+	kind:        Job_Kind,
+	target:      Export_Target,
+	parts:       [dynamic]export.Part,
+	audio:       [dynamic]export.Audio_Clip,
+	title:       string,
+	clips_dir:   string,
+	limit_bytes: i64,
+	compression: export.Compression,
 }
 
 // A job handed to the worker; it owns everything in it.
@@ -218,14 +216,9 @@ jobs_export_current :: proc(a: ^App, target: Export_Target) {
 	j := &a.jobs
 	if j.busy {return}
 	plan := Jobs_Plan {
-		target            = target,
-		clips_dir         = strings.clone(target == .Copy ? a.paths.clipboard_dir : a.config.clips_dir),
-		title             = strings.clone(a.montage.title),
-		clip_volume       = a.montage.clip_volume,
-		music_path        = strings.clone(a.montage.music.path),
-		music_volume      = a.montage.music_volume,
-		music_offset_secs = a.montage.music_offset_secs,
-		parts             = make([dynamic]export.Part),
+		target    = target,
+		clips_dir = strings.clone(target == .Copy ? a.paths.clipboard_dir : a.config.clips_dir),
+		title     = strings.clone(a.montage.title),
 	}
 	if target == .Copy {
 		plan.limit_bytes = i64(a.config.copy_limit_mb) * 1_000_000
@@ -235,17 +228,15 @@ jobs_export_current :: proc(a: ^App, target: Export_Target) {
 	segments := services_segments(a)
 	if len(a.montage.parts) > 0 {
 		plan.kind = .Export_Montage
+		covered := make([]bool, len(a.montage.parts), context.temp_allocator)
 		skipped := 0
-		for part in a.montage.parts {
-			if !montage.part_covered(part, segments) {
-				skipped += 1
-				continue
-			}
-			append(
-				&plan.parts,
-				export.Part{start_ms = part.start_ms, end_ms = part.end_ms, speed = part.speed, muted = part.muted},
-			)
+		for part, i in a.montage.parts {
+			covered[i] = montage.part_covered(part, segments)
+			if !covered[i] {skipped += 1}
 		}
+		plan.parts = montage.to_export_parts(a.montage, covered)
+		plan.audio = montage.to_export_audio(a.montage, covered)
+		for &clip in plan.audio {clip.path = strings.clone(clip.path)}
 		if len(plan.parts) == 0 {
 			jobs_plan_destroy(&plan)
 			verb := jobs_verb(target)
@@ -257,7 +248,7 @@ jobs_export_current :: proc(a: ^App, target: Export_Target) {
 		}
 	} else if a.buf.has_in && a.buf.has_out && a.buf.out_ms > a.buf.in_ms {
 		plan.kind = .Export_Clip
-		append(&plan.parts, export.Part{start_ms = a.buf.in_ms, end_ms = a.buf.out_ms, speed = 1})
+		append(&plan.parts, export.Part{start_ms = a.buf.in_ms, end_ms = a.buf.out_ms, speed = 1, volume = 1})
 	} else {
 		jobs_plan_destroy(&plan)
 		notify(a, .Info, "Set Start clip & End clip (or add parts to Montage) first")
@@ -532,17 +523,14 @@ jobs_execute :: proc(w: ^Jobs_Worker, request: ^Jobs_Request) -> Jobs_Done {
 		result: export.Result
 		switch {
 		case plan.target == .Copy:
-			// A clip is copied as a one-part montage that keeps its own sound and takes no music.
+			// A clip is copied as a one-part montage that keeps its own sound and has no audio clips.
 			clip := plan.kind == .Export_Clip
 			req := export.Montage_Request {
-				segments          = segments,
-				parts             = plan.parts[:],
-				title             = plan.title,
-				clips_dir         = plan.clips_dir,
-				clip_volume       = clip ? 1 : plan.clip_volume,
-				music_path        = clip ? "" : plan.music_path,
-				music_volume      = plan.music_volume,
-				music_offset_secs = plan.music_offset_secs,
+				segments  = segments,
+				parts     = plan.parts[:],
+				title     = plan.title,
+				clips_dir = plan.clips_dir,
+				audio     = plan.audio[:],
 			}
 			options := export.Montage_Options {
 				fallback = clip ? "clip" : "montage",
@@ -559,14 +547,11 @@ jobs_execute :: proc(w: ^Jobs_Worker, request: ^Jobs_Request) -> Jobs_Done {
 			result = export.export_clip_with(req, {compression = plan.compression}, jobs_progress, w, &w.cancel)
 		case:
 			req := export.Montage_Request {
-				segments          = segments,
-				parts             = plan.parts[:],
-				title             = plan.title,
-				clips_dir         = plan.clips_dir,
-				clip_volume       = plan.clip_volume,
-				music_path        = plan.music_path,
-				music_volume      = plan.music_volume,
-				music_offset_secs = plan.music_offset_secs,
+				segments  = segments,
+				parts     = plan.parts[:],
+				title     = plan.title,
+				clips_dir = plan.clips_dir,
+				audio     = plan.audio[:],
 			}
 			options := export.Montage_Options {
 				compression = plan.compression,
@@ -632,9 +617,10 @@ jobs_message_destroy :: proc(m: ^Jobs_Message) {
 @(private = "file")
 jobs_plan_destroy :: proc(plan: ^Jobs_Plan) {
 	delete(plan.parts)
+	for clip in plan.audio {delete(clip.path)}
+	delete(plan.audio)
 	delete(plan.title)
 	delete(plan.clips_dir)
-	delete(plan.music_path)
 	plan^ = {}
 }
 

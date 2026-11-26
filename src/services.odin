@@ -212,8 +212,15 @@ services_poll :: proc(a: ^App) {
 	}
 }
 
-// Called after every montage edit: montage.json is written once edits stop for a second.
+// Called after every montage edit: the edit joins the undo history, and montage.json is written once edits
+// stop for a second.
 montage_changed :: proc(a: ^App) {
+	a.history.pending = true
+	montage_save_soon(a)
+}
+
+// Writes montage.json once the montage has not changed for a second.
+montage_save_soon :: proc(a: ^App) {
 	a.services.montage_pending = true
 	a.services.montage_save_at = services_now_ms(a) + SERVICES_SAVE_DEBOUNCE_MS
 }

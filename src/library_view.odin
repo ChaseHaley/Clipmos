@@ -115,9 +115,15 @@ library_poll :: proc(a: ^App) {
 	}
 }
 
-// Makes `item` the montage's music, starting from its beginning.
+// Lays `item` on the timeline at the playhead, on the first audio track with room there or a new one, and
+// selects the new clip. It plays to the montage's end, or as long as the file when that is shorter.
 library_use :: proc(a: ^App, item: audiolib.Item) {
-	montage.set_music(&a.montage, {path = item.path, filename = item.filename, serve_name = item.serve_name})
+	at := a.editor.out_secs
+	file_secs, _ := waveform_file_secs(a, item.path)
+	source := montage.Audio_Source{path = item.path, filename = item.filename, serve_name = item.serve_name}
+	id := montage.place_audio_clip(&a.montage, source, at, editor_audio_length(a, at, file_secs), file_secs)
+	if id == 0 {return}
+	editor_select(a, id)
 	montage_changed(a)
 }
 
@@ -133,10 +139,7 @@ library_draw :: proc(a: ^App, r: Rect) {
 	_ = cut_top(&area, gap)
 
 	row := cut_top(&area, dp(a, LIBRARY_ROW_H))
-	has_music := montage.has_music(a.montage)
-	local_label := "Local File" if has_music else "Local Audio"
-	local_glyph: Glyph = .Folder if has_music else .Plus
-	if button(a, id_of("library.local"), row, local_label, .Normal, local_glyph, enabled = lib.pick == nil,
+	if button(a, id_of("library.local"), row, "Local Audio", .Normal, .Plus, enabled = lib.pick == nil,
 		   tooltip = "Import an audio file") {
 		library_pick_file(a)
 	}
@@ -309,7 +312,9 @@ library_list_draw :: proc(a: ^App, r: Rect) {
 		visible.y, visible.height = top, bottom - top
 
 		it := interact(a, id_of(item.serve_name), visible, .Hand)
-		active := a.montage.music.serve_name == item.serve_name
+		// Dragged out of its row, a track heads for the timeline.
+		if it.dragging && !rect_contains(visible, it.pos) {editor_library_drag_start(a, i)}
+		active := montage.uses_audio_source(a.montage, item.serve_name)
 		if active {
 			fill(a, row, pal.selection, radius)
 		} else if it.hovered {
@@ -341,7 +346,7 @@ library_list_draw :: proc(a: ^App, r: Rect) {
 		text(a, cut_right(&content, text_width(a, size, .Tiny)), size, .Tiny, pal.faint, .Right)
 		_ = cut_right(&content, dp(a, 6))
 		text(a, content, item.filename, .Small, pal.text if active else pal.muted)
-		if it.clicked {use = i}
+		if it.clicked && a.editor.timeline.drag.kind != .Library {use = i}
 	}
 	scroll_end(a, scroll_id, &lib.scroll, r, f32(len(a.library)) * row_h)
 
@@ -350,7 +355,7 @@ library_list_draw :: proc(a: ^App, r: Rect) {
 	} else if use >= 0 {
 		item := a.library[use]
 		library_use(a, item)
-		notify(a, .Success, fmt.tprintf("Loaded from library: %s", item.filename))
+		notify(a, .Success, fmt.tprintf("Added %s at the playhead", item.filename))
 	}
 }
 
@@ -372,8 +377,8 @@ library_delete :: proc(a: ^App, index: int) {
 		return
 	}
 	notify(a, .Success, fmt.tprintf("Removed from library: %s", item.filename))
-	if a.montage.music.serve_name == item.serve_name {
-		montage.clear_music(&a.montage)
+	if montage.uses_audio_source(a.montage, item.serve_name) {
+		montage.remove_audio_source(&a.montage, item.serve_name)
 		montage_changed(a)
 	}
 	library_refresh(a)

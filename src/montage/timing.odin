@@ -118,15 +118,83 @@ source_ranges :: proc(
 	return ranges
 }
 
-// Returns the parts as export takes them, in montage order, allocated with allocator. Speeds are passed as
-// stored; export clamps them itself.
-to_export_parts :: proc(m: Montage, allocator := context.allocator) -> [dynamic]export.Part {
+// Returns the parts export renders, in montage order: those whose footage is still there (`covered[i]` for
+// part i, as part_covered reports it), with the Clip Audio track's volume and mute applied to each.
+// Allocated with allocator. Speeds are passed as stored; export clamps them itself.
+to_export_parts :: proc(m: Montage, covered: []bool, allocator := context.allocator) -> [dynamic]export.Part {
 	parts := make([dynamic]export.Part, 0, len(m.parts), allocator)
-	for part in m.parts {
-		append(
-			&parts,
-			export.Part{start_ms = part.start_ms, end_ms = part.end_ms, speed = part.speed, muted = part.muted},
-		)
+	for part, i in m.parts {
+		if !covered[i] {
+			continue
+		}
+		exported := export.Part {
+			start_ms = part.start_ms,
+			end_ms   = part.end_ms,
+			speed    = part.speed,
+			muted    = part.muted || m.clip_muted,
+			volume   = m.clip_volume * part.volume,
+		}
+		append(&parts, exported)
 	}
 	return parts
+}
+
+// Returns the audio clips export lays under the montage, from the tracks that are not muted, on the
+// timeline of the exported parts: the spans of parts that are not covered (`covered[i]` for part i) are cut
+// out of the clips and what follows moves up, and nothing reaches past the montage's end. A clip cut in
+// pieces keeps its fade in on its first piece and its fade out on its last; a piece's volume is its clip's
+// times its track's. Allocated with allocator; the paths borrow from m.
+to_export_audio :: proc(
+	m: Montage,
+	covered: []bool,
+	allocator := context.allocator,
+) -> [dynamic]export.Audio_Clip {
+	clips := make([dynamic]export.Audio_Clip, allocator)
+	for track in m.tracks {
+		if track.muted {
+			continue
+		}
+		for c in track.clips {
+			clip_end := audio_clip_end(c)
+			first := len(clips)
+			span_start, exported_start: f64
+			for part, i in m.parts {
+				span_end := span_start + part_out_secs(part)
+				defer span_start = span_end
+				if !covered[i] {
+					continue
+				}
+				defer exported_start += span_end - span_start
+				lo, hi := max(c.at_secs, span_start), min(clip_end, span_end)
+				if hi <= lo {
+					continue
+				}
+				piece := export.Audio_Clip {
+					path          = c.source.path,
+					at_secs       = exported_start + (lo - span_start),
+					in_secs       = c.in_secs + (lo - c.at_secs),
+					length_secs   = hi - lo,
+					volume        = c.volume * track.volume,
+					fade_in_secs  = c.fade_in_secs if lo == c.at_secs else 0,
+					fade_out_secs = c.fade_out_secs if hi == clip_end else 0,
+				}
+				// Neighbouring covered parts leave the clip in one piece.
+				if len(clips) > first {
+					last := &clips[len(clips) - 1]
+					if abs(last.at_secs + last.length_secs - piece.at_secs) < 0.000_000_001 &&
+					   abs(last.in_secs + last.length_secs - piece.in_secs) < 0.000_000_001 {
+						last.length_secs += piece.length_secs
+						last.fade_out_secs = piece.fade_out_secs
+						continue
+					}
+				}
+				append(&clips, piece)
+			}
+			for &piece in clips[first:] {
+				piece.fade_in_secs = min(piece.fade_in_secs, piece.length_secs)
+				piece.fade_out_secs = min(piece.fade_out_secs, piece.length_secs - piece.fade_in_secs)
+			}
+		}
+	}
+	return clips
 }

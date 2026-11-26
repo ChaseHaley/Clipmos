@@ -20,7 +20,7 @@ Montage_Options :: struct {
 	// Without a bitrate, anything but Original re-encodes every part, even of a lossless montage, at the
 	// compression's quality, picture and frame rate caps (compression_preset).
 	compression: Compression,
-	// The audio bitrate of re-encoded parts and the music mix in kbit/s; 0 means the compression's, or
+	// The audio bitrate of re-encoded parts and the audio mix in kbit/s; 0 means the compression's, or
 	// DEFAULT_AUDIO_KBPS for Original.
 	audio_kbps:  int,
 	// The file name's fallback when the title gives none; "" means "montage".
@@ -28,7 +28,7 @@ Montage_Options :: struct {
 }
 
 // Stage weights relative to a re-encode, per second of output: stream copies and the audio-only
-// music mix are much faster than encoding video.
+// audio mix are much faster than encoding video.
 @(private)
 COPY_WEIGHT :: 0.25
 @(private)
@@ -37,25 +37,24 @@ CONCAT_WEIGHT :: 0.1
 MIX_WEIGHT :: 0.3
 
 /*
-Whether the montage's parts are stream-copied (no part re-encoded): every part at 1x and unmuted,
-and the clip volume at 1 (each within 0.01). Music does not change it: with music the video is
-still copied and only the audio is re-mixed.
+Whether the montage's parts are stream-copied (no part re-encoded): every part at 1x, unmuted and at
+volume 1 (each within 0.01). Audio clips do not change it: with them the video is still copied and
+only the audio is re-mixed.
 */
 montage_is_lossless :: proc(req: Montage_Request) -> bool {
-	if abs(req.clip_volume - 1) >= 0.01 {return false}
 	for p in req.parts {
-		if p.muted || abs(p.speed - 1) >= 0.01 {return false}
+		if p.muted || abs(p.speed - 1) >= 0.01 || abs(p.volume - 1) >= 0.01 {return false}
 	}
 	return true
 }
 
 /*
 Exports the montage into req.clips_dir, named after req.title (fallback "montage"). One lossless
-part without music is a plain clip export. Otherwise every part is prepared in
+part without audio clips to mix is a plain clip export. Otherwise every part is prepared in
 %TEMP%\clipmos_montage_<uuid>: stream-copied when lossless, else re-encoded from the sources with
-speed, mute and clip volume applied, all with one encoder (h264_nvenc, or libx264 for the whole
-export when NVENC fails). The parts are then joined with a stream copy, and the music, when set and
-present, is mixed in.
+speed, mute and volume applied, all with one encoder (h264_nvenc, or libx264 for the whole export
+when NVENC fails). The parts are then joined with a stream copy, and the audio clips whose files
+exist are mixed under them (audio_mix_argv).
 Blocks until done; `progress` and `cancel` may be nil. The Result's strings are allocated with
 `allocator`.
 */
@@ -81,9 +80,15 @@ export_montage_with :: proc(
 ) -> Result {
 	if len(req.parts) == 0 {return failure(allocator, "Add at least one clip part to the montage")}
 	fallback := options.fallback != "" ? options.fallback : "montage"
-	has_music := music_present(req.music_path)
+	arena: virtual.Arena
+	if virtual.arena_init_growing(&arena) != nil {return failure(allocator, "Out of memory")}
+	defer virtual.arena_destroy(&arena)
+	scratch := virtual.arena_allocator(&arena)
+
+	audio := present_audio(req.audio, scratch)
+	mixing := len(audio) > 0
 	lossless := montage_is_lossless(req) && options.video_kbps <= 0 && options.compression == .Original
-	if len(req.parts) == 1 && lossless && !has_music {
+	if len(req.parts) == 1 && lossless && !mixing {
 		part := req.parts[0]
 		clip := Clip_Request {
 			segments  = req.segments,
@@ -94,11 +99,6 @@ export_montage_with :: proc(
 		}
 		return clip_export(clip, fallback, progress, user, cancel, allocator)
 	}
-
-	arena: virtual.Arena
-	if virtual.arena_init_growing(&arena) != nil {return failure(allocator, "Out of memory")}
-	defer virtual.arena_destroy(&arena)
-	scratch := virtual.arena_allocator(&arena)
 
 	// Every part is checked before anything runs, so a stale part never fails the export halfway.
 	part_covers := make([][]Cover, len(req.parts), scratch)
@@ -122,13 +122,13 @@ export_montage_with :: proc(
 
 	now := time.now()
 	out_path := unique_output_path(req.clips_dir, safe_title(req.title, fallback, scratch), now, scratch)
-	stitched := has_music ? join(work_dir, "stitched.mp4", scratch) : out_path
+	stitched := mixing ? join(work_dir, "stitched.mp4", scratch) : out_path
 	tracker := Tracker {
 		callback     = progress,
 		user         = user,
 		total_weight = output_secs * ((lossless ? COPY_WEIGHT : 1) + CONCAT_WEIGHT),
 	}
-	if has_music {tracker.total_weight += output_secs * MIX_WEIGHT}
+	if mixing {tracker.total_weight += output_secs * MIX_WEIGHT}
 
 	prepared := make([]string, len(req.parts), scratch)
 	for &path, i in prepared {
@@ -150,23 +150,16 @@ export_montage_with :: proc(
 	if outcome == .Ok {
 		outcome, message = join_parts(prepared, work_dir, stitched, output_secs, &tracker, cancel, scratch)
 	}
-	if outcome == .Ok && has_music {
+	if outcome == .Ok && mixing {
 		info := source_info(stitched, cancel, scratch)
-		argv := music_mix_argv(
-			stitched,
-			strings.trim_space(req.music_path),
-			clamp(req.music_volume, 0, 2),
-			max(req.music_offset_secs, 0),
-			info.has_audio,
-			audio_kbps_for(options.audio_kbps, options.compression),
-			out_path,
-			scratch,
-		)
-		tracker_begin(&tracker, "Mixing music", output_secs * MIX_WEIGHT, output_secs)
+		video_secs := info.video_secs > 0 ? info.video_secs : output_secs
+		kbps := audio_kbps_for(options.audio_kbps, options.compression)
+		argv := audio_mix_argv(stitched, audio, info.has_audio, video_secs, kbps, out_path, scratch)
+		tracker_begin(&tracker, "Mixing audio", output_secs * MIX_WEIGHT, video_secs)
 		detail: string
 		outcome, detail = run_ffmpeg(argv, &tracker, cancel, scratch)
 		tracker_end(&tracker)
-		message = describe(outcome, detail, "Failed to mix music: ", "Music mix failed: ", scratch)
+		message = describe(outcome, detail, "Failed to mix audio: ", "Audio mix failed: ", scratch)
 	}
 	return finish(outcome, message, out_path, now, allocator, scratch)
 }
@@ -177,11 +170,14 @@ part_speed :: proc(p: Part) -> f64 {
 	return clamp(p.speed, MIN_SPEED, MAX_SPEED)
 }
 
-// Whether `path` names music to mix: not blank, and an existing file.
+// The clips of `clips` that play something from an existing file; allocated with `scratch`.
 @(private)
-music_present :: proc(path: string) -> bool {
-	trimmed := strings.trim_space(path)
-	return trimmed != "" && os.is_file(trimmed)
+present_audio :: proc(clips: []Audio_Clip, scratch: runtime.Allocator) -> []Audio_Clip {
+	present := make([dynamic]Audio_Clip, 0, len(clips), scratch)
+	for c in clips {
+		if c.length_secs > 0 && os.is_file(c.path) {append(&present, c)}
+	}
+	return present[:]
 }
 
 /*
@@ -228,7 +224,6 @@ encode_parts :: proc(
 	fps := compression_fps(options.compression, first_info.fps)
 	height := fit_height(first_info.width, first_info.height, rate_value(fps), options.video_kbps)
 	if options.video_kbps <= 0 {height = compression_height(options.compression, first_info.height)}
-	volume := clamp(req.clip_volume, 0, 2)
 	encoders := [2]Encoder{.Nvenc, .X264}
 	first := options.skip_nvenc ? 1 : 0
 	for encoder in encoders[first:] {
@@ -239,7 +234,7 @@ encode_parts :: proc(
 			encode := Part_Encode {
 				pieces      = pieces[i],
 				speed       = speed,
-				volume      = volume,
+				volume      = clamp(part.volume, 0, 4),
 				muted       = part.muted,
 				fps         = fps,
 				encoder     = encoder,
@@ -295,7 +290,7 @@ join_parts :: proc(
 	return outcome, describe(outcome, detail, "Failed to concat montage: ", "Montage concat failed: ", scratch)
 }
 
-// What a source file's streams decide for a re-encode.
+// What a source file's streams decide for a re-encode or an audio mix.
 @(private)
 Source_Info :: struct {
 	has_audio:     bool,
@@ -303,6 +298,8 @@ Source_Info :: struct {
 	fps:           string,
 	// The first video stream's picture size; 0 when unknown.
 	width, height: int,
+	// The first video stream's length in seconds; 0 when unknown.
+	video_secs:    f64,
 }
 
 /*
@@ -316,7 +313,7 @@ source_info :: proc(path: string, cancel: ^bool, scratch: runtime.Allocator) -> 
 		"-v",
 		"error",
 		"-show_entries",
-		"stream=codec_type,r_frame_rate,width,height",
+		"stream=codec_type,r_frame_rate,width,height,duration",
 		"-of",
 		"default=noprint_wrappers=1",
 		path,
@@ -338,6 +335,8 @@ source_info :: proc(path: string, cancel: ^bool, scratch: runtime.Allocator) -> 
 			if video && info.width == 0 {info.width, _ = strconv.parse_int(value)}
 		case "height":
 			if video && info.height == 0 {info.height, _ = strconv.parse_int(value)}
+		case "duration":
+			if video && info.video_secs == 0 {info.video_secs, _ = strconv.parse_f64(value)}
 		}
 	}
 	return info

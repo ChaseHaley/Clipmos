@@ -3,10 +3,11 @@
 Clip and montage export: cuts ranges of the rolling buffer's segments into new files in the clips
 folder with ffmpeg. A clip, and a montage whose parts all play at 1x with untouched audio, is
 stream-copied (lossless, cut at keyframes); any other montage re-encodes every part from the source
-segments with accurate seeking, then joins the parts and lays optional music under them. A copy for
-sharing (export_share) goes the same way into the folder it is given, re-encoded at the bitrate that
-fits when it has to stay under a size. A clip or montage saved at a Compression other than Original
-re-encodes every part at that compression's lower quality and picture size, for a smaller file.
+segments with accurate seeking, then joins the parts and mixes its positioned audio clips under them.
+A copy for sharing (export_share) goes the same way into the folder it is given, re-encoded at the
+bitrate that fits when it has to stay under a size. A clip or montage saved at a Compression other
+than Original re-encodes every part at that compression's lower quality and picture size, for a
+smaller file.
 
 Exports run on the app's jobs thread: progress is reported through a Progress_Proc and a cancel
 flag stops the running ffmpeg. A failed or cancelled export deletes its partial output, and the
@@ -29,6 +30,17 @@ Part :: struct {
 	start_ms, end_ms: i64,
 	speed:            f64,
 	muted:            bool,
+	// Gain of the part's own audio: the Clip Audio volume times the part's; clamped to [0, 4].
+	volume:           f64,
+}
+
+// One audio clip laid under the montage: `length_secs` of the file at `path` from `in_secs`, starting
+// `at_secs` into the exported montage, at `volume` (clamped to [0, 4]) with linear fades in and out.
+Audio_Clip :: struct {
+	path:                          string,
+	at_secs, in_secs, length_secs: f64,
+	volume:                        f64,
+	fade_in_secs, fade_out_secs:   f64,
 }
 
 // A lossless clip of [start_ms, end_ms) from `segments` (the buffer scan, ascending).
@@ -38,18 +50,13 @@ Clip_Request :: struct {
 	title, clips_dir: string,
 }
 
+// A montage of `parts` from `segments` (the buffer scan, ascending) with `audio` mixed under it; an audio
+// clip whose file is missing is left out.
 Montage_Request :: struct {
-	segments:          []buffer.Segment,
-	parts:             []Part,
-	title, clips_dir:  string,
-	// Gain of the parts' own audio; clamped to [0, 2].
-	clip_volume:       f64,
-	// "" = none; a path that is not an existing file also means none.
-	music_path:        string,
-	// Clamped to [0, 2].
-	music_volume:      f64,
-	// Seconds into the music the montage starts at; clamped to >= 0.
-	music_offset_secs: f64,
+	segments:         []buffer.Segment,
+	parts:            []Part,
+	title, clips_dir: string,
+	audio:            []Audio_Clip,
 }
 
 // A finished export: the new file in the clips folder.

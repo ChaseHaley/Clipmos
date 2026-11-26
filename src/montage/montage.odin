@@ -1,14 +1,16 @@
-// The montage model of Clipmos: an ordered list of parts cut from the rolling buffer, each with its own
-// speed and mute flag, plus the montage-wide title, clip volume and background music. Parts hold absolute
-// wall-clock times (Unix epoch milliseconds), never file references; the buffer segments covering them are
-// resolved when the montage is previewed or exported. The package is pure apart from montage.json
-// persistence, and is used from the UI thread only.
+// The montage model of Clipmos: the Clips track, an ordered gapless list of parts cut from the rolling
+// buffer, each with its own speed, mute flag and audio gain; any number of audio tracks holding clips of
+// audio library files placed freely in output time; and the montage-wide title and Clip Audio level. Parts
+// hold absolute wall-clock times (Unix epoch milliseconds), never file references; the buffer segments
+// covering them are resolved when the montage is previewed or exported. The montage's length is the Clips
+// track's: audio past it is cut off. The package is pure apart from montage.json persistence, and is used
+// from the UI thread only.
 package montage
 
 import "core:strings"
 
-// The background music track picked from the audio library. An empty path means no music.
-Music :: struct {
+// An audio library file an audio clip plays.
+Audio_Source :: struct {
 	// Absolute path of the file in the audio library.
 	path:       string,
 	// The name shown to the user.
@@ -18,7 +20,8 @@ Music :: struct {
 }
 
 Part :: struct {
-	// Unique within the montage; never reused, so a selection can hold it safely.
+	// Unique within the montage, across parts, audio clips and tracks; never reused, so a selection can
+	// hold it safely.
 	id:       u64,
 	label:    string,
 	start_ms: i64,
@@ -27,27 +30,27 @@ Part :: struct {
 	speed:    f64,
 	// Silences the clip audio of this part only.
 	muted:    bool,
+	// The gain of this part's own audio, 0..PART_VOLUME_MAX, on top of the Clip Audio volume.
+	volume:   f64,
 }
 
-// The montage. Every string in it (title, music fields, part labels) is owned by the montage and allocated
-// with the allocator given to montage_init, which the parts array also carries.
+// The montage. Every string in it (title, part labels, track names, audio sources) is owned by the montage
+// and allocated with the allocator given to montage_init, which the parts array also carries.
 Montage :: struct {
-	parts:             [dynamic]Part,
-	// The id the next new part gets.
-	next_id:           u64,
-	title:             string,
-	// The clip audio volume, 0..1.5.
-	clip_volume:       f64,
-	music:             Music,
-	// The music volume, 0..1.
-	music_volume:      f64,
-	// How far into the music the montage starts, >= 0.
-	music_offset_secs: f64,
+	parts:       [dynamic]Part,
+	// The id the next new part, audio clip or track gets.
+	next_id:     u64,
+	title:       string,
+	// The Clip Audio track's volume, 0..CLIP_VOLUME_MAX, and its mute, which silences every part.
+	clip_volume: f64,
+	clip_muted:  bool,
+	// The audio tracks, top to bottom.
+	tracks:      [dynamic]Audio_Track,
 	// Set by every edit and cleared by a successful montage_save, so the UI knows when to persist.
-	changed:           bool,
+	changed:     bool,
 }
 
-// Which end of a part a trim moves.
+// Which end of a part or audio clip a trim moves.
 Edge :: enum {
 	Start,
 	End,
@@ -68,19 +71,18 @@ SPLIT_MIN_MS :: 20
 
 DEFAULT_TITLE :: "highlight"
 DEFAULT_CLIP_VOLUME :: 1.0
-DEFAULT_MUSIC_VOLUME :: 0.35
 CLIP_VOLUME_MAX :: 1.5
-MUSIC_VOLUME_MAX :: 1.0
+PART_VOLUME_MAX :: 2.0
 
 // Sets up an empty montage with the defaults. Every string the montage later holds is allocated with
 // allocator.
 montage_init :: proc(m: ^Montage, allocator := context.allocator) {
 	m^ = Montage {
-		parts        = make([dynamic]Part, allocator),
-		next_id      = 1,
-		title        = strings.clone(DEFAULT_TITLE, allocator),
-		clip_volume  = DEFAULT_CLIP_VOLUME,
-		music_volume = DEFAULT_MUSIC_VOLUME,
+		parts       = make([dynamic]Part, allocator),
+		next_id     = 1,
+		title       = strings.clone(DEFAULT_TITLE, allocator),
+		clip_volume = DEFAULT_CLIP_VOLUME,
+		tracks      = make([dynamic]Audio_Track, allocator),
 	}
 }
 
@@ -91,9 +93,29 @@ montage_destroy :: proc(m: ^Montage) {
 		delete(part.label, allocator)
 	}
 	delete(m.parts)
+	for &track in m.tracks {
+		track_free(&track, allocator)
+	}
+	delete(m.tracks)
 	delete(m.title, allocator)
-	music_free(&m.music, allocator)
 	m^ = {}
+}
+
+// Returns a deep copy of m whose strings and arrays are allocated with allocator, for the undo history.
+montage_clone :: proc(m: Montage, allocator := context.allocator) -> Montage {
+	clone := m
+	clone.parts = make([dynamic]Part, 0, len(m.parts), allocator)
+	for part in m.parts {
+		copied := part
+		copied.label = strings.clone(part.label, allocator)
+		append(&clone.parts, copied)
+	}
+	clone.title = strings.clone(m.title, allocator)
+	clone.tracks = make([dynamic]Audio_Track, 0, len(m.tracks), allocator)
+	for track in m.tracks {
+		append(&clone.tracks, track_clone(track, allocator))
+	}
+	return clone
 }
 
 // Returns the speed preview and export use for p: its speed clamped to [SPEED_MIN, SPEED_MAX], or 1 when
@@ -127,6 +149,7 @@ add_part :: proc(m: ^Montage, start_ms, end_ms: i64, label: string) -> u64 {
 		start_ms = start_ms,
 		end_ms   = end_ms,
 		speed    = 1,
+		volume   = 1,
 	}
 	append(&m.parts, part)
 	m.changed = true
@@ -145,7 +168,7 @@ remove_part :: proc(m: ^Montage, id: u64) -> bool {
 	return true
 }
 
-// Removes every part, keeping the title and audio settings.
+// Removes every part, keeping the title and the audio tracks.
 clear_parts :: proc(m: ^Montage) {
 	if len(m.parts) == 0 {
 		return
@@ -164,13 +187,23 @@ move_part :: proc(m: ^Montage, id: u64, delta: int) -> bool {
 	if !ok {
 		return false
 	}
-	target := clamp(index + delta, 0, len(m.parts) - 1)
-	if target == index {
+	return move_part_to(m, id, index + delta)
+}
+
+// Moves the part with the given id to position `target` in the list (clamped to the list), the parts in
+// between closing up behind it. Returns false when the part does not exist or is already there.
+move_part_to :: proc(m: ^Montage, id: u64, target: int) -> bool {
+	index, ok := find_part(m^, id)
+	if !ok {
+		return false
+	}
+	to := clamp(target, 0, len(m.parts) - 1)
+	if to == index {
 		return false
 	}
 	part := m.parts[index]
 	ordered_remove(&m.parts, index)
-	inject_at(&m.parts, target, part)
+	inject_at(&m.parts, to, part)
 	m.changed = true
 	return true
 }
@@ -211,6 +244,19 @@ set_muted :: proc(m: ^Montage, id: u64, muted: bool) {
 	}
 }
 
+// Sets a part's audio gain, clamped to [0, PART_VOLUME_MAX]. A value that is not a number is ignored.
+set_part_volume :: proc(m: ^Montage, id: u64, volume: f64) {
+	index, ok := find_part(m^, id)
+	if !ok {
+		return
+	}
+	clamped := clamp_finite(volume, 0, PART_VOLUME_MAX, m.parts[index].volume)
+	if m.parts[index].volume != clamped {
+		m.parts[index].volume = clamped
+		m.changed = true
+	}
+}
+
 // Replaces a part's label with a copy of label.
 set_label :: proc(m: ^Montage, id: u64, label: string) {
 	index, ok := find_part(m^, id)
@@ -224,7 +270,7 @@ set_label :: proc(m: ^Montage, id: u64, label: string) {
 
 // Splits the part under the output-time playhead out_sec into two parts that together cover exactly the
 // same source time: the left labelled "<label> (A)" and the right "<label> (B)", both with new ids and the
-// original speed and mute flag. Refuses (false) when there are no parts or when either side would be
+// original speed, mute flag and gain. Refuses (false) when there are no parts or when either side would be
 // shorter than SPLIT_MIN_MS of source time. The right half is the part after the left one in the list.
 split_at :: proc(m: ^Montage, out_sec: f64) -> bool {
 	index, at_ms := locate_out(m^, out_sec)
@@ -294,7 +340,7 @@ set_title :: proc(m: ^Montage, title: string) {
 	m.changed = true
 }
 
-// Sets the clip audio volume, clamped to [0, CLIP_VOLUME_MAX].
+// Sets the Clip Audio volume, clamped to [0, CLIP_VOLUME_MAX].
 set_clip_volume :: proc(m: ^Montage, volume: f64) {
 	clamped := clamp_finite(volume, 0, CLIP_VOLUME_MAX, m.clip_volume)
 	if clamped != m.clip_volume {
@@ -303,49 +349,10 @@ set_clip_volume :: proc(m: ^Montage, volume: f64) {
 	}
 }
 
-// Picks music (copied) and restarts it from its beginning, as every library pick does.
-set_music :: proc(m: ^Montage, music: Music) {
-	allocator := m.parts.allocator
-	music_free(&m.music, allocator)
-	m.music = Music {
-		path       = strings.clone(music.path, allocator),
-		filename   = strings.clone(music.filename, allocator),
-		serve_name = strings.clone(music.serve_name, allocator),
-	}
-	m.music_offset_secs = 0
-	m.changed = true
-}
-
-// Removes the music. The offset is kept; the next pick resets it.
-clear_music :: proc(m: ^Montage) {
-	if m.music == (Music{}) {
-		return
-	}
-	music_free(&m.music, m.parts.allocator)
-	m.changed = true
-}
-
-has_music :: proc(m: Montage) -> bool {
-	return m.music.path != ""
-}
-
-// Sets the music volume, clamped to [0, MUSIC_VOLUME_MAX].
-set_music_volume :: proc(m: ^Montage, volume: f64) {
-	clamped := clamp_finite(volume, 0, MUSIC_VOLUME_MAX, m.music_volume)
-	if clamped != m.music_volume {
-		m.music_volume = clamped
-		m.changed = true
-	}
-}
-
-// Sets how far into the music the montage starts; negative values become 0.
-set_music_offset :: proc(m: ^Montage, secs: f64) {
-	if secs != secs {
-		return
-	}
-	clamped := max(secs, 0)
-	if clamped != m.music_offset_secs {
-		m.music_offset_secs = clamped
+// Mutes or unmutes the Clip Audio track: every part's own audio.
+set_clip_muted :: proc(m: ^Montage, muted: bool) {
+	if m.clip_muted != muted {
+		m.clip_muted = muted
 		m.changed = true
 	}
 }
@@ -355,14 +362,6 @@ take_id :: proc(m: ^Montage) -> u64 {
 	id := max(m.next_id, 1)
 	m.next_id = id + 1
 	return id
-}
-
-@(private)
-music_free :: proc(music: ^Music, allocator := context.allocator) {
-	delete(music.path, allocator)
-	delete(music.filename, allocator)
-	delete(music.serve_name, allocator)
-	music^ = {}
 }
 
 // Clamps value into [lo, hi]; a value that is not a number yields fallback.

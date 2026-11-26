@@ -47,9 +47,8 @@ new_montage_has_the_defaults :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(m.parts), 0)
 	testing.expect_value(t, m.title, "highlight")
 	testing.expect_value(t, m.clip_volume, 1.0)
-	testing.expect_value(t, m.music_volume, 0.35)
-	testing.expect_value(t, m.music_offset_secs, 0.0)
-	testing.expect(t, !montage.has_music(m))
+	testing.expect(t, !m.clip_muted)
+	testing.expect_value(t, len(m.tracks), 0)
 	testing.expect(t, !m.changed)
 	testing.expect_value(t, montage.total_out_secs(m), 0.0)
 	index, _ := montage.locate_out(m, 1)
@@ -70,6 +69,7 @@ part_edits_follow_the_prototype :: proc(t: ^testing.T) {
 	testing.expect(t, m.changed)
 	testing.expect_value(t, montage.add_part(&m, 5_000, 5_000, "empty"), 0)
 	testing.expect_value(t, m.parts[0].speed, 1.0)
+	testing.expect_value(t, m.parts[0].volume, 1.0)
 	testing.expect(t, !m.parts[0].muted)
 	expect_labels(t, m, {"A", "B", "C"})
 
@@ -79,6 +79,15 @@ part_edits_follow_the_prototype :: proc(t: ^testing.T) {
 	testing.expect(t, !montage.move_part(&m, b, 1), "the last part cannot move later")
 	testing.expect(t, montage.move_part(&m, a, 5), "a large delta stops at the end")
 	expect_labels(t, m, {"C", "B", "A"})
+	testing.expect(t, montage.move_part_to(&m, b, 0), "a drag moves a part to any place")
+	expect_labels(t, m, {"B", "C", "A"})
+	testing.expect(t, !montage.move_part_to(&m, b, -3), "a part already first stays")
+	testing.expect(t, montage.move_part_to(&m, b, 1))
+	expect_labels(t, m, {"C", "B", "A"})
+
+	montage.set_part_volume(&m, b, 3)
+	testing.expect_value(t, m.parts[1].volume, 2.0)
+	montage.set_part_volume(&m, b, 1)
 	testing.expect(t, !montage.move_part(&m, 999, 1))
 
 	montage.set_speed(&m, b, 4)
@@ -356,28 +365,41 @@ source_ranges_split_at_segment_boundaries_and_skip_gaps :: proc(t: ^testing.T) {
 }
 
 @(test)
-export_parts_carry_times_speed_and_mute :: proc(t: ^testing.T) {
+export_parts_carry_times_speed_mute_and_gain :: proc(t: ^testing.T) {
 	m: montage.Montage
 	montage.montage_init(&m)
 	defer montage.montage_destroy(&m)
 	montage.add_part(&m, 1_000, 2_000, "a")
+	pruned := montage.add_part(&m, 2_000, 3_000, "pruned")
 	b := montage.add_part(&m, 3_000, 5_000, "b")
 	montage.set_speed(&m, b, 8)
 	montage.set_muted(&m, b, true)
+	montage.set_part_volume(&m, pruned, 0.5)
+	montage.set_part_volume(&m, b, 1.5)
+	montage.set_clip_volume(&m, 0.8)
 
-	parts := montage.to_export_parts(m)
+	parts := montage.to_export_parts(m, {true, false, true})
 	defer delete(parts)
 	if !testing.expect_value(t, len(parts), 2) {
 		return
 	}
 	testing.expect(t, parts[0].start_ms == 1_000 && parts[0].end_ms == 2_000)
-	testing.expect(t, parts[0].speed == 1 && !parts[0].muted)
+	testing.expect(t, parts[0].speed == 1 && !parts[0].muted && parts[0].volume == 0.8)
 	testing.expect(t, parts[1].start_ms == 3_000 && parts[1].end_ms == 5_000)
 	testing.expect(t, parts[1].speed == 8 && parts[1].muted)
+	testing.expect(t, abs(parts[1].volume - 1.2) < 1e-9)
+
+	// Muting the Clip Audio track mutes every part.
+	montage.set_clip_muted(&m, true)
+	muted := montage.to_export_parts(m, {true, true, true})
+	defer delete(muted)
+	for part in muted {
+		testing.expect(t, part.muted)
+	}
 }
 
 @(test)
-montage_json_round_trips_including_music :: proc(t: ^testing.T) {
+montage_json_round_trips_tracks_and_clips :: proc(t: ^testing.T) {
 	dir, dir_err := os.make_directory_temp("", "clipmos_montage_test_*", context.allocator)
 	if !testing.expect(t, dir_err == nil, "could not create a temp dir") {
 		return
@@ -391,15 +413,22 @@ montage_json_round_trips_including_music :: proc(t: ^testing.T) {
 	defer montage.montage_destroy(&saved)
 	montage.set_title(&saved, "Ace \"round\" ünïcode")
 	montage.set_clip_volume(&saved, 1.25)
-	montage.set_music(&saved, {path = `C:\Music\a b.mp3`, filename = "a b.mp3", serve_name = "uuid_a b.mp3"})
-	montage.set_music_volume(&saved, 0.6)
-	montage.set_music_offset(&saved, 15)
+	montage.set_clip_muted(&saved, true)
 	first := montage.add_part(&saved, 1_700_000_000_000, 1_700_000_004_000, "R1 (0:04)")
 	second := montage.add_part(&saved, 1_700_000_010_000, 1_700_000_020_000, "日本")
 	montage.set_speed(&saved, second, 2)
 	montage.set_muted(&saved, second, true)
+	montage.set_part_volume(&saved, second, 0.4)
 	montage.remove_part(&saved, first)
 	third := montage.add_part(&saved, 1_700_000_030_000, 1_700_000_031_000, "last")
+	song := montage.Audio_Source{path = `C:\Music\a b.mp3`, filename = "a b.mp3", serve_name = "uuid_a b.mp3"}
+	music := montage.add_track(&saved)
+	montage.set_track_volume(&saved, music, 0.7)
+	montage.set_track_muted(&saved, music, true)
+	clip := montage.add_audio_clip(&saved, music, song, 1.5, 15, 4, 200)
+	montage.set_audio_clip_volume(&saved, clip, 0.6)
+	montage.set_audio_fades(&saved, clip, 0.5, 1)
+	_ = montage.add_track(&saved)
 
 	if !testing.expect(t, montage.montage_save(&saved, path), "save failed") {
 		return
@@ -415,11 +444,7 @@ montage_json_round_trips_including_music :: proc(t: ^testing.T) {
 	testing.expect(t, !loaded.changed)
 	testing.expect_value(t, loaded.title, saved.title)
 	testing.expect_value(t, loaded.clip_volume, 1.25)
-	testing.expect_value(t, loaded.music.path, `C:\Music\a b.mp3`)
-	testing.expect_value(t, loaded.music.filename, "a b.mp3")
-	testing.expect_value(t, loaded.music.serve_name, "uuid_a b.mp3")
-	testing.expect_value(t, loaded.music_volume, 0.6)
-	testing.expect_value(t, loaded.music_offset_secs, 15.0)
+	testing.expect(t, loaded.clip_muted)
 	testing.expect_value(t, loaded.next_id, saved.next_id)
 	if testing.expect_value(t, len(loaded.parts), 2) {
 		for part, i in saved.parts {
@@ -428,18 +453,65 @@ montage_json_round_trips_including_music :: proc(t: ^testing.T) {
 		testing.expect_value(t, loaded.parts[0].id, second)
 		testing.expect_value(t, loaded.parts[1].id, third)
 	}
+	if testing.expect_value(t, len(loaded.tracks), 2) {
+		for track, i in saved.tracks {
+			got := loaded.tracks[i]
+			testing.expect(t, got.id == track.id && got.name == track.name && got.muted == track.muted)
+			testing.expect_value(t, got.volume, track.volume)
+			if !testing.expect_value(t, len(got.clips), len(track.clips)) {
+				continue
+			}
+			for c, j in track.clips {
+				testing.expectf(t, got.clips[j] == c, "clip %d: got %v, expected %v", j, got.clips[j], c)
+			}
+		}
+	}
+	fresh := montage.add_part(&loaded, 0, 1_000, "new")
+	testing.expect(t, fresh > second && fresh > third && fresh > clip, "new ids never repeat loaded ones")
+}
 
-	// Saving again replaces the existing file.
-	montage.clear_music(&loaded)
-	testing.expect(t, montage.montage_save(&loaded, path), "second save failed")
-	reloaded: montage.Montage
-	montage.montage_init(&reloaded)
-	defer montage.montage_destroy(&reloaded)
-	montage.montage_load(&reloaded, path)
-	testing.expect(t, !montage.has_music(reloaded))
-	testing.expect_value(t, len(reloaded.parts), 2)
-	fresh := montage.add_part(&reloaded, 0, 1_000, "new")
-	testing.expect(t, fresh > second && fresh > third, "new ids never repeat loaded ones")
+@(test)
+version_1_music_becomes_an_audio_track :: proc(t: ^testing.T) {
+	dir, dir_err := os.make_directory_temp("", "clipmos_montage_test_*", context.allocator)
+	if !testing.expect(t, dir_err == nil, "could not create a temp dir") {
+		return
+	}
+	defer delete(dir)
+	defer os.remove_all(dir)
+	path, _ := os.join_path({dir, "montage.json"}, context.temp_allocator)
+	text := `{"next_id": 3, "title": "old", "clip_volume": 1, "music_volume": 0.6, "music_offset_secs": 15,
+		"music": {"path": "C:\\Music\\a.mp3", "filename": "a.mp3", "serve_name": "uuid_a.mp3"},
+		"parts": [{"id": 1, "label": "a", "start_ms": 0, "end_ms": 4000, "speed": 2, "muted": false},
+		{"id": 2, "label": "b", "start_ms": 10000, "end_ms": 13000, "speed": 1, "muted": true}]}`
+	testing.expect(t, os.write_entire_file(path, text) == nil)
+
+	m: montage.Montage
+	montage.montage_init(&m)
+	defer montage.montage_destroy(&m)
+	montage.montage_load(&m, path)
+	expect_labels(t, m, {"a", "b"})
+	for part in m.parts {
+		testing.expect_value(t, part.volume, 1.0)
+	}
+	if !testing.expect_value(t, len(m.tracks), 1) || !testing.expect_value(t, len(m.tracks[0].clips), 1) {
+		return
+	}
+	track := m.tracks[0]
+	testing.expect_value(t, track.name, "Music")
+	testing.expect_value(t, track.volume, 1.0)
+	c := track.clips[0]
+	testing.expect_value(t, c.source.path, `C:\Music\a.mp3`)
+	testing.expect_value(t, c.source.serve_name, "uuid_a.mp3")
+	testing.expect_value(t, c.at_secs, 0.0)
+	testing.expect_value(t, c.in_secs, 15.0)
+	testing.expect_value(t, c.length_secs, 5.0)
+	testing.expect_value(t, c.volume, 0.6)
+	ids := []u64{m.parts[0].id, m.parts[1].id, track.id, c.id}
+	for id, i in ids {
+		for other in ids[i + 1:] {
+			testing.expect(t, id != other, "every id is unique")
+		}
+	}
 }
 
 @(test)
@@ -486,8 +558,7 @@ montage_load_repairs_bad_values :: proc(t: ^testing.T) {
 	montage.montage_load(&m, path)
 	testing.expect_value(t, m.title, "highlight")
 	testing.expect_value(t, m.clip_volume, 1.5)
-	testing.expect_value(t, m.music_volume, 0.35)
-	testing.expect_value(t, m.music_offset_secs, 0.0)
+	testing.expect_value(t, len(m.tracks), 0)
 	expect_labels(t, m, {"a", "b"})
 	if len(m.parts) == 2 {
 		testing.expect_value(t, m.parts[0].id, 5)
@@ -496,4 +567,189 @@ montage_load_repairs_bad_values :: proc(t: ^testing.T) {
 		testing.expect(t, m.parts[1].muted)
 	}
 	testing.expect_value(t, m.next_id, 9)
+}
+
+@(test)
+audio_clips_place_without_overlapping :: proc(t: ^testing.T) {
+	m: montage.Montage
+	montage.montage_init(&m)
+	defer montage.montage_destroy(&m)
+	song := montage.Audio_Source{path = "song.mp3", filename = "song.mp3", serve_name = "u_song.mp3"}
+	hit := montage.Audio_Source{path = "hit.wav", filename = "hit.wav", serve_name = "u_hit.wav"}
+
+	// The first clip makes a track; one that would overlap goes on a new track below.
+	first := montage.place_audio_clip(&m, song, 2, 10, 0)
+	testing.expect_value(t, len(m.tracks), 1)
+	testing.expect_value(t, m.tracks[0].name, "Audio 1")
+	second := montage.place_audio_clip(&m, hit, 5, 1, 0.5)
+	testing.expect_value(t, len(m.tracks), 2)
+	testing.expect_value(t, m.tracks[1].clips[0].length_secs, 0.5)
+	// One that fits after the first goes on the first track.
+	third := montage.place_audio_clip(&m, hit, 12, 0.5, 0.5)
+	testing.expect_value(t, len(m.tracks[0].clips), 2)
+	testing.expect(t, first != 0 && second != 0 && third != 0)
+	testing.expect_value(t, montage.place_audio_clip(&m, hit, 0, 0.05, 0), 0)
+
+	// Moving onto an occupied stretch lands in the nearest free place: after the third clip, which is
+	// nearer than the space before the first.
+	top := m.tracks[0].id
+	testing.expect(t, montage.move_audio_clip(&m, second, top, 11))
+	ti, ci, ok := montage.find_audio_clip(m, second)
+	testing.expect(t, ok && ti == 0 && ci == 2)
+	testing.expect_value(t, m.tracks[0].clips[2].at_secs, 12.5)
+	testing.expect_value(t, len(m.tracks[1].clips), 0)
+	testing.expect(t, !montage.move_audio_clip(&m, second, top, 11.5), "a clip already there stays")
+	testing.expect(t, montage.audio_fits(m.tracks[0], 0, 0, 2))
+	testing.expect(t, !montage.audio_fits(m.tracks[0], 0, 1, 2))
+	testing.expect(t, montage.audio_fits(m.tracks[0], first, 1, 2), "a clip never blocks itself")
+
+	index, found := montage.audio_clip_at(m.tracks[0], 12.7)
+	testing.expect(t, found && m.tracks[0].clips[index].id == second)
+	_, found = montage.audio_clip_at(m.tracks[0], 1)
+	testing.expect(t, !found)
+	index, found = montage.audio_clip_after(m.tracks[0], 3)
+	testing.expect(t, found && m.tracks[0].clips[index].id == third)
+
+	// Tracks move, mute and go away with their clips.
+	extra := m.tracks[1].id
+	testing.expect(t, montage.move_track(&m, extra, -1))
+	testing.expect_value(t, m.tracks[0].id, extra)
+	testing.expect_value(t, montage.add_track(&m), m.tracks[2].id)
+	testing.expect_value(t, m.tracks[2].name, "Audio 3")
+	testing.expect(t, montage.remove_track(&m, top))
+	_, _, ok = montage.find_audio_clip(m, first)
+	testing.expect(t, !ok)
+}
+
+@(test)
+audio_clip_trims_splits_and_fades :: proc(t: ^testing.T) {
+	m: montage.Montage
+	montage.montage_init(&m)
+	defer montage.montage_destroy(&m)
+	song := montage.Audio_Source{path = "song.mp3", filename = "song.mp3", serve_name = "u_song.mp3"}
+	track := montage.add_track(&m)
+	before := montage.add_audio_clip(&m, track, song, 0, 0, 2, 0)
+	id := montage.add_audio_clip(&m, track, song, 5, 10, 10, 30)
+	after := montage.add_audio_clip(&m, track, song, 20, 0, 3, 0)
+	clip :: proc(m: montage.Montage, id: u64) -> montage.Audio_Clip {
+		ti, ci, _ := montage.find_audio_clip(m, id)
+		return m.tracks[ti].clips[ci]
+	}
+
+	// The start moves the in point with it, stops at the neighbour before, and keeps the audio in place.
+	montage.trim_audio_clip(&m, id, .Start, 7)
+	c := clip(m, id)
+	testing.expect(t, c.at_secs == 7 && c.in_secs == 12 && c.length_secs == 8)
+	montage.trim_audio_clip(&m, id, .Start, 1)
+	c = clip(m, id)
+	testing.expect(t, c.at_secs == 2 && c.in_secs == 7 && c.length_secs == 13)
+	// The end stops at the next clip, and at the end of the file once that is known.
+	montage.trim_audio_clip(&m, id, .End, 40)
+	testing.expect_value(t, montage.audio_clip_end(clip(m, id)), 20.0)
+	montage.set_audio_file_secs(&m, "song.mp3", 12)
+	c = clip(m, id)
+	testing.expect(t, c.file_secs == 12 && c.length_secs == 5, "the clip shrinks to the file's end")
+	testing.expect_value(t, clip(m, after).length_secs, 3.0)
+	montage.trim_audio_clip(&m, id, .End, 0)
+	testing.expect(t, abs(clip(m, id).length_secs - montage.MIN_AUDIO_SECS) < 1e-9)
+	montage.trim_audio_clip(&m, id, .End, 6)
+
+	// Fades stay inside the clip and shape its gain.
+	montage.set_audio_fades(&m, id, 1, 10)
+	c = clip(m, id)
+	testing.expect(t, c.fade_in_secs == 1 && c.fade_out_secs == 3, "the fade out takes what the fade in leaves")
+	testing.expect_value(t, montage.audio_fade_gain(c, 2.5), 0.5)
+	testing.expect_value(t, montage.audio_fade_gain(c, 4.5), 0.5)
+	testing.expect_value(t, montage.audio_fade_gain(c, 3), 1.0)
+	testing.expect_value(t, montage.audio_fade_gain(c, 7), 0.0)
+
+	// A split keeps the audio where it was, the fade in on the left and the fade out on the right.
+	right := montage.split_audio_clip(&m, id, 3.5)
+	testing.expect(t, right != 0)
+	l, r := clip(m, id), clip(m, right)
+	testing.expect(t, l.at_secs == 2 && l.length_secs == 1.5 && l.fade_in_secs == 1 && l.fade_out_secs == 0)
+	testing.expect(t, r.at_secs == 3.5 && r.in_secs == 8.5 && r.length_secs == 2.5)
+	testing.expect(t, r.fade_in_secs == 0 && r.fade_out_secs == 2.5)
+	testing.expect_value(t, montage.split_audio_clip(&m, id, 2.05), 0)
+
+	copied := montage.duplicate_audio_clip(&m, right)
+	testing.expect_value(t, clip(m, copied).at_secs, 6.0)
+	testing.expect(t, montage.uses_audio_source(m, "u_song.mp3"))
+	montage.remove_audio_source(&m, "u_song.mp3")
+	testing.expect(t, !montage.uses_audio_source(m, "u_song.mp3"))
+	testing.expect_value(t, len(m.tracks[0].clips), 0)
+	testing.expect(t, !montage.remove_audio_clip(&m, before))
+}
+
+@(test)
+export_audio_follows_the_exported_parts :: proc(t: ^testing.T) {
+	m: montage.Montage
+	montage.montage_init(&m)
+	defer montage.montage_destroy(&m)
+	// Three 4 s parts; the middle one was pruned, so the export is 8 s long.
+	montage.add_part(&m, 0, 4_000, "a")
+	montage.add_part(&m, 10_000, 14_000, "pruned")
+	montage.add_part(&m, 20_000, 24_000, "c")
+	song := montage.Audio_Source{path = "song.mp3", filename = "song.mp3", serve_name = "u_song.mp3"}
+	music := montage.add_track(&m)
+	montage.set_track_volume(&m, music, 0.5)
+	// 2..10 s: across the pruned part, so it is cut into two pieces.
+	across := montage.add_audio_clip(&m, music, song, 2, 1, 8, 0)
+	montage.set_audio_fades(&m, across, 1, 1)
+	// 10..20 s: past the end of the montage, so it is cut there.
+	_ = montage.add_audio_clip(&m, music, song, 10, 0, 10, 0)
+	muted := montage.add_track(&m)
+	_ = montage.add_audio_clip(&m, muted, song, 0, 0, 4, 0)
+	montage.set_track_muted(&m, muted, true)
+
+	clips := montage.to_export_audio(m, {true, false, true})
+	defer delete(clips)
+	Want :: struct {
+		at, in_secs, length, fade_in, fade_out: f64,
+	}
+	want := []Want{{2, 1, 2, 1, 0}, {4, 7, 2, 0, 1}, {6, 0, 2, 0, 0}}
+	if !testing.expect_value(t, len(clips), len(want)) {
+		return
+	}
+	for w, i in want {
+		c := clips[i]
+		testing.expectf(
+			t,
+			c.at_secs == w.at && c.in_secs == w.in_secs && c.length_secs == w.length &&
+			c.fade_in_secs == w.fade_in && c.fade_out_secs == w.fade_out && c.volume == 0.5 && c.path == "song.mp3",
+			"piece %d: got %v, expected %v",
+			i,
+			c,
+			w,
+		)
+	}
+
+	// With every part there, the first clip stays whole.
+	whole := montage.to_export_audio(m, {true, true, true})
+	defer delete(whole)
+	if testing.expect(t, len(whole) >= 1) {
+		testing.expect(t, whole[0].at_secs == 2 && whole[0].length_secs == 8 && whole[0].fade_out_secs == 1)
+	}
+}
+
+@(test)
+montage_clone_is_deep :: proc(t: ^testing.T) {
+	m: montage.Montage
+	montage.montage_init(&m)
+	defer montage.montage_destroy(&m)
+	part := montage.add_part(&m, 0, 4_000, "a")
+	track := montage.add_track(&m)
+	song := montage.Audio_Source{path = "song.mp3", filename = "song.mp3", serve_name = "u_song.mp3"}
+	clip := montage.add_audio_clip(&m, track, song, 0, 0, 3, 0)
+
+	copy := montage.montage_clone(m)
+	montage.set_label(&m, part, "changed")
+	montage.trim_audio_clip(&m, clip, .End, 1)
+	montage.remove_track(&m, track)
+	testing.expect_value(t, copy.parts[0].label, "a")
+	if testing.expect_value(t, len(copy.tracks), 1) {
+		testing.expect_value(t, copy.tracks[0].clips[0].length_secs, 3.0)
+		testing.expect_value(t, copy.tracks[0].clips[0].source.path, "song.mp3")
+	}
+	montage.montage_destroy(&copy)
 }
