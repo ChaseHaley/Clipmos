@@ -1,8 +1,8 @@
 package main
 
 // The event ribbon (WORK-661): after a jump key (Ctrl+Left/Right, H, L) it names the event the jump went to,
-// between the events before and after it, in a strip along the bottom of the video: just above the timeline
-// when the timeline shows, else at the bottom of the screen. It shows until the playhead is
+// between the events before and after it, in a strip at the bottom of the video. In fullscreen it rides above
+// the dock while the dock shows, else sits at the bottom of the screen. It shows until the playhead is
 // EVENT_RIBBON_AFTER_MS past the event, fading over the last EVENT_RIBBON_FADE_MS, or leaves the event's
 // lead-in.
 
@@ -17,7 +17,7 @@ import "clipmos:events"
 EVENT_RIBBON_AFTER_MS :: 1500
 @(private = "file")
 EVENT_RIBBON_FADE_MS :: 500
-// How far the ribbon stays from the timeline or the screen's bottom, and from the video's sides, in DIPs.
+// How far the ribbon stays above the bottom it is given, and from the video's sides, in DIPs.
 @(private = "file")
 EVENT_RIBBON_MARGIN :: 12
 @(private = "file")

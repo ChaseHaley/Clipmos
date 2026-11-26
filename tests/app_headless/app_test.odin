@@ -346,9 +346,9 @@ event_jumps :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	testing.expectf(t, a.viewer.event_ms == times[3], "%s: H went to %d, want %d", name, a.viewer.event_ms, times[3])
 }
 
-// L from just after round 3's start jumps before its ACE and the ribbon names it: above the timeline in the
-// window, then at the bottom of the screen in fullscreen with the dock hidden. The windowed one is captured
-// as <name>_windowed.
+// L from just after round 3's start jumps before its ACE and the ribbon names it: at the bottom of the video
+// in the window, then at the bottom of the screen in fullscreen with the dock hidden. The windowed one is
+// captured as <name>_windowed.
 @(private = "file")
 event_ribbon :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	app.viewer_set_playing(a, false)
@@ -363,8 +363,11 @@ event_ribbon :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	ribbon := a.event_ribbon.rect
 	shown := a.event_ribbon.event_ms == base + 9500 && ribbon.height > 0
 	if !testing.expectf(t, shown, "%s: no ribbon for the ACE", name) {return}
-	above := ribbon.y + ribbon.height <= a.timeline.track.y
-	testing.expectf(t, above, "%s: ribbon %v is not above the timeline %v", name, ribbon, a.timeline.track)
+	box := a.viewer.box
+	video_bottom := box.y + box.height
+	inside := ribbon.y >= box.y && ribbon.y + ribbon.height <= video_bottom
+	low := ribbon.y + ribbon.height >= video_bottom - 40 * a.scale
+	testing.expectf(t, inside && low, "%s: ribbon %v is not at the bottom of the video %v", name, ribbon, box)
 	capture(t, a, fmt.tprintf("%s_windowed", name))
 
 	a.config.fullscreen_dock_pinned = false
