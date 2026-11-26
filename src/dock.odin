@@ -236,7 +236,7 @@ dock_controls_row :: proc(a: ^App, r: Rect) {
 	has_media := has_current || viewer_previewing(a)
 	modal := modal_open(a)
 
-	export_label, export_short := "Export Clip", "Export"
+	export_label, export_short := "Export clip", "Export"
 	if a.jobs.busy && a.jobs.kind == .Export_Clip {
 		verb := "Copying" if a.jobs.target == .Copy else "Exporting"
 		export_label = fmt.tprintf("%s... %d%%", verb, int(math.round(a.jobs.fraction * 100)))
@@ -257,13 +257,14 @@ dock_controls_row :: proc(a: ^App, r: Rect) {
 		left_w = (3 + skips) * h + (3 + skips) * gap + h
 		if f < .Volume_Popup {left_w += slider_w}
 		if f < .No_Speed {left_w += gap + dock_speed_width(a)}
-		quality_w = export_quality_width(a, f >= .Short_Quality)
-		middle_w = 5 * gap + h + quality_w
+		quality_w = export_quality_width(a)
+		middle_w = 5 * gap + quality_w
 		if f >= .Icons {
-			middle_w += h + button_width(a, export_short, .Scissors, .Hero)
+			middle_w += 2 * h + button_width(a, export_short, .Scissors, .Hero)
 			right_w = h
 		} else {
-			middle_w += button_width(a, "Bookmark", .Bookmark) + button_width(a, export_label, .Scissors, .Hero)
+			middle_w += button_width(a, "Bookmark", .Bookmark) + button_width(a, "Copy clip", .Copy)
+			middle_w += button_width(a, export_label, .Scissors, .Hero)
 			right_w = button_width(a, "Add to Editor", .Plus, .Primary)
 		}
 		start, end := dock_range_labels(f)
@@ -320,8 +321,15 @@ dock_controls_row :: proc(a: ^App, r: Rect) {
 	_ = cut_left(&middle, gap)
 	export_enabled := !jobs_busy(a) && range_valid(a) && !modal
 	copy_tip := "Copy the clip to the clipboard (Ctrl+C)"
-	if icon_button(a, id_of("dock.copy"), cut_left(&middle, h), .Copy, copy_tip, export_enabled) {
-		jobs_export_clip(a, .Copy)
+	if fold >= .Icons {
+		if icon_button(a, id_of("dock.copy"), cut_left(&middle, h), .Copy, copy_tip, export_enabled) {
+			jobs_export_clip(a, .Copy)
+		}
+	} else {
+		copy_r := cut_left(&middle, button_width(a, "Copy clip", .Copy))
+		if button(a, id_of("dock.copy"), copy_r, "Copy clip", .Normal, .Copy, export_enabled, tooltip = copy_tip) {
+			jobs_export_clip(a, .Copy)
+		}
 	}
 	_ = cut_left(&middle, gap)
 	label := export_short if fold >= .Icons else export_label
@@ -331,7 +339,7 @@ dock_controls_row :: proc(a: ^App, r: Rect) {
 		jobs_export_clip(a, .Save)
 	}
 	_ = cut_left(&middle, gap)
-	export_quality_button(a, id_of("dock.quality"), cut_left(&middle, quality_w), fold >= .Short_Quality, !modal)
+	export_quality_button(a, id_of("dock.quality"), cut_left(&middle, quality_w), !modal)
 }
 
 // How far the dock's controls row is folded to fit, least first; each step keeps the ones before it.
@@ -339,11 +347,9 @@ dock_controls_row :: proc(a: ^App, r: Rect) {
 Dock_Fold :: enum {
 	// Everything at full size.
 	None,
-	// The quality picker drops its "Quality: " prefix.
-	Short_Quality,
 	// The volume slider folds into the speaker button's popup.
 	Volume_Popup,
-	// Bookmark and Add to Editor become icons, and Export Clip becomes Export.
+	// Bookmark, Copy clip and Add to Editor become icons, and Export clip becomes Export.
 	Icons,
 	// Start clip and End clip become Start and End.
 	Short_Range,
@@ -365,7 +371,7 @@ dock_range_labels :: proc(fold: Dock_Fold) -> (start, end: string) {
 dock_speed_width :: proc(a: ^App) -> f32 {
 	w: f32
 	for speed in VIEWER_SPEEDS {
-		w = max(w, button_width(a, fmt.tprintf("%gx", speed), .Down))
+		w = max(w, button_width(a, fmt.tprintf("%gx", speed), .Gauge))
 	}
 	return w
 }
@@ -418,7 +424,7 @@ dock_transport :: proc(a: ^App, row: ^Rect, fold: Dock_Fold, has_media: bool) {
 	speed_r := cut_left(row, speed_w)
 	label := fmt.tprintf("%gx", viewer_speed(a))
 	tip := "Playback speed ([ / ])"
-	if button(a, id_of("dock.speed_menu"), speed_r, label, .Normal, .Down, selected = a.menu.speed_open,
+	if button(a, id_of("dock.speed_menu"), speed_r, label, .Normal, .Gauge, selected = a.menu.speed_open,
 		   tooltip = tip) {
 		speed_menu_toggle(a, speed_r)
 	}
