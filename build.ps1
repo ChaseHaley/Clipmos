@@ -19,7 +19,13 @@ param(
     [switch] $Release,
 
     # The Cosmos checkout to build against instead of the one tools/cosmos.ps1 finds.
-    [string] $Cosmos
+    [string] $Cosmos,
+
+    # Runs the task on this branch's worktree, made beside the main checkout when the branch has none.
+    [string] $Branch,
+
+    # Arguments for the app that run starts, such as '--data-dir=<dir>','--videos-dir=<dir>'.
+    [string[]] $AppArgs
 )
 
 $ErrorActionPreference = 'Stop'
@@ -27,6 +33,57 @@ Set-Location $PSScriptRoot
 if ($TestNames -and ($Task -ne 'test' -or -not $Package)) { throw 'TestNames requires test and a package.' }
 if ($Package -and $Task -ne 'test') { throw 'Package requires test.' }
 if ($Release -and $Task -notin @('build', 'run')) { throw 'Release requires build or run.' }
+if ($AppArgs -and $Task -ne 'run') { throw 'AppArgs requires run.' }
+
+# Starts the app at $Exe with $AppArgs and exits with its exit code. PowerShell does not wait for a
+# Windows-subsystem executable it starts directly; piping its output makes it wait, so the exit code is the
+# app's in both modes.
+function Start-App([string] $Exe) {
+    if ($Release) { & $Exe @AppArgs | Out-Host } else { & $Exe @AppArgs }
+    exit $LASTEXITCODE
+}
+
+# The worktree that has branch $Name checked out. A branch without one gets a new worktree beside the main
+# checkout, named after that checkout's folder and the last part of the branch name:
+# clipping-flat-button-hover for feat/flat-button-hover.
+function Get-BranchWorktree([string] $Name) {
+    $lines = @(& git worktree list --porcelain)
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot list the git worktrees.' }
+    $main, $path = $null, $null
+    foreach ($line in $lines) {
+        if ($line -like 'worktree *') {
+            $path = $line.Substring('worktree '.Length)
+            if (-not $main) { $main = $path }
+        } elseif ($line -eq "branch refs/heads/$Name") {
+            return (Resolve-Path -LiteralPath $path).Path
+        }
+    }
+    & git rev-parse --verify --quiet "refs/heads/$Name" | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "There is no branch $Name." }
+    $target = Join-Path (Split-Path $main -Parent) "$(Split-Path $main -Leaf)-$(($Name -split '/')[-1])"
+    if (Test-Path -LiteralPath $target) { throw "$target exists but does not hold $Name." }
+    & git worktree add $target $Name | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "Cannot make a worktree for $Name at $target." }
+    return (Resolve-Path -LiteralPath $target).Path
+}
+
+# Another branch builds with its own build.ps1, which may predate options of this one, so only the options
+# every version takes are passed on; run builds there and starts the app from here, with $AppArgs.
+if ($Branch) {
+    $worktree = Get-BranchWorktree $Branch
+    if ($worktree -ne $PSScriptRoot) {
+        $forward = @(if ($Task -eq 'run') { 'build' } else { $Task })
+        if ($Package) { $forward += $Package }
+        if ($TestNames) { $forward += '-TestNames', $TestNames }
+        if ($PSBoundParameters.ContainsKey('TestTimeoutSeconds')) { $forward += '-TestTimeoutSeconds', $TestTimeoutSeconds }
+        if ($Release) { $forward += '-Release' }
+        if ($Cosmos) { $forward += '-Cosmos', (Resolve-Path -LiteralPath $Cosmos).Path }
+        Write-Host "Using $Branch at $worktree"
+        & pwsh -NoProfile -File (Join-Path $worktree 'build.ps1') @forward
+        if ($LASTEXITCODE -ne 0 -or $Task -ne 'run') { exit $LASTEXITCODE }
+        Start-App (Join-Path $worktree 'build/clipmos.exe')
+    }
+}
 
 # Clipmos builds on Cosmos, the owner's framework for his family of apps, always against the checkout
 # tools/cosmos.ps1 finds as it stands.
@@ -169,10 +226,7 @@ switch ($Task) {
     }
     'run' {
         Build-App
-        # PowerShell does not wait for a Windows-subsystem executable it starts directly; piping its
-        # output makes it wait, so the exit code below is the app's in both modes.
-        if ($Release) { & build/clipmos.exe | Out-Host } else { & build/clipmos.exe }
-        exit $LASTEXITCODE
+        Start-App 'build/clipmos.exe'
     }
     'test' {
         . "$cosmosRoot/tools/test-budget.ps1"

@@ -25,7 +25,9 @@ packages live in `src/<name>` (`clipmos:<name>`). Tests live in `tests/<name>`; 
 whose name ends in `_headless` run on Cosmos's headless platform, and `tests/support`
 holds shared test helpers such as the fake OBS server. Developer tools live in `tools`.
 Use `./build.ps1 check`, `build`, `run` and `test` (with `pwsh`). For desktop testing
-without touching real data, run `build/clipmos.exe --data-dir=<dir> --videos-dir=<dir>`.
+without touching real data, run `build/clipmos.exe --data-dir=<dir> --videos-dir=<dir>`,
+or `./build.ps1 run -AppArgs '--data-dir=<dir>','--videos-dir=<dir>'`. Add
+`-Branch <name>` to run any task on that branch's worktree, made when it has none.
 
 The Tauri prototype this app replaced is kept only by the `tauri-reference` tag. Its
 features and layout were ported; the look and feel comes from Cosmos `ui` and the
