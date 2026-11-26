@@ -14,7 +14,8 @@ import app "../../src"
 // The Buffer view's setup checklist: the pure evaluation of every combination that decides a row, and the
 // empty viewer on the headless platform without services, whose disk checks the test sets itself: the
 // checklist shows on a fresh machine and fits the viewer at the minimum window size, its buttons open OBS's
-// download page and Settings, and the "Armed & waiting" card returns once every check is ready.
+// download page and Settings, an OBS that has run offers the separate Clipmos profile, ticked, and the
+// "Armed & waiting" card returns once every check is ready.
 
 // A fresh machine: nothing installed or set up, CS2 watched but its cfg never installed.
 @(private = "file")
@@ -108,6 +109,12 @@ obs_connection_offers_the_fitting_action :: proc(t: ^testing.T) {
 	testing.expect_value(t, states[.Obs_Connection], app.Setup_State.Needed)
 	row := app.setup_row(.Obs_Connection, states[.Obs_Connection], inputs, "")
 	testing.expect_value(t, row.actions[0], app.Setup_Action.Set_Up_Obs)
+	// A new OBS always gets the Clipmos profile, so only one that has run offers the choice.
+	testing.expect(t, !row.profile_choice, "a new OBS offers the profile choice")
+	inputs.obs_has_run = true
+	row = app.setup_row(.Obs_Connection, app.setup_checks_evaluate(inputs)[.Obs_Connection], inputs, "")
+	testing.expect(t, row.profile_choice, "an OBS that has run offers no profile choice")
+	inputs.obs_has_run = false
 	// Closed but set up: the recorder connects once a game starts.
 	inputs.websocket_ready = true
 	testing.expect_value(t, app.setup_checks_evaluate(inputs)[.Obs_Connection], app.Setup_State.Ok)
@@ -174,6 +181,18 @@ run :: proc(t: ^testing.T, root: string) {
 	urls := platform.opened_urls()
 	testing.expect(t, len(urls) == 1 && urls[0] == app.SETUP_OBS_DOWNLOAD_URL, "Download opened no page")
 
+	// OBS installed and used before: Set Up OBS with the separate Clipmos profile ticked, inside the viewer.
+	a.setup.obs_installed, a.setup.obs_has_run = true, true
+	pump(a, 2)
+	choice, drawn := region(a, "setup.profile_choice")
+	if !testing.expect(t, drawn, "no profile choice") {return}
+	testing.expect(t, a.setup.buttons[.Set_Up_Obs].width > 0, "no Set Up OBS button")
+	inside := choice.y >= box.y && choice.y + choice.height <= box.y + box.height
+	testing.expectf(t, inside, "the profile choice %v lies outside the viewer %v", choice, box)
+	testing.expect(t, !a.setup.own_profile, "the separate profile is not the default")
+	click(a, choice)
+	testing.expect(t, a.setup.own_profile, "unticking kept the separate profile")
+
 	// Everything ready: the "Armed & waiting" card.
 	a.setup.obs_installed, a.setup.websocket_ready, a.setup.ffmpeg_found = true, true, true
 	a.services.install.outcome, a.services.install.checked = .Installed, true
@@ -210,6 +229,15 @@ pump :: proc(a: ^app.App, frames: int) {
 		free_all(context.temp_allocator)
 		time.sleep(10 * time.Millisecond)
 	}
+}
+
+// Where the control `key` was laid out in the last frame.
+@(private = "file")
+region :: proc(a: ^app.App, key: string) -> (r: app.Rect, found: bool) {
+	for g in a.ui.regions {
+		if g.id == app.id_of(key) {return g.rect, true}
+	}
+	return
 }
 
 // Moves the pointer to the centre of `r` and clicks there with the left button.

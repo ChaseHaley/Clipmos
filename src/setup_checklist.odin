@@ -58,6 +58,8 @@ Setup_Gsi :: enum {
 Setup_Inputs :: struct {
 	// The configured OBS executable exists.
 	obs_installed:   bool,
+	// OBS has run with its settings folder (obs.has_run), so it has a profile and scenes of the user's.
+	obs_has_run:     bool,
 	// OBS's WebSocket settings file has the server on, on the configured port with the configured password.
 	websocket_ready: bool,
 	// From the recorder's snapshot: an OBS process runs, Clipmos is connected to it, the last connect or
@@ -84,23 +86,37 @@ Setup_Action :: enum {
 	Install_Gsi,
 }
 
-// The checklist's state in App: the disk checks as of `probe_at` (the next time they may run), whether the
-// last empty viewer showed the checklist, and where it laid each action's button (empty when not shown).
+/*
+The checklist's state in App: the disk checks as of `probe_at` (the next time they may run), whether the
+last empty viewer showed the checklist, and where it laid each action's button (empty when not shown).
+`own_profile` is the card's choice, for an OBS that has run, to keep recording with the user's own OBS
+profile; unticked (false), the recommended default, Set Up OBS makes the separate Clipmos profile.
+*/
 Setup_Checklist :: struct {
 	obs_installed:   bool,
+	obs_has_run:     bool,
 	websocket_ready: bool,
 	ffmpeg_found:    bool,
 	probe_at:        i64,
 	shown:           bool,
 	buttons:         [Setup_Action]Rect,
+	own_profile:     bool,
 }
 
-// A row's text and buttons. The strings are static or allocated with the temp allocator.
+// A row's text and buttons, and whether it offers the separate Clipmos profile under its detail. The
+// strings are static or allocated with the temp allocator.
 Setup_Row :: struct {
-	title:   string,
-	detail:  string,
-	actions: [2]Setup_Action,
+	title:          string,
+	detail:         string,
+	actions:        [2]Setup_Action,
+	profile_choice: bool,
 }
+
+// The profile choice's label, shown ticked for the separate Clipmos profile, and its line's height in DIPs.
+@(private = "file")
+SETUP_PROFILE_LABEL :: "Record in a separate Clipmos OBS profile"
+@(private = "file")
+SETUP_CHOICE_H :: 24
 
 @(private = "file")
 SETUP_TITLES := [Setup_Check]string {
@@ -214,7 +230,9 @@ setup_all_ready :: proc(states: [Setup_Check]Setup_State) -> bool {
 
 /*
 The title, detail and buttons of `check` in `state`; an Ok row has no detail and no buttons. `scene_name`
-names OBS's program scene in the capture warning. The detail may be allocated with the temp allocator.
+names OBS's program scene in the capture warning. Set Up OBS offers the separate Clipmos profile only for
+an OBS that has run, since setting up a new OBS always makes it. The detail may be allocated with the temp
+allocator.
 */
 setup_row :: proc(
 	check: Setup_Check,
@@ -246,6 +264,7 @@ setup_row :: proc(
 		case:
 			row.detail = "Turn on OBS's WebSocket so Clipmos can record."
 			row.actions[0] = .Set_Up_Obs
+			row.profile_choice = inputs.obs_has_run
 		}
 	case .Obs_Capture:
 		if state == .Pending {
@@ -318,7 +337,7 @@ setup_checklist_draw :: proc(a: ^App, box: Rect) -> bool {
 		if state == .Hidden {continue}
 		row := rows[check]
 		show_detail := details && row.detail != ""
-		r := cut_top(&inner, setup_row_height(a, show_detail))
+		r := cut_top(&inner, setup_row_height(a, show_detail, row.profile_choice))
 		setup_row_draw(a, rect_inset(r, 0, dp(a, SETUP_ROW_PAD)), state, row, show_detail)
 	}
 	return true
@@ -330,6 +349,7 @@ setup_inputs :: proc(a: ^App) -> Setup_Inputs {
 	s := &a.setup
 	inputs := Setup_Inputs {
 		obs_installed   = s.obs_installed,
+		obs_has_run     = s.obs_has_run,
 		websocket_ready = s.websocket_ready,
 		ffmpeg_found    = s.ffmpeg_found,
 		setup_running   = obs_setup_running(a),
@@ -366,9 +386,9 @@ setup_inputs :: proc(a: ^App) -> Setup_Inputs {
 }
 
 /*
-Runs the checks that read the disk again once `probe_at` has passed: the configured OBS executable,
-OBS's WebSocket settings file, and ffmpeg and ffprobe as process.tool_path resolves them. Without services
-(headless tests) nothing is read, and the cached values are whatever the test set.
+Runs the checks that read the disk again once `probe_at` has passed: the configured OBS executable, whether
+OBS has run, OBS's WebSocket settings file, and ffmpeg and ffprobe as process.tool_path resolves them.
+Without services (headless tests) nothing is read, and the cached values are whatever the test set.
 */
 @(private = "file")
 setup_probe :: proc(a: ^App) {
@@ -376,6 +396,8 @@ setup_probe :: proc(a: ^App) {
 	if !a.options.services || a.now_ms < s.probe_at {return}
 	s.probe_at = a.now_ms + SETUP_PROBE_EVERY_MS
 	s.obs_installed = os.is_file(a.config.obs_exe_path)
+	root, found := obs.config_root(context.temp_allocator)
+	s.obs_has_run = found && obs.has_run(root)
 	s.websocket_ready = setup_websocket_ready(a)
 	_, ffmpeg := process.find_on_path(process.tool_path(.Ffmpeg), context.temp_allocator)
 	_, ffprobe := process.find_on_path(process.tool_path(.Ffprobe), context.temp_allocator)
@@ -406,20 +428,22 @@ setup_card_height :: proc(
 	height := 2 * dp(a, SETUP_PAD) + dp(a, SETUP_HEADING_H) + dp(a, SETUP_GAP)
 	for state, check in states {
 		if state == .Hidden {continue}
-		height += setup_row_height(a, details && rows[check].detail != "")
+		height += setup_row_height(a, details && rows[check].detail != "", rows[check].profile_choice)
 	}
 	return height
 }
 
+// A row's height: its title, then its detail and its profile choice when shown.
 @(private = "file")
-setup_row_height :: proc(a: ^App, detail: bool) -> f32 {
+setup_row_height :: proc(a: ^App, detail, choice: bool) -> f32 {
 	height := 2 * dp(a, SETUP_ROW_PAD) + dp(a, SETUP_TITLE_H)
 	if detail {height += dp(a, SETUP_DETAIL_H)}
+	if choice {height += dp(a, SETUP_CHOICE_H)}
 	return height
 }
 
-// One row in `r`: the status dot, the title over the one-line detail, and the buttons on the right, which
-// a Pending row shows unavailable.
+// One row in `r`: the status dot, the title over the one-line detail and the profile choice, and the buttons
+// on the right, which a Pending row shows unavailable.
 @(private = "file")
 setup_row_draw :: proc(a: ^App, r: Rect, state: Setup_State, row: Setup_Row, show_detail: bool) {
 	pal := palette(a)
@@ -443,6 +467,14 @@ setup_row_draw :: proc(a: ^App, r: Rect, state: Setup_State, row: Setup_Row, sho
 	_ = cut_left(&content, size + dp(a, SETUP_DOT_GAP))
 	text(a, cut_top(&content, title_h), row.title, .Body, pal.text)
 	if show_detail {text(a, cut_top(&content, dp(a, SETUP_DETAIL_H)), row.detail, .Small, pal.muted)}
+	if row.profile_choice {
+		separate := !a.setup.own_profile
+		choice := cut_top(&content, dp(a, SETUP_CHOICE_H))
+		if checkbox(a, id_of("setup.profile_choice"), choice, SETUP_PROFILE_LABEL, &separate) {
+			a.setup.own_profile = !separate
+			a.dirty = true
+		}
+	}
 }
 
 @(private = "file")
@@ -472,8 +504,9 @@ setup_action_run :: proc(a: ^App, action: Setup_Action) {
 	case .Locate_Obs:
 		settings_open(a)
 	case .Set_Up_Obs:
+		// A new OBS gets the Clipmos profile whatever the choice (obs_setup_run), and its row offers none.
 		quality := recording_quality_from_name(a.config.obs_recording_quality)
-		obs_setup_run(a, a.config.use_clipmos_obs_profile, quality)
+		obs_setup_run(a, !a.setup.own_profile, quality)
 	case .Connect_Obs:
 		// The button shows only while OBS is not connected, so the toggle connects.
 		services_connect_toggle(a)
