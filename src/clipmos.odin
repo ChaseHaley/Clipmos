@@ -4,6 +4,7 @@
 package main
 
 import "base:runtime"
+import "core:math"
 import "core:os"
 import "core:log"
 import "core:thread"
@@ -48,8 +49,6 @@ RIGHT_RAIL_WIDTH :: 276
 CENTER_PADDING_X :: 10
 @(private)
 CENTER_PADDING_Y :: 8
-@(private = "file")
-CENTER_GAP :: 8
 @(private)
 DOCK_HEIGHT :: 128
 
@@ -547,31 +546,35 @@ app_show :: proc(a: ^App) {
 	a.dirty = true
 }
 
-// Where the window's parts go this frame, in pixels.
+// Where the window's floating islands go this frame, in pixels.
 @(private = "file")
 App_Layout :: struct {
-	topbar, body:            Rect,
-	left, right, video, dock: Rect,
-	dividers:                [3]Rect,
+	topbar, body:                  Rect,
+	left, right_montage, right_lists: Rect,
+	video, dock:                   Rect,
 }
 
-// Splits the window: the topbar over the body; in the Buffer view the body holds the left rail, the
-// centre column (the video slot over the timeline dock) and the right rail, with hairlines between them.
+// Splits the window into inset floating islands: the topbar pills over the body; in the Buffer view the body
+// holds the left Sessions island, the centre column (unobstructed video over the timeline dock island) and
+// the right rail's two stacked islands (Montage & Speed over Events / Clips).
 @(private = "file")
 app_layout :: proc(a: ^App) -> (l: App_Layout) {
-	rest := Rect{0, 0, f32(a.width), f32(a.height)}
-	hairline := max(1, dp(a, 1))
-	l.topbar = cut_top(&rest, dp(a, TOPBAR_HEIGHT) - hairline)
-	l.dividers[0] = cut_top(&rest, hairline)
+	gap := dp(a, ISLAND_GAP)
+	rest := rect_inset(Rect{0, 0, f32(a.width), f32(a.height)}, gap, gap)
+	l.topbar = cut_top(&rest, dp(a, TOPBAR_HEIGHT))
+	_ = cut_top(&rest, gap)
 	l.body = rest
 	l.left = cut_left(&rest, dp(a, LEFT_RAIL_WIDTH))
-	l.dividers[1] = cut_left(&rest, hairline)
-	l.right = cut_right(&rest, dp(a, RIGHT_RAIL_WIDTH))
-	l.dividers[2] = cut_right(&rest, hairline)
-	center := rect_inset(rest, dp(a, CENTER_PADDING_X), dp(a, CENTER_PADDING_Y))
-	l.dock = cut_bottom(&center, dp(a, DOCK_HEIGHT))
-	_ = cut_bottom(&center, dp(a, CENTER_GAP))
-	l.video = center
+	_ = cut_left(&rest, gap)
+	right := cut_right(&rest, dp(a, RIGHT_RAIL_WIDTH))
+	_ = cut_right(&rest, gap)
+	montage_h := math.round((right.height - gap) * RIGHT_RAIL_MONTAGE_SHARE)
+	l.right_montage = cut_top(&right, montage_h)
+	_ = cut_top(&right, gap)
+	l.right_lists = right
+	l.dock = cut_bottom(&rest, dp(a, DOCK_HEIGHT))
+	_ = cut_bottom(&rest, gap)
+	l.video = rest
 	return
 }
 
@@ -587,7 +590,7 @@ app_build :: proc(a: ^App) {
 	if a.mode == .Buffer && a.fullscreen.on {
 		fullscreen_draw(a, full)
 	} else {
-		app_build_windowed(a)
+		app_build_windowed(a, full)
 	}
 	layer_push(a, full)
 	thumbnail_draw(a)
@@ -600,29 +603,41 @@ app_build :: proc(a: ^App) {
 	overlays_draw(a)
 }
 
-// The windowed views: the topbar over the mode's body, with the Buffer view's rails and dividers.
+// The windowed views: the ambient video glow behind the window, then the floating glass topbar pills and
+// workspace islands.
 @(private = "file")
-app_build_windowed :: proc(a: ^App) {
+app_build_windowed :: proc(a: ^App, full: Rect) {
 	l := app_layout(a)
 	p := palette(a)
-	fill(a, l.topbar, p.surface)
-	fill(a, l.dividers[0], p.border)
-	switch a.mode {
-	case .Buffer:
-		fill(a, l.left, p.surface)
-		fill(a, l.right, p.surface)
-		fill(a, l.dividers[1], p.border)
-		fill(a, l.dividers[2], p.border)
-	case .Editor:
-	}
+	glass_backdrop(a, full)
 	topbar_draw(a, l.topbar)
 	switch a.mode {
 	case .Buffer:
-		left_rail_draw(a, l.left)
+		{
+			raised := p.surface_raised
+			p.surface_raised = rail_alpha(p.text, GLASS_CARD_ALPHA)
+			defer p.surface_raised = raised
+			glass_island(a, l.left)
+			left_rail_content(a, l.left)
+		}
 		viewer_draw(a, l.video)
 		toast_area_set(a, l.video)
-		dock_draw(a, l.dock)
-		right_rail_draw(a, l.right)
+		{
+			track := p.track
+			p.track = GLASS_TRACK
+			defer p.track = track
+			glass_island(a, l.dock)
+			dock_content(a, l.dock)
+		}
+		{
+			raised := p.surface_raised
+			p.surface_raised = rail_alpha(p.text, GLASS_CARD_ALPHA)
+			defer p.surface_raised = raised
+			glass_island(a, l.right_montage)
+			glass_island(a, l.right_lists)
+			right_rail_montage(a, l.right_montage)
+			right_rail_lists(a, l.right_lists)
+		}
 		event_ribbon_draw(a, a.viewer.box, a.viewer.box.y + a.viewer.box.height)
 	case .Editor:
 		editor_draw(a, l.body)
@@ -635,8 +650,9 @@ app_build_windowed :: proc(a: ^App) {
 @(private = "file")
 app_editor_toast_area :: proc(a: ^App, body: Rect) -> Rect {
 	if len(a.montage.parts) == 0 {return body}
-	inner := rect_inset(body, dp(a, EDITOR_PAD_X), dp(a, EDITOR_PAD_Y))
-	_ = cut_bottom(&inner, dp(a, EDITOR_TIMELINE_H) + dp(a, EDITOR_GAP) + dp(a, EDITOR_TRANSPORT_H))
-	_ = cut_right(&inner, dp(a, EDITOR_INSPECTOR_W) + dp(a, EDITOR_GAP))
+	inner := body
+	gap := dp(a, ISLAND_GAP)
+	_ = cut_bottom(&inner, dp(a, EDITOR_TIMELINE_H) + gap + dp(a, EDITOR_TRANSPORT_H) + gap)
+	_ = cut_right(&inner, dp(a, EDITOR_INSPECTOR_W) + gap)
 	return inner
 }

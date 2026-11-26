@@ -104,21 +104,20 @@ editor_selection_fix :: proc(a: ^App) {
 }
 
 editor_draw :: proc(a: ^App, r: Rect) {
-	pal := palette(a)
-	fill(a, r, pal.window)
 	editor_selection_fix(a)
 	if len(a.montage.parts) == 0 {
 		editor_empty_draw(a, r)
 		return
 	}
 	editor_keys(a)
-	body := rect_inset(r, dp(a, EDITOR_PAD_X), dp(a, EDITOR_PAD_Y))
+	body := r
+	gap := dp(a, ISLAND_GAP)
 	timeline := cut_bottom(&body, dp(a, EDITOR_TIMELINE_H))
-	_ = cut_bottom(&body, dp(a, EDITOR_GAP))
+	_ = cut_bottom(&body, gap)
 	transport := cut_bottom(&body, dp(a, EDITOR_TRANSPORT_H))
-	_ = cut_bottom(&body, dp(a, EDITOR_GAP))
+	_ = cut_bottom(&body, gap)
 	inspector := cut_right(&body, dp(a, EDITOR_INSPECTOR_W))
-	_ = cut_right(&body, dp(a, EDITOR_GAP))
+	_ = cut_right(&body, gap)
 	editor_preview_draw(a, body)
 	editor_inspector_draw(a, inspector)
 	editor_transport_draw(a, transport)
@@ -236,8 +235,7 @@ editor_empty_draw :: proc(a: ^App, r: Rect) {
 	w := min(dp(a, 420), r.width - dp(a, 2 * EDITOR_PAD_X))
 	h := dp(a, 168)
 	card := Rect{r.x + (r.width - w) / 2, r.y + (r.height - h) / 2, w, h}
-	fill(a, card, pal.surface, ui.RADIUS_OVERLAY * a.scale)
-	stroke(a, card, pal.border, ui.RADIUS_OVERLAY * a.scale)
+	glass_island(a, card)
 	inner := rect_inset(card, dp(a, 20), dp(a, 18))
 	text(a, cut_top(&inner, dp(a, 24)), "Montage Editor is empty", .Title, pal.text, .Center)
 	_ = cut_top(&inner, dp(a, 8))
@@ -260,7 +258,8 @@ editor_empty_draw :: proc(a: ^App, r: Rect) {
 editor_transport_draw :: proc(a: ^App, r: Rect) {
 	e := &a.editor
 	pal := palette(a)
-	row := r
+	glass_island(a, r)
+	row := rect_inset(r, dp(a, 10), 0)
 	row.y += (r.height - dp(a, EDITOR_ROW_H)) / 2
 	row.height = dp(a, EDITOR_ROW_H)
 	gap := dp(a, EDITOR_GAP)
@@ -371,8 +370,10 @@ editor_exported_secs :: proc(a: ^App) -> f64 {
 editor_inspector_draw :: proc(a: ^App, r: Rect) {
 	e := &a.editor
 	pal := palette(a)
-	fill(a, r, pal.surface, ui.RADIUS_CONTROL * a.scale)
-	stroke(a, r, pal.border, ui.RADIUS_CONTROL * a.scale)
+	raised := pal.surface_raised
+	pal.surface_raised = rail_alpha(pal.text, GLASS_CARD_ALPHA)
+	defer pal.surface_raised = raised
+	glass_island(a, r)
 	inner := rect_inset(r, dp(a, 12), dp(a, 10))
 	gap := dp(a, EDITOR_GAP)
 	small_gap := dp(a, 4)

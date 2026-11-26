@@ -24,8 +24,7 @@ EDITOR_VOLUME_STEP :: 0.05
 // all three lanes. Clicking or dragging anywhere in the lanes seeks; clicking a block also selects it.
 editor_timeline_draw :: proc(a: ^App, r: Rect) {
 	pal := palette(a)
-	fill(a, r, pal.surface, ui.RADIUS_CONTROL * a.scale)
-	stroke(a, r, pal.border, ui.RADIUS_CONTROL * a.scale)
+	glass_island(a, r)
 	inner := rect_inset(r, dp(a, 10), dp(a, 8))
 	heads := cut_left(&inner, dp(a, EDITOR_TRACK_HEAD_W))
 	_ = cut_left(&inner, dp(a, 10))
@@ -53,8 +52,8 @@ editor_timeline_draw :: proc(a: ^App, r: Rect) {
 	background := interact(a, id_of("editor.lanes"), lanes)
 	if editor_lane_seek(a, background, lanes, total) {held = true}
 
-	fill(a, video, pal.window, ui.RADIUS_CONTROL * a.scale)
-	fill(a, audio, pal.window, ui.RADIUS_CONTROL * a.scale)
+	fill(a, video, GLASS_TRACK, ui.RADIUS_CONTROL * a.scale)
+	fill(a, audio, GLASS_TRACK, ui.RADIUS_CONTROL * a.scale)
 	if editor_video_lane_draw(a, video, total) {held = true}
 	editor_audio_lane_draw(a, audio, total)
 	editor_music_lane_draw(a, music, total)

@@ -10,9 +10,10 @@ import "cosmos:render"
 import "cosmos:ui"
 
 // Topbar metrics in DIPs (spec-buffer-ui 1).
-TOPBAR_PAD :: 12
-TOPBAR_GAP :: 8
+TOPBAR_PAD :: 8
+TOPBAR_GAP :: 7
 TOPBAR_RIGHT_GAP :: 7
+TOPBAR_PILL_GAP :: 10
 TOPBAR_CONTROL :: 26
 TOPBAR_SEGMENT_PAD :: 2
 TOPBAR_BRAND_ICON :: 16
@@ -50,71 +51,40 @@ topbar_init :: proc(a: ^App) {}
 topbar_destroy :: proc(a: ^App) {}
 
 /*
-The window chrome row: the brand, which opens the app menu, Buffer/Editor switch, Auto-Record toggle, OBS
-status, Connect and Record on the left; buffer stats, CS2 GSI status, the GSI installer and the settings gear
-on the right. While a modal is open its controls still draw but do not act.
+The floating topbar: three frosted-glass pills when the window has room — brand and Buffer/Editor switch on
+the left, Auto-Record and OBS controls in the centre, and buffer stats, CS2 GSI and Settings on the right —
+or one unified glass bar when narrow. While a modal is open its controls still draw but do not act.
 */
 topbar_draw :: proc(a: ^App, r: Rect) {
 	pal := palette(a)
-	fill(a, r, pal.surface)
-	line_h(a, r.x, r.x + r.width, r.y + r.height - 1, pal.border)
 	live := !modal_open(a)
 	h := dp(a, TOPBAR_CONTROL)
-	y := r.y + dp(a, (38 - TOPBAR_CONTROL) / 2)
+	y := r.y + math.round((r.height - h) / 2)
+	pad_x := dp(a, TOPBAR_PAD)
 	gap := dp(a, TOPBAR_GAP)
-	x := r.x + dp(a, TOPBAR_PAD)
+	right_gap := dp(a, TOPBAR_RIGHT_GAP)
+	pill_gap := dp(a, TOPBAR_PILL_GAP)
 
-	// Brand: the app icon and name, one button that opens the app menu.
+	// Measure the left pill: Brand + Buffer | Editor (N).
 	tb := &a.topbar
 	icon := dp(a, TOPBAR_BRAND_ICON)
 	icon_gap, inset := dp(a, TOPBAR_BRAND_GAP), dp(a, TOPBAR_BRAND_INSET)
 	brand_w := text_width(a, "Clipmos", .Strong)
-	brand := Rect{x - inset, y, inset + icon + icon_gap + brand_w + inset, h}
-	brand_clicked, face, _ := button_face(a, id_of("topbar.brand"), brand, .Ghost, selected = tb.menu_open)
-	if brand_clicked && live {
-		open := !tb.menu_open
-		timeline_menu_close(a)
-		a.export_quality.open = false
-		tb.menu_open = open
-	}
-	tb.menu_anchor, tb.menu_seen = brand, true
-	topbar_icon_draw(a, {face.x + inset, math.round(face.y + (face.height - icon) / 2), icon, icon})
-	text(a, {face.x + inset + icon + icon_gap, face.y, brand_w, face.height}, "Clipmos", .Strong, pal.text)
-	x = brand.x + brand.width + gap
-
-	// Buffer | Editor (N).
-	pad := dp(a, TOPBAR_SEGMENT_PAD)
+	brand_btn_w := inset + icon + icon_gap + brand_w + inset
+	seg_pad := dp(a, TOPBAR_SEGMENT_PAD)
 	editor_label := fmt.tprintf("Editor (%d)", len(a.montage.parts))
 	buffer_w := button_width(a, "Buffer", .None, .Segment)
 	editor_w := button_width(a, editor_label, .None, .Segment)
-	fill(a, {x, y, buffer_w + editor_w + pad * 3, h}, pal.window, ui.RADIUS_CONTROL * a.scale)
-	inner := Rect{x + pad, y + pad, buffer_w, h - pad * 2}
-	if button(a, id_of("topbar.mode.buffer"), inner, "Buffer", .Segment, selected = a.mode == .Buffer) {
-		if live && a.mode != .Buffer {app_set_mode(a, .Buffer)}
-	}
-	inner.x += buffer_w + pad
-	inner.width = editor_w
-	if button(a, id_of("topbar.mode.editor"), inner, editor_label, .Segment, selected = a.mode == .Editor) {
-		if live && a.mode != .Editor {app_set_mode(a, .Editor)}
-	}
-	x += buffer_w + editor_w + pad * 3 + gap
+	seg_w := buffer_w + editor_w + seg_pad * 3
+	left_w := pad_x + brand_btn_w + gap + seg_w + pad_x
 
-	// Auto-Record: the state comes from the config, which each toggle updates at once (E14).
+	// Measure the centre pill: Auto-Record + OBS status + Connect/Disconnect + Record/Stop.
 	auto_label := "Auto: Off"
 	if a.config.auto_record {
 		game := a.has_snapshot ? a.snapshot.detected_game : ""
 		auto_label = game != "" ? fmt.tprintf("Auto: %s", game) : "Auto: Armed"
 	}
 	auto_w := button_width(a, auto_label, .Gamepad)
-	auto_tip := "Auto-record rolling buffer whenever a watched game runs"
-	auto_rect := Rect{x, y, auto_w, h}
-	if button(a, id_of("topbar.auto"), auto_rect, auto_label, .Normal, .Gamepad, selected = a.config.auto_record,
-		   tooltip = auto_tip) && live {
-		services_set_auto(a, !a.config.auto_record)
-	}
-	x += auto_w + gap
-
-	// OBS status.
 	connected := a.has_snapshot && a.snapshot.obs.connected
 	recording := connected && a.snapshot.obs.recording
 	obs_label, obs_dot := "OBS Offline", Dot.Muted
@@ -123,46 +93,25 @@ topbar_draw :: proc(a: ^App, r: Rect) {
 	} else if connected {
 		obs_label, obs_dot = "OBS Ready", .Ok
 	}
-	obs_tip := a.has_snapshot ? a.snapshot.obs.last_error : ""
 	obs_w := pill_width(a, obs_label, obs_dot)
-	pill(a, {x, y, obs_w, h}, obs_label, obs_dot, obs_tip)
-	x += obs_w + gap
-
-	// Connect / Disconnect.
 	connect_label, connect_glyph := "Connect OBS", Glyph.Unplug
 	if connected {connect_label, connect_glyph = "Disconnect", .Plug}
 	connect_w := button_width(a, connect_label, connect_glyph)
-	connect_rect := Rect{x, y, connect_w, h}
-	if button(a, id_of("topbar.connect"), connect_rect, connect_label, .Normal, connect_glyph,
-		   enabled = a.recorder_running) && live {
-		services_connect_toggle(a)
-	}
-	x += connect_w + gap
-
-	// Record / Stop, only while OBS is connected (E28).
 	record_label, record_glyph, record_kind := "Record", Glyph.Record, Button_Kind.Primary
 	if recording {record_label, record_glyph, record_kind = "Stop", .Stop, .Danger}
 	record_w := button_width(a, record_label, record_glyph, record_kind)
-	record_rect := Rect{x, y, record_w, h}
-	if button(a, id_of("topbar.record"), record_rect, record_label, record_kind, record_glyph,
-		   enabled = connected) && live {
-		services_record_toggle(a)
-	}
+	center_w := pad_x + auto_w + gap + obs_w + gap + connect_w + gap + record_w + pad_x
 
-	// Right group, laid out from the right edge.
-	right_gap := dp(a, TOPBAR_RIGHT_GAP)
-	rx := r.x + r.width - dp(a, TOPBAR_PAD) - h
-	if icon_button(a, id_of("topbar.settings"), {rx, y, h, h}, .Gear, "Settings") && live {
-		settings_open(a)
-	}
-
-	gsi_w := button_width(a, "CS2 GSI", .Wrench)
-	rx -= right_gap + gsi_w
-	if button(a, id_of("topbar.gsi.install"), {rx, y, gsi_w, h}, "CS2 GSI", .Normal, .Wrench,
-		   tooltip = "Write CS2 GSI .cfg file") && live {
-		services_install_gsi(a)
-	}
-
+	// Measure the right pill: Buffer stats + CS2 GSI status + CS2 GSI installer + Settings gear.
+	duration_buf: [16]u8
+	total_secs, total_size, _ := services_rolling_totals(a)
+	stats := fmt.tprintf(
+		"%s / %dm · %s",
+		timeline.format_duration(total_secs, duration_buf[:]),
+		a.config.rolling_minutes,
+		topbar_format_bytes(total_size),
+	)
+	stats_w := pill_width(a, stats, .None, .Film)
 	status := a.gsi_status
 	gsi_dot := Dot.Muted
 	if status.last_packet_ms > 0 && a.now_ms - status.last_packet_ms < TOPBAR_GSI_FRESH_MS {
@@ -177,21 +126,107 @@ topbar_draw :: proc(a: ^App, r: Rect) {
 		gsi_label = fmt.tprintf("GSI :%d", status.port != 0 ? status.port : a.config.gsi_port)
 	}
 	gsi_pill_w := pill_width(a, gsi_label, gsi_dot)
-	rx -= right_gap + gsi_pill_w
-	pill(a, {rx, y, gsi_pill_w, h}, gsi_label, gsi_dot, status.bind_error)
+	gsi_w := button_width(a, "CS2 GSI", .Wrench)
+	right_w := pad_x + stats_w + right_gap + gsi_pill_w + right_gap + gsi_w + right_gap + h + pad_x
 
-	duration_buf: [16]u8
-	// The rolling buffer against its cap: kept sessions do not count.
-	total_secs, total_size, _ := services_rolling_totals(a)
-	stats := fmt.tprintf(
-		"%s / %dm · %s",
-		timeline.format_duration(total_secs, duration_buf[:]),
-		a.config.rolling_minutes,
-		topbar_format_bytes(total_size),
+	split := left_w + pill_gap + center_w + pill_gap + right_w <= r.width
+	left_x, center_x, right_x: f32
+	if split {
+		left_pill := Rect{r.x, r.y, left_w, r.height}
+		right_pill := Rect{r.x + r.width - right_w, r.y, right_w, r.height}
+		ideal_center := r.x + math.round((r.width - center_w) / 2)
+		min_center := left_pill.x + left_pill.width + pill_gap
+		max_center := right_pill.x - pill_gap - center_w
+		center_pill := Rect{clamp(ideal_center, min_center, max_center), r.y, center_w, r.height}
+		glass_island(a, left_pill)
+		glass_island(a, center_pill)
+		glass_island(a, right_pill)
+		left_x = left_pill.x + pad_x
+		center_x = center_pill.x + pad_x
+		right_x = right_pill.x + pad_x
+	} else {
+		glass_island(a, r)
+		left_x = r.x + pad_x
+		center_x = left_x + brand_btn_w + gap + seg_w + gap
+		right_x = r.x + r.width - right_w + pad_x
+	}
+
+	// Left pill controls: Brand, Buffer | Editor (N).
+	x := left_x
+	brand := Rect{x, y, brand_btn_w, h}
+	brand_clicked, face, _ := button_face(a, id_of("topbar.brand"), brand, .Ghost, selected = tb.menu_open)
+	if brand_clicked && live {
+		open := !tb.menu_open
+		timeline_menu_close(a)
+		a.export_quality.open = false
+		tb.menu_open = open
+	}
+	tb.menu_anchor, tb.menu_seen = brand, true
+	topbar_icon_draw(a, {face.x + inset, math.round(face.y + (face.height - icon) / 2), icon, icon})
+	text(a, {face.x + inset + icon + icon_gap, face.y, brand_w, face.height}, "Clipmos", .Strong, pal.text)
+	x += brand_btn_w + gap
+
+	fill(a, {x, y, seg_w, h}, GLASS_TRACK, ui.RADIUS_CONTROL * a.scale)
+	inner := Rect{x + seg_pad, y + seg_pad, buffer_w, h - seg_pad * 2}
+	if button(a, id_of("topbar.mode.buffer"), inner, "Buffer", .Segment, selected = a.mode == .Buffer) {
+		if live && a.mode != .Buffer {app_set_mode(a, .Buffer)}
+	}
+	inner.x += buffer_w + seg_pad
+	inner.width = editor_w
+	if button(a, id_of("topbar.mode.editor"), inner, editor_label, .Segment, selected = a.mode == .Editor) {
+		if live && a.mode != .Editor {app_set_mode(a, .Editor)}
+	}
+
+	// Centre pill controls: Auto-Record, OBS status, Connect/Disconnect, Record/Stop.
+	x = center_x
+	auto_tip := "Auto-record rolling buffer whenever a watched game runs"
+	auto_clicked := button(
+		a,
+		id_of("topbar.auto"),
+		{x, y, auto_w, h},
+		auto_label,
+		.Normal,
+		.Gamepad,
+		selected = a.config.auto_record,
+		tooltip = auto_tip,
 	)
-	stats_w := pill_width(a, stats, .None, .Film)
-	rx -= right_gap + stats_w
-	pill(a, {rx, y, stats_w, h}, stats, .None, "", .Film)
+	if auto_clicked && live {
+		services_set_auto(a, !a.config.auto_record)
+	}
+	x += auto_w + gap
+
+	obs_tip := a.has_snapshot ? a.snapshot.obs.last_error : ""
+	pill(a, {x, y, obs_w, h}, obs_label, obs_dot, obs_tip)
+	x += obs_w + gap
+
+	if button(a, id_of("topbar.connect"), {x, y, connect_w, h}, connect_label, .Normal, connect_glyph,
+		   enabled = a.recorder_running) && live {
+		services_connect_toggle(a)
+	}
+	x += connect_w + gap
+
+	if button(a, id_of("topbar.record"), {x, y, record_w, h}, record_label, record_kind, record_glyph,
+		   enabled = connected) && live {
+		services_record_toggle(a)
+	}
+
+	// Right pill controls: Buffer stats, CS2 GSI status, CS2 GSI install, Settings gear.
+	x = right_x
+	pill(a, {x, y, stats_w, h}, stats, .None, "", .Film)
+	x += stats_w + right_gap
+
+	pill(a, {x, y, gsi_pill_w, h}, gsi_label, gsi_dot, status.bind_error)
+	x += gsi_pill_w + right_gap
+
+	if button(a, id_of("topbar.gsi.install"), {x, y, gsi_w, h}, "CS2 GSI", .Normal, .Wrench,
+		   tooltip = "Write CS2 GSI .cfg file") && live {
+		services_install_gsi(a)
+	}
+	x += gsi_w + right_gap
+
+	if icon_button(a, id_of("topbar.settings"), {x, y, h, h}, .Gear, "Settings") && live {
+		settings_open(a)
+	}
 }
 
 // Draws the app icon in `r`, from the size that fits its pixel width, uploaded the first time it shows.

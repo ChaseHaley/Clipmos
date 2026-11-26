@@ -339,6 +339,9 @@ viewer_draw :: proc(a: ^App, slot: Rect) {
 	// Fullscreen video fills the window edge to edge, without the framed box's rounding and outline.
 	fullscreen := app_fullscreen(a)
 	radius := 0 if fullscreen else ui.RADIUS_OVERLAY * a.scale
+	if !fullscreen {
+		glow(a, box, pal.scrim, radius, dp(a, 16))
+	}
 	fill(a, box, pal.video_bg, radius)
 	media := viewer_has_media(a)
 	if media && v.source != .None && v.frame_ready && v.texture != nil && v.target_size == v.box_size {

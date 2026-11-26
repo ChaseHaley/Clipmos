@@ -434,14 +434,20 @@ editor_preview_draw :: proc(a: ^App, slot: Rect) {
 	pal := palette(a)
 	box := render.rect_fit(slot, 16.0 / 9.0)
 	ep.slot_size = {int(box.width), int(box.height)}
-	fill(a, box, pal.video_bg, ui.RADIUS_CONTROL * a.scale)
+	radius := ui.RADIUS_OVERLAY * a.scale
+	glow(a, box, pal.scrim, radius, dp(a, 16))
+	fill(a, box, pal.video_bg, radius)
 	// A click on the picture plays or pauses, as on a video site.
 	if interact(a, id_of("editor.preview"), box, .Hand).clicked {editor_toggle_play(a)}
 	index, _ := montage.locate_out(a.montage, e.out_secs)
 	covered := index >= 0 && montage.part_covered(a.montage.parts[index], services_segments(a))
 	if ep.video_ok && ep.has_frame && covered {
+		layer_push(a, box)
+		_ = render.push_layer(&a.list, box, radius)
 		_ = render.push_image(&a.list, {rect = box, uv = {0, 0, 1, 1}, key = EDITOR_VIDEO_KEY})
+		layer_pop(a)
 	}
+	stroke(a, box, pal.border, radius, 1)
 	layer_push(a, box)
 	defer layer_pop(a)
 	if ep.video_failed {

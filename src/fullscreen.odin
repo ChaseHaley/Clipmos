@@ -25,23 +25,7 @@ FULLSCREEN_GAP :: CENTER_PADDING_Y
 // The widest the floating dock grows, in DIPs; on a wider screen it is centred.
 @(private = "file")
 FULLSCREEN_DOCK_MAX :: 1280
-// The glass, matching the prototype's frosted variant: the blur of the video under an island (a standard
-// deviation in DIPs; the renderer caps it at 24 px), the saturation it adds to the blurred video's colours
-// (CSS's saturate(150%)), and how opaque the pane colour laid over it is, light enough that those colours
-// carry through.
-@(private = "file")
-FULLSCREEN_BLUR :: 24
-@(private = "file")
-FULLSCREEN_SATURATE :: 0.5
-@(private = "file")
-FULLSCREEN_GLASS_ALPHA :: 0.42
-// On the glass, the rails' cards and hovers take this faint wash of the text colour instead of the opaque
-// raised surface, so the glass shows through them too.
-@(private = "file")
-FULLSCREEN_CARD_ALPHA :: 0.07
-// On the glass, the dock's timeline viewport is a dark wash instead of the opaque pane colour.
-@(private = "file")
-FULLSCREEN_TRACK :: [4]f32{0, 0, 0, 0.28}
+// The glass constants live in glass.odin so fullscreen overlays and windowed islands share one material.
 
 Fullscreen_Panel :: enum {
 	Left,
@@ -245,19 +229,19 @@ fullscreen_islands :: proc(a: ^App, panel: Fullscreen_Panel, r: Rect) {
 	case .Left:
 		p := palette(a)
 		raised := p.surface_raised
-		p.surface_raised = rail_alpha(p.text, FULLSCREEN_CARD_ALPHA)
+		p.surface_raised = rail_alpha(p.text, GLASS_CARD_ALPHA)
 		defer p.surface_raised = raised
 		scroll := &a.rails.left_scroll
 		content := scroll.content
 		island := Rect{r.x + gap, r.y + gap, r.width - gap, r.height - 2 * gap}
 		if content > 0 {island.height = min(island.height, dp(a, RAIL_HEAD_HEIGHT) + content)}
-		fullscreen_glass(a, island)
+		glass_overlay(a, island)
 		left_rail_content(a, island)
 		if scroll.content != content {a.dirty = true}
 	case .Right:
 		p := palette(a)
 		raised := p.surface_raised
-		p.surface_raised = rail_alpha(p.text, FULLSCREEN_CARD_ALPHA)
+		p.surface_raised = rail_alpha(p.text, GLASS_CARD_ALPHA)
 		defer p.surface_raised = raised
 		scroll := &a.rails.montage_scroll
 		content := scroll.content
@@ -269,32 +253,19 @@ fullscreen_islands :: proc(a: ^App, panel: Fullscreen_Panel, r: Rect) {
 		}
 		montage_r := cut_top(&lists, height)
 		_ = cut_top(&lists, gap)
-		fullscreen_glass(a, montage_r)
-		fullscreen_glass(a, lists)
+		glass_overlay(a, montage_r)
+		glass_overlay(a, lists)
 		right_rail_montage(a, montage_r)
 		right_rail_lists(a, lists)
 		if scroll.content != content {a.dirty = true}
 	case .Bottom:
 		p := palette(a)
 		track := p.track
-		p.track = FULLSCREEN_TRACK
+		p.track = GLASS_TRACK
 		defer p.track = track
 		width := min(r.width - 2 * dp(a, CENTER_PADDING_X), dp(a, FULLSCREEN_DOCK_MAX))
 		island := Rect{r.x + math.round((r.width - width) / 2), r.y + gap, width, dp(a, DOCK_HEIGHT)}
-		fullscreen_glass(a, island)
+		glass_overlay(a, island)
 		dock_content(a, island)
 	}
-}
-
-// Lays a pane of frosted glass at `island`: the video under it blurred, a tint of the pane colour and a
-// hairline border, with the dock's corner radius. What the island holds draws after it on the enclosing
-// clip, so the dock's popovers can still rise above it.
-@(private = "file")
-fullscreen_glass :: proc(a: ^App, island: Rect) {
-	p := palette(a)
-	radius := ui.RADIUS_OVERLAY * a.scale
-	_ = render.push_backdrop_blur(&a.list, island, dp(a, FULLSCREEN_BLUR), radius, FULLSCREEN_SATURATE)
-	fill(a, island, rail_alpha(p.surface, FULLSCREEN_GLASS_ALPHA), radius)
-	stroke(a, island, p.border, radius)
-	_ = render.push_layer(&a.list, a.ui.clips[a.ui.clip_depth])
 }

@@ -164,7 +164,8 @@ settings_draw :: proc(a: ^App) {
 	x := math.round((window.width - width) / 2)
 	panel := Rect{x, math.round((window.height - height) / 2), width, height}
 	radius := ui.RADIUS_OVERLAY * a.scale
-	fill(a, panel, pal.surface, radius)
+	glow(a, panel, pal.scrim, radius, dp(a, 20))
+	glass_overlay(a, panel, radius)
 	// The panel swallows clicks on its background so they never reach the scrim.
 	_ = interact(a, id_of("settings.panel"), panel)
 
@@ -188,9 +189,10 @@ settings_draw :: proc(a: ^App) {
 	}
 
 	_ = interact(a, id_of("settings.footer"), footer)
-	// A solid band with the panel's bottom corners: rounded all round, its top corners squared off.
-	fill(a, footer, pal.surface_raised, radius)
-	fill(a, {footer.x, footer.y, footer.width, min(radius, footer.height)}, pal.surface_raised)
+	// A solid frosted band with the panel's bottom corners so scrolled fields never bleed into the footer.
+	footer_bg := rail_alpha(pal.surface_raised, 0.96)
+	fill(a, footer, footer_bg, radius)
+	fill(a, {footer.x, footer.y, footer.width, min(radius, footer.height)}, footer_bg)
 	line_h(a, footer.x, footer.x + footer.width, footer.y, pal.border)
 	actions := rect_inset(footer, dp(a, SETTINGS_PAD_X), math.round((footer.height - control_h) / 2))
 	save_rect := cut_right(&actions, button_width(a, "Save Settings", .None, .Primary))
