@@ -23,7 +23,6 @@ EDITOR_VOLUME_STEP :: 0.05
 // right where every part is a block placed by its output time, fitted to the width, with the playhead over
 // all three lanes. Clicking or dragging anywhere in the lanes seeks; clicking a block also selects it.
 editor_timeline_draw :: proc(a: ^App, r: Rect) {
-	pal := palette(a)
 	glass_island(a, r)
 	inner := rect_inset(r, dp(a, 10), dp(a, 8))
 	heads := cut_left(&inner, dp(a, EDITOR_TRACK_HEAD_W))
@@ -63,11 +62,7 @@ editor_timeline_draw :: proc(a: ^App, r: Rect) {
 	layer_push(a, rect_inset(lanes, -dp(a, 4), 0))
 	x := lanes.x
 	if total > 0 {x += f32(clamp(a.editor.out_secs / total, 0, 1)) * lanes.width}
-	x = math.round(x)
-	glow(a, {x - 1, lanes.y, 2, lanes.height}, pal.accent, 0, dp(a, 4))
-	accent_bar(a, {x, lanes.y, max(1, dp(a, 2)), lanes.height}, pal.accent)
-	handle := Rect{x - dp(a, 5), lanes.y - dp(a, 2), dp(a, 10), dp(a, 6)}
-	accent_bar(a, handle, pal.accent, ui.pill_radius(handle))
+	playhead_draw(a, math.round(x), lanes.y, lanes.y + lanes.height)
 	layer_pop(a)
 }
 

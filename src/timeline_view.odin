@@ -814,8 +814,8 @@ timeline_marker_height :: proc(a: ^App, tier: events.Tier) -> f32 {
 	return h
 }
 
-// timeline_draw_playhead draws the 2 px playhead with its glow, overshooting the track by 2 px; it is hidden
-// while previewing a clip (E25).
+// timeline_draw_playhead draws the notch playhead, overshooting the track by 2 px; it is hidden while
+// previewing a clip (E25).
 @(private = "file")
 timeline_draw_playhead :: proc(a: ^App, clip: Rect, track: Rect) {
 	if viewer_previewing(a) {
@@ -828,15 +828,33 @@ timeline_draw_playhead :: proc(a: ^App, clip: Rect, track: Rect) {
 	if x < track.x - 1 || x > track.x + track.width + 1 {
 		return
 	}
-	pal := palette(a)
-	w := dp(a, 2)
 	over := dp(a, 2)
-	head := Rect{x - w / 2, track.y - over, w, track.height + 2 * over}
 	layer_push(a, rect_inset(clip, 0, -over))
-	glow(a, head, pal.accent, ui.pill_radius(head), dp(a, 5))
-	fill(a, head, pal.text, ui.pill_radius(head))
+	playhead_draw(a, x, track.y - over, track.y + track.height + over)
 	layer_pop(a)
 }
+
+// Draws a playhead at `x` from `top` to `bottom`: short tabs at both ends on a soft shadow, and only a faint
+// line between, so the markers and blocks it passes stay readable. The Buffer timeline and the Editor's lanes
+// share it.
+playhead_draw :: proc(a: ^App, x, top, bottom: f32) {
+	pal := palette(a)
+	fill(a, {math.round(x) - 0.5, top, 1, bottom - top}, rail_alpha(pal.text, PLAYHEAD_LINE_ALPHA))
+	tab_w, tab_h := dp(a, PLAYHEAD_TAB_W), dp(a, PLAYHEAD_TAB_H)
+	for y in ([2]f32{top, bottom - tab_h}) {
+		tab := Rect{math.round(x - tab_w / 2), y, tab_w, tab_h}
+		glow(a, tab, {0, 0, 0, 0.4}, tab_h / 2, dp(a, 2))
+		fill(a, tab, pal.text, tab_h / 2)
+	}
+}
+
+// The playhead's tabs, in DIPs, and the opacity of the line between them.
+@(private = "file")
+PLAYHEAD_TAB_W :: 8
+@(private = "file")
+PLAYHEAD_TAB_H :: 4
+@(private = "file")
+PLAYHEAD_LINE_ALPHA :: 0.35
 
 // timeline_draw_handles draws and drives the Start/End clip handles at the selection's edges (4.7): a 12 DIP
 // resize zone each, dragging with a live keyframe scrub, an exact seek on release, at least 250 ms apart.
