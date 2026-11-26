@@ -42,6 +42,16 @@ window_min_remove :: proc(a: ^App) {
 	}
 }
 
+// Starts a native Win32 title-bar drag (Aero Snap, multi-monitor DPI) from an open topbar gap.
+window_begin_drag :: proc(a: ^App) {
+	when !platform.HEADLESS {
+		hwnd := win.HWND(platform.window_native_handle(&a.desktop, a.window))
+		if hwnd == nil {return}
+		_ = win.ReleaseCapture()
+		_ = win.SendMessageW(hwnd, win.WM_NCLBUTTONDOWN, win.HTCAPTION, 0)
+	}
+}
+
 // Lets the window procedure fill the limits, then raises the minimum track size to the minimum client area
 // at the window's DPI plus its frame.
 @(private = "file")

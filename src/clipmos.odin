@@ -122,10 +122,18 @@ app_init :: proc(a: ^App, driver: render.Driver, options: App_Options) -> bool {
 	defer app_preload_end(a, &preload)
 	window, window_error := platform.window_create(
 		&a.desktop,
-		{title = "Clipmos", width = WINDOW_WIDTH, height = WINDOW_HEIGHT, hidden = true},
+		{
+			title            = "Clipmos",
+			width            = WINDOW_WIDTH,
+			height           = WINDOW_HEIGHT,
+			hidden           = true,
+			tabbed_title_bar = true,
+			dark             = true,
+		},
 	)
 	if window_error != .None {return false}
 	a.window, a.driver = window, driver
+	platform.window_title_bar(&a.desktop, window, 0, 0)
 	a.width, a.height, _ = platform.window_client_size(&a.desktop, window)
 	a.scale = f32(max(platform.window_dpi(&a.desktop, window), 96)) / 96
 	window_min_install(a)

@@ -6,6 +6,7 @@ import "core:math"
 import "clipmos:appicon"
 import "clipmos:timeline"
 import "cosmos:host"
+import "cosmos:platform"
 import "cosmos:render"
 import "cosmos:ui"
 
@@ -14,6 +15,10 @@ TOPBAR_PAD :: 8
 TOPBAR_GAP :: 7
 TOPBAR_RIGHT_GAP :: 7
 TOPBAR_PILL_GAP :: 10
+TOPBAR_WIN_GAP :: 8
+TOPBAR_WIN_PAD :: 5
+TOPBAR_WIN_BTN_W :: 28
+TOPBAR_WIN_BTN_GAP :: 2
 TOPBAR_CONTROL :: 26
 TOPBAR_SEGMENT_PAD :: 2
 TOPBAR_BRAND_ICON :: 16
@@ -52,9 +57,10 @@ topbar_init :: proc(a: ^App) {}
 topbar_destroy :: proc(a: ^App) {}
 
 /*
-The floating topbar: three frosted-glass pills when the window has room — brand and Buffer/Editor switch on
-the left, Auto-Record and OBS controls in the centre, and buffer stats, CS2 GSI and Settings on the right —
-or one unified glass bar when narrow. While a modal is open its controls still draw but do not act.
+The floating merged topbar & titlebar: three frosted-glass capsules for app controls plus a compact 4th
+capsule on the far right for Minimize / Maximize / Close. Any open ambient space between or above the
+capsules drags the window (and double-clicks to maximize/restore). Narrow windows fold the app controls
+into one capsule while keeping the window controls capsule separate on the right.
 */
 topbar_draw :: proc(a: ^App, r: Rect) {
 	pal := palette(a)
@@ -65,6 +71,26 @@ topbar_draw :: proc(a: ^App, r: Rect) {
 	gap := dp(a, TOPBAR_GAP)
 	right_gap := dp(a, TOPBAR_RIGHT_GAP)
 	pill_gap := dp(a, TOPBAR_PILL_GAP)
+	win_gap := dp(a, TOPBAR_WIN_GAP)
+
+	// Register the open drag zone behind the capsules first so clicks on any capsule win.
+	drag_zone := Rect{0, 0, f32(a.width), r.y + r.height}
+	if live {
+		drag := interact(a, id_of("topbar.drag"), drag_zone)
+		if drag.double_clicked {
+			platform.window_caption_action(&a.desktop, a.window, .Maximize)
+		} else if drag.pressed {
+			window_begin_drag(a)
+		}
+	}
+
+	// Measure the 4th capsule: Minimize / Maximize / Close.
+	win_pad := dp(a, TOPBAR_WIN_PAD)
+	win_btn_w := dp(a, TOPBAR_WIN_BTN_W)
+	win_btn_gap := dp(a, TOPBAR_WIN_BTN_GAP)
+	win_w := win_pad * 2 + win_btn_w * 3 + win_btn_gap * 2
+	win_pill := Rect{r.x + r.width - win_w, r.y, win_w, r.height}
+	app_r := Rect{r.x, r.y, max(0, r.width - win_w - win_gap), r.height}
 
 	// Measure the left pill: Brand + Buffer | Editor (N).
 	tb := &a.topbar
@@ -130,27 +156,34 @@ topbar_draw :: proc(a: ^App, r: Rect) {
 	gsi_w := button_width(a, "CS2 GSI", .Wrench)
 	right_w := pad_x + stats_w + right_gap + gsi_pill_w + right_gap + gsi_w + right_gap + h + pad_x
 
-	split := left_w + pill_gap + center_w + pill_gap + right_w <= r.width
+	split := left_w + pill_gap + center_w + pill_gap + right_w <= app_r.width
 	left_x, center_x, right_x: f32
 	if split {
-		left_pill := Rect{r.x, r.y, left_w, r.height}
-		right_pill := Rect{r.x + r.width - right_w, r.y, right_w, r.height}
+		left_pill := Rect{app_r.x, app_r.y, left_w, app_r.height}
+		right_pill := Rect{app_r.x + app_r.width - right_w, app_r.y, right_w, app_r.height}
 		ideal_center := r.x + math.round((r.width - center_w) / 2)
 		min_center := left_pill.x + left_pill.width + pill_gap
 		max_center := right_pill.x - pill_gap - center_w
-		center_pill := Rect{clamp(ideal_center, min_center, max_center), r.y, center_w, r.height}
+		center_pill := Rect{clamp(ideal_center, min_center, max_center), app_r.y, center_w, app_r.height}
 		glass_island(a, left_pill, ui.pill_radius(left_pill))
 		glass_island(a, center_pill, ui.pill_radius(center_pill))
 		glass_island(a, right_pill, ui.pill_radius(right_pill))
+		_ = interact(a, id_of("topbar.pill.left"), left_pill)
+		_ = interact(a, id_of("topbar.pill.center"), center_pill)
+		_ = interact(a, id_of("topbar.pill.right"), right_pill)
 		left_x = left_pill.x + pad_x
 		center_x = center_pill.x + pad_x
 		right_x = right_pill.x + pad_x
 	} else {
-		glass_island(a, r, ui.pill_radius(r))
-		left_x = r.x + pad_x
+		glass_island(a, app_r, ui.pill_radius(app_r))
+		_ = interact(a, id_of("topbar.pill.unified"), app_r)
+		left_x = app_r.x + pad_x
 		center_x = left_x + brand_btn_w + gap + seg_w + gap
-		right_x = r.x + r.width - right_w + pad_x
+		right_x = app_r.x + app_r.width - right_w + pad_x
 	}
+
+	// Draw the 4th floating capsule: Minimize, Maximize/Restore, Close.
+	topbar_window_controls(a, win_pill, y, h, win_pad, win_btn_w, win_btn_gap)
 
 	// Left pill controls: Brand, Buffer | Editor (N).
 	x := left_x
@@ -235,6 +268,77 @@ topbar_draw :: proc(a: ^App, r: Rect) {
 
 	if icon_button(a, id_of("topbar.settings"), {x, y, h, h}, .Gear, "Settings") && live {
 		settings_open(a)
+	}
+}
+
+// Draws the compact 4th floating capsule holding Minimize, Maximize/Restore, and Close.
+@(private = "file")
+topbar_window_controls :: proc(a: ^App, pill: Rect, y, h, pad, btn_w, btn_gap: f32) {
+	pal := palette(a)
+	glass_island(a, pill, ui.pill_radius(pill))
+	_ = interact(a, id_of("topbar.pill.window"), pill)
+	maximized := platform.window_maximized(&a.desktop, a.window)
+	x := pill.x + pad
+	buttons := [3]struct {
+		id:     string,
+		action: platform.Caption_Button,
+		tip:    string,
+	} {
+		{"topbar.win.min", .Minimize, "Minimize"},
+		{"topbar.win.max", .Maximize, "Restore" if maximized else "Maximize"},
+		{"topbar.win.close", .Close, "Close"},
+	}
+	for b in buttons {
+		r := Rect{x, y, btn_w, h}
+		x += btn_w + btn_gap
+		hit := interact(a, id_of(b.id), r, .Hand)
+		if hit.hovered {
+			tooltip_set(a, id_of(b.id), r, b.tip)
+			if b.action == .Close {
+				fill(a, r, pal.danger, ui.pill_radius(r))
+			} else {
+				fill(a, r, rail_alpha(pal.text, GLASS_CARD_ALPHA * 1.8), ui.pill_radius(r))
+			}
+		}
+		ink := pal.accent_text if (b.action == .Close && hit.hovered) else (pal.text if hit.hovered else pal.muted)
+		topbar_caption_glyph(a, b.action, maximized, r, ink)
+		if hit.clicked {
+			platform.window_caption_action(&a.desktop, a.window, b.action)
+		}
+	}
+}
+
+// Draws crisp vector window-control glyphs (Minimize, Maximize/Restore, Close) centred in `r`.
+@(private = "file")
+topbar_caption_glyph :: proc(
+	a: ^App,
+	action: platform.Caption_Button,
+	maximized: bool,
+	r: Rect,
+	ink: [4]f32,
+) {
+	cx := math.round(r.x + r.width / 2)
+	cy := math.round(r.y + r.height / 2)
+	t := max(1, dp(a, 1.25))
+	switch action {
+	case .Minimize:
+		s := dp(a, 9)
+		line_h(a, cx - s / 2, cx + s / 2, cy, ink, t)
+	case .Maximize:
+		if maximized {
+			s := dp(a, 7.5)
+			back := Rect{cx - s / 2 + dp(a, 1.5), cy - s / 2 - dp(a, 1.5), s, s}
+			front := Rect{cx - s / 2 - dp(a, 1), cy - s / 2 + dp(a, 1), s, s}
+			stroke(a, back, rail_alpha(ink, 0.7), dp(a, 1.5), t)
+			stroke(a, front, ink, dp(a, 1.5), t)
+		} else {
+			s := dp(a, 8.5)
+			box := Rect{cx - s / 2, cy - s / 2, s, s}
+			stroke(a, box, ink, dp(a, 1.5), t)
+		}
+	case .Close:
+		s := dp(a, 12)
+		glyph_draw(a, .Close, {cx - s / 2, cy - s / 2, s, s}, ink)
 	}
 }
 
