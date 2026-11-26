@@ -33,15 +33,10 @@ Detector :: struct {
 	location:          Location,
 	location_map:      string,
 	location_mode:     Maybe(string),
-	// Timestamps of the kills in the current multikill chain, oldest first.
+	// The current kill chain: its kills' timestamps, oldest first, and the id of the one event that stands
+	// for it ("" before that event), a single kill that each chained kill replaces with the next multikill.
 	recent_kill_times: [dynamic]i64,
-	// The highest multikill tier (2..5) already announced in the current streak, 0 for none. Each tier
-	// is announced once; later kills in the same streak are ordinary kills.
-	announced_tier:    i64,
-	// Whether rounds really cycle at this location: a phase went from freezetime or over into live. Until
-	// then (practice and aim servers, deathmatch, joining mid-round) round_kills is not a per-round count
-	// and multikills come from the rolling kill chain alone.
-	rounds_cycle:      bool,
+	chain_id:          string,
 	// The local player's latest round_totaldmg this round, so a player who dies before the round ends
 	// still gets the 300+ DMG event when the round is over.
 	round_damage:      i64,
@@ -83,6 +78,7 @@ detector_destroy :: proc(d: ^Detector) {
 		maybe_delete(d.location_mode)
 		delete(d.location_map)
 		delete(d.recent_kill_times)
+		delete(d.chain_id)
 	}
 	d^ = {}
 }
@@ -101,8 +97,9 @@ payload_parse :: proc(body: string, allocator := context.allocator) -> (payload:
 
 // Feeds one GSI payload (parsed with integers as json.Integer, see payload_parse) to the detector and
 // appends the events it causes to `out`, in the order session, round (start/end, low HP, 300+ DMG), kill,
-// death, MVP, bomb. All events of one packet share `now_ms`. `window_ms` is the multikill chain window
-// (callers floor it at 3000). Event strings are allocated with `allocator`; free them with
+// death, MVP, bomb. The events of one packet share `now_ms`, except a multikill, which is timed at its
+// first kill and reuses its chain's id to replace the chain's earlier event. `window_ms` is the multikill
+// chain window (callers floor it at 3000). Event strings are allocated with `allocator`; free them with
 // events.event_destroy.
 detector_process :: proc(
 	d: ^Detector,
@@ -125,8 +122,7 @@ detector_process :: proc(
 
 	if curr, ok := p.deaths.?; ok {
 		if prev, had := d.deaths.?; had && curr > prev {
-			clear(&d.recent_kill_times)
-			d.announced_tier = 0
+			chain_reset(d)
 			emit(&emitter, .Death, "Death")
 		}
 		d.deaths = curr
@@ -170,9 +166,7 @@ detect_location :: proc(d: ^Detector, e: ^Emitter) {
 	} else {
 		emit(e, .Session_Change, "Main Menu")
 	}
-	clear(&d.recent_kill_times)
-	d.announced_tier = 0
-	d.rounds_cycle = false
+	chain_reset(d)
 	d.round_damage = 0
 	d.location = loc
 	delete(d.location_map, d.allocator)
@@ -193,13 +187,8 @@ detect_round_phase :: proc(d: ^Detector, e: ^Emitter) {
 	changed := !maybe_equal(d.round_phase, phase)
 	phase_text := phase.? or_else ""
 	if changed && (phase_text == "freezetime" || phase_text == "live") {
-		clear(&d.recent_kill_times)
-		d.announced_tier = 0
+		chain_reset(d)
 		d.round_damage = 0
-		previous := d.round_phase.? or_else ""
-		if phase_text == "live" && (previous == "freezetime" || previous == "over") {
-			d.rounds_cycle = true
-		}
 	}
 	if dmg, ok := p.totaldmg.?; ok {
 		d.round_damage = dmg
@@ -228,10 +217,10 @@ detect_round_phase :: proc(d: ^Detector, e: ^Emitter) {
 	}
 }
 
-// Kills: one event per packet that raised the local round_kills. The streak count is
-// max(chain, round_kills) once rounds cycle here, else the rolling chain alone (deathmatch, practice
-// servers where round_kills grows all match). Each multikill tier is announced once per streak: once per
-// round when rounds cycle, once per chain otherwise; other kills get the single-kill kinds.
+// Kills: one event per packet that raised the local round_kills. Kills at most window_ms apart form a
+// chain, which a death, a new round or a new location also ends. The chain is one event: its first kill's
+// single-kill event, replaced (same id, same time) by a 2K to ACE as more kills join. Kills of a round
+// spread over several chains are a round's tally, not an event.
 @(private)
 detect_kills :: proc(d: ^Detector, e: ^Emitter, window_ms: i64) {
 	p := e.packet
@@ -242,14 +231,9 @@ detect_kills :: proc(d: ^Detector, e: ^Emitter, window_ms: i64) {
 	curr_k, has_curr := p.round_kills.?
 	prev_k, has_prev := d.round_kills.?
 	if !has_curr || !has_prev {return}
-	if curr_k == 0 {
-		clear(&d.recent_kill_times)
-		d.announced_tier = 0
-		return
-	}
 	if curr_k <= prev_k {
-		// A drop to a non-zero count means the round's zero packet was missed: a new round began.
-		if curr_k < prev_k {d.announced_tier = 0}
+		// Zero, or a drop to a non-zero count because the round's zero packet was missed: a new round.
+		if curr_k == 0 || curr_k < prev_k {chain_reset(d)}
 		return
 	}
 
@@ -259,22 +243,15 @@ detect_kills :: proc(d: ^Detector, e: ^Emitter, window_ms: i64) {
 			is_hs = true
 		}
 	}
-	round_based := d.rounds_cycle && (p.mode.? or_else "") != "deathmatch"
 	if n := len(d.recent_kill_times); n > 0 && e.now_ms - d.recent_kill_times[n - 1] > window_ms {
-		clear(&d.recent_kill_times)
-		// Without rounds the chain is the streak; with rounds the round is, so its announcements stand.
-		if !round_based {d.announced_tier = 0}
+		chain_reset(d)
 	}
 	for _ in 0 ..< min(curr_k - prev_k, 5) {
 		append(&d.recent_kill_times, e.now_ms)
 	}
-	rapid_count := i64(len(d.recent_kill_times))
-	multi_count := round_based ? max(rapid_count, curr_k) : rapid_count
-	tier := multi_count >= 2 ? min(multi_count, 5) : 0
-	announce := tier > d.announced_tier
-	if announce {d.announced_tier = tier}
+	count := len(d.recent_kill_times)
 
-	extras: [6]string
+	extras: [5]string
 	extra_count := 0
 	tag := pretty_weapon_tag(p.weapon_name, p.weapon_type, is_hs)
 	if tag != "" {
@@ -293,13 +270,8 @@ detect_kills :: proc(d: ^Detector, e: ^Emitter, window_ms: i64) {
 		extras[extra_count] = "Smoke"
 		extra_count += 1
 	}
-	if announce && multi_count >= 3 && p.equip_value < 2000 {
+	if count >= 3 && p.equip_value < 2000 {
 		extras[extra_count] = "Eco"
-		extra_count += 1
-	}
-	// Without rounds every chained kill is rapid by definition, so the tag would carry no information.
-	if announce && round_based && rapid_count >= 2 && rapid_count >= curr_k {
-		extras[extra_count] = "Rapid"
 		extra_count += 1
 	}
 	suffix := ""
@@ -312,13 +284,14 @@ detect_kills :: proc(d: ^Detector, e: ^Emitter, window_ms: i64) {
 	kind: events.Kind
 	base: string
 	switch {
-	case announce && tier == 5:
-		kind, base = .Multikill_5k, "ACE! 5K"
-	case announce && tier == 4:
+	case count >= 5:
+		// Only deathmatch and practice chains run past five kills; the label keeps the true count.
+		kind, base = .Multikill_5k, fmt.tprintf("ACE! %dK", count)
+	case count == 4:
 		kind, base = .Multikill_4k, "4K Quadra"
-	case announce && tier == 3:
+	case count == 3:
 		kind, base = .Multikill_3k, "3K Triple"
-	case announce && tier == 2:
+	case count == 2:
 		kind, base = .Multikill_2k, "2K Double"
 	case is_knife:
 		kind, base = .Knife_Kill, "Knife Kill"
@@ -333,10 +306,20 @@ detect_kills :: proc(d: ^Detector, e: ^Emitter, window_ms: i64) {
 	case:
 		kind, base = .Kill, "Kill"
 	}
-	emit(e, kind, fmt.tprintf("%s%s", base, suffix))
+	id := emit_at(e, kind, fmt.tprintf("%s%s", base, suffix), d.chain_id, d.recent_kill_times[0])
+	if d.chain_id == "" {d.chain_id = strings.clone(id, d.allocator)}
 }
 
-// Builds events for one packet: they share its timestamp, map, mode, round and activity.
+// Ends the current kill chain, so the next kill starts a new one with its own event.
+@(private)
+chain_reset :: proc(d: ^Detector) {
+	clear(&d.recent_kill_times)
+	delete(d.chain_id, d.allocator)
+	d.chain_id = ""
+}
+
+// Builds events for one packet: they share its map, mode, round and activity, and its timestamp unless
+// emit_at is given another.
 @(private)
 Emitter :: struct {
 	out:       ^[dynamic]events.Event,
@@ -345,22 +328,34 @@ Emitter :: struct {
 	allocator: runtime.Allocator,
 }
 
-// Appends an event whose strings (a fresh UUIDv4 id, `label` and the packet's context) are copies owned
-// by the emitter's allocator.
+// Appends an event at the packet's time with a fresh id; see emit_at.
 @(private)
 emit :: proc(e: ^Emitter, kind: events.Kind, label: string) {
-	id: uuid.Identifier
-	{
-		// The test runner installs a non-cryptographic generator, which uuid.generate_v4 refuses.
-		context.random_generator = crypto.random_generator()
-		id = uuid.generate_v4()
+	_ = emit_at(e, kind, label, "", e.now_ms)
+}
+
+// Appends an event at timestamp_ms whose strings (`id`, or a fresh UUIDv4 for "", `label` and the packet's
+// context) are copies owned by the emitter's allocator. Returns the event's id, owned by the event.
+@(private)
+emit_at :: proc(e: ^Emitter, kind: events.Kind, label: string, id: string, timestamp_ms: i64) -> string {
+	event_id: string
+	if id != "" {
+		event_id = strings.clone(id, e.allocator)
+	} else {
+		uid: uuid.Identifier
+		{
+			// The test runner installs a non-cryptographic generator, which uuid.generate_v4 refuses.
+			context.random_generator = crypto.random_generator()
+			uid = uuid.generate_v4()
+		}
+		event_id = uuid.to_string_allocated(uid, e.allocator)
 	}
 	p := e.packet
 	append(
 		e.out,
 		events.Event {
-			id = uuid.to_string_allocated(id, e.allocator),
-			timestamp_ms = e.now_ms,
+			id = event_id,
+			timestamp_ms = timestamp_ms,
 			kind = kind,
 			label = strings.clone(label, e.allocator),
 			game = strings.clone(events.GAME_CS2, e.allocator),
@@ -370,6 +365,7 @@ emit :: proc(e: ^Emitter, kind: events.Kind, label: string) {
 			activity = clone_or_empty(p.activity, e.allocator),
 		},
 	)
+	return event_id
 }
 
 @(private)

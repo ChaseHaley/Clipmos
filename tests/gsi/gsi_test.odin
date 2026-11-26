@@ -197,12 +197,12 @@ samples_in_order :: proc(t: ^testing.T) {
 	awp := deagle
 	awp.kills = 2
 	awp.weapon, awp.weapon_type = "weapon_awp", "SniperRifle"
-	expect_events(t, feed(t, &d, shot_json(awp), 35_000), {{.Multikill_2k, "2K Double (AWP · Rapid)"}})
+	expect_events(t, feed(t, &d, shot_json(awp), 35_000), {{.Multikill_2k, "2K Double (AWP)"}})
 
 	ak := awp
 	ak.kills, ak.killhs = 3, 2
 	ak.weapon, ak.weapon_type = "weapon_ak47", "Rifle"
-	expect_events(t, feed(t, &d, shot_json(ak), 55_000), {{.Multikill_3k, "3K Triple (HS)"}})
+	expect_events(t, feed(t, &d, shot_json(ak), 45_000), {{.Multikill_3k, "3K Triple (HS)"}})
 
 	// P4: round won alive at 12 HP with 312 damage and the MVP.
 	expect_events(
@@ -259,10 +259,10 @@ eco_blind_variant :: proc(t: ^testing.T) {
 	expect_events(t, feed(t, &d, shot_json(kill), 30_000), {{.Headshot, "Headshot Kill (Juan Deag)"}})
 	kill.kills = 2
 	kill.weapon, kill.weapon_type = "weapon_awp", "SniperRifle"
-	expect_events(t, feed(t, &d, shot_json(kill), 35_000), {{.Multikill_2k, "2K Double (AWP · Rapid)"}})
+	expect_events(t, feed(t, &d, shot_json(kill), 35_000), {{.Multikill_2k, "2K Double (AWP)"}})
 	kill.kills, kill.killhs, kill.equip, kill.flashed = 3, 2, 1500, 200
 	kill.weapon, kill.weapon_type = "weapon_ak47", "Rifle"
-	expect_events(t, feed(t, &d, shot_json(kill), 55_000), {{.Multikill_3k, "3K Triple (HS · Blind · Eco)"}})
+	expect_events(t, feed(t, &d, shot_json(kill), 45_000), {{.Multikill_3k, "3K Triple (HS · Blind · Eco)"}})
 }
 
 @(test)
@@ -326,8 +326,46 @@ round_end_says_won_or_lost :: proc(t: ^testing.T) {
 	}
 }
 
+// A kill chain is one event: the first kill's event, replaced by a multikill with the same id and the first
+// kill's time as kills join. Here a round's four kills are a lone kill, then a triple.
 @(test)
-multikill_window_rapid_and_eco :: proc(t: ^testing.T) {
+multikill_is_one_event_at_its_first_kill :: proc(t: ^testing.T) {
+	d: gsi.Detector
+	defer gsi.detector_destroy(&d)
+	shot := start_round(t, &d, P2)
+	shot.weapon, shot.weapon_type, shot.equip = "weapon_ak47", "Rifle", 4700
+
+	shot.kills = 1
+	single := feed(t, &d, shot_json(shot), 10_000)
+	single_id := ""
+	if len(single) > 0 {single_id = strings.clone(single[0].id, context.temp_allocator)}
+	expect_events(t, single, {{.Kill, "Kill"}})
+
+	Step :: struct {
+		at:   i64,
+		want: Want,
+	}
+	steps := [?]Step {
+		{30_000, {.Kill, "Kill"}},
+		{35_000, {.Multikill_2k, "2K Double"}},
+		{40_000, {.Multikill_3k, "3K Triple"}},
+	}
+	chain_id := ""
+	for step, i in steps {
+		shot.kills = 2 + i
+		got := feed(t, &d, shot_json(shot), step.at)
+		if len(got) == 1 {
+			if i == 0 {chain_id = strings.clone(got[0].id, context.temp_allocator)}
+			testing.expect_value(t, got[0].id, chain_id)
+			testing.expect_value(t, got[0].timestamp_ms, 30_000)
+		}
+		expect_events(t, got, {step.want})
+	}
+	testing.expect(t, single_id != "" && single_id != chain_id, "the lone kill and the triple share an id")
+}
+
+@(test)
+multikill_window_and_eco :: proc(t: ^testing.T) {
 	d: gsi.Detector
 	defer gsi.detector_destroy(&d)
 	shot := start_round(t, &d, P2)
@@ -337,21 +375,21 @@ multikill_window_rapid_and_eco :: proc(t: ^testing.T) {
 	shot.kills = 1
 	expect_events(t, feed(t, &d, shot_json(shot), 10_000), {{.Kill, "Kill"}})
 	shot.kills = 2
-	expect_events(t, feed(t, &d, shot_json(shot), 10_000 + WINDOW_MS), {{.Multikill_2k, "2K Double (Rapid)"}})
+	expect_events(t, feed(t, &d, shot_json(shot), 10_000 + WINDOW_MS), {{.Multikill_2k, "2K Double"}})
 	// Three kills in one packet on an eco: one event covering them all.
 	shot.kills, shot.equip = 5, 1500
-	expect_events(t, feed(t, &d, shot_json(shot), 23_000), {{.Multikill_5k, "ACE! 5K (Eco · Rapid)"}})
+	expect_events(t, feed(t, &d, shot_json(shot), 23_000), {{.Multikill_5k, "ACE! 5K (Eco)"}})
 	// round_kills back to zero clears the chain; a lone kill is plain again.
 	shot.kills, shot.equip = 0, 4700
 	expect_events(t, feed(t, &d, shot_json(shot), 24_000), nil)
 	shot.kills = 1
 	expect_events(t, feed(t, &d, shot_json(shot), 25_000), {{.Kill, "Kill"}})
-	// A second kill long after the first is still a double, but not rapid.
+	// A second kill just past the window starts a new chain: another single kill, not a double.
 	shot.kills = 2
-	expect_events(t, feed(t, &d, shot_json(shot), 25_001 + WINDOW_MS), {{.Multikill_2k, "2K Double"}})
-	// A three-kill packet on a full buy carries no Eco.
+	expect_events(t, feed(t, &d, shot_json(shot), 25_001 + WINDOW_MS), {{.Kill, "Kill"}})
+	// Three more kills in one packet join it; on a full buy there is no Eco.
 	shot.kills = 5
-	expect_events(t, feed(t, &d, shot_json(shot), 40_000), {{.Multikill_5k, "ACE! 5K"}})
+	expect_events(t, feed(t, &d, shot_json(shot), 40_000), {{.Multikill_4k, "4K Quadra"}})
 }
 
 @(test)
@@ -367,7 +405,7 @@ single_kill_priority :: proc(t: ^testing.T) {
 	expect_events(t, feed(t, &d, shot_json(shot), 11_000), {{.Death, "Death"}})
 	shot.kills = 2
 	shot.weapon, shot.weapon_type = "weapon_taser", "Taser"
-	expect_events(t, feed(t, &d, shot_json(shot), 12_000), {{.Multikill_2k, "2K Double (Zeus)"}})
+	expect_events(t, feed(t, &d, shot_json(shot), 12_000), {{.Zeus_Kill, "Zeus Kill (Zeus)"}})
 }
 
 @(test)
@@ -394,10 +432,10 @@ deathmatch_uses_rolling_timer :: proc(t: ^testing.T) {
 	expect_events(t, feed(t, &d, shot_json(shot), 32_000), {{.Multikill_4k, "4K Quadra"}})
 }
 
-// A practice server: phase live throughout, round 0, round_kills growing all match. Without an observed
-// round cycle only the rolling chain counts, and each tier is announced once per chain.
+// A practice server: phase live throughout, round 0, round_kills growing all match. Only the rolling chain
+// counts, and a chain past five kills stays one ACE whose label keeps the count.
 @(test)
-practice_server_announces_once_per_streak :: proc(t: ^testing.T) {
+practice_server_chain_is_one_event :: proc(t: ^testing.T) {
 	d: gsi.Detector
 	defer gsi.detector_destroy(&d)
 	shot := P2
@@ -408,8 +446,8 @@ practice_server_announces_once_per_streak :: proc(t: ^testing.T) {
 		feed(t, &d, shot_json(shot), 0),
 		{{.Session_Change, "competitive · de_mirage"}, {.Round_Start, "Round Start"}},
 	)
-	streak_labels := [?]string{"Kill", "2K Double", "3K Triple", "4K Quadra", "ACE! 5K"}
-	streak_kinds := [?]events.Kind{.Kill, .Multikill_2k, .Multikill_3k, .Multikill_4k, .Multikill_5k}
+	streak_labels := [?]string{"Kill", "2K Double", "3K Triple", "4K Quadra"}
+	streak_kinds := [?]events.Kind{.Kill, .Multikill_2k, .Multikill_3k, .Multikill_4k}
 	for kills in 1 ..= 20 {
 		if kills == 13 {
 			// The death after the 12th kill ends the streak.
@@ -418,70 +456,12 @@ practice_server_announces_once_per_streak :: proc(t: ^testing.T) {
 		}
 		shot.kills = kills
 		streak_index := kills <= 12 ? kills - 1 : kills - 13
-		want := Want{.Kill, "Kill"}
-		if streak_index < 5 {
+		want := Want{.Multikill_5k, fmt.tprintf("ACE! %dK", streak_index + 1)}
+		if streak_index < 4 {
 			want = {streak_kinds[streak_index], streak_labels[streak_index]}
 		}
 		expect_events(t, feed(t, &d, shot_json(shot), i64(kills) * 3000 + (kills > 12 ? 1000 : 0)), {want})
 	}
-}
-
-// A real round (freezetime -> live): round_kills is the count, so five kills spread over 40 s still ace.
-@(test)
-competitive_round_aces_from_round_kills :: proc(t: ^testing.T) {
-	d: gsi.Detector
-	defer gsi.detector_destroy(&d)
-	shot := start_round(t, &d, P2)
-	shot.weapon, shot.weapon_type, shot.equip = "weapon_ak47", "Rifle", 4700
-	times := [?]i64{10_000, 23_000, 36_000, 45_000, 50_000}
-	wants := [?]Want {
-		{.Kill, "Kill"},
-		{.Multikill_2k, "2K Double"},
-		{.Multikill_3k, "3K Triple"},
-		{.Multikill_4k, "4K Quadra"},
-		{.Multikill_5k, "ACE! 5K"},
-	}
-	for at_ms, i in times {
-		shot.kills = i + 1
-		expect_events(t, feed(t, &d, shot_json(shot), at_ms), {wants[i]})
-	}
-}
-
-// Kills past the ace in one round are ordinary kills; the next round announces again.
-@(test)
-casual_round_extra_kills_are_plain :: proc(t: ^testing.T) {
-	d: gsi.Detector
-	defer gsi.detector_destroy(&d)
-	base := P2
-	base.mode = "casual"
-	expect_events(t, feed(t, &d, shot_json(base), 1000), {{.Session_Change, "casual · de_mirage"}})
-	shot := base
-	shot.phase = "live"
-	expect_events(t, feed(t, &d, shot_json(shot), 2000), {{.Round_Start, "Round Start"}})
-	shot.weapon, shot.weapon_type, shot.equip = "weapon_ak47", "Rifle", 4700
-	wants := [?]Want {
-		{.Kill, "Kill"},
-		{.Multikill_2k, "2K Double"},
-		{.Multikill_3k, "3K Triple"},
-		{.Multikill_4k, "4K Quadra"},
-		{.Multikill_5k, "ACE! 5K"},
-		{.Kill, "Kill"},
-		{.Kill, "Kill"},
-	}
-	for want, i in wants {
-		shot.kills = i + 1
-		expect_events(t, feed(t, &d, shot_json(shot), 10_000 + i64(i) * 20_000), {want})
-	}
-	shot.phase = "over"
-	expect_events(t, feed(t, &d, shot_json(shot), 200_000), {{.Round_End, "Round Over"}})
-	shot.phase, shot.kills = "freezetime", 0
-	expect_events(t, feed(t, &d, shot_json(shot), 205_000), nil)
-	shot.phase = "live"
-	expect_events(t, feed(t, &d, shot_json(shot), 210_000), {{.Round_Start, "Round Start"}})
-	shot.kills = 1
-	expect_events(t, feed(t, &d, shot_json(shot), 220_000), {{.Kill, "Kill"}})
-	shot.kills = 2
-	expect_events(t, feed(t, &d, shot_json(shot), 240_000), {{.Multikill_2k, "2K Double"}})
 }
 
 @(test)

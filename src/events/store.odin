@@ -101,11 +101,26 @@ store_save :: proc(s: ^Store) -> bool {
 }
 
 // Adds a copy of e at its place in timestamp order (after events with the same timestamp), then drops the
-// oldest events beyond STORE_CAP. The store clones e's strings, so the caller keeps owning e.
+// oldest events beyond STORE_CAP. An event with e's id is replaced instead, in place when the timestamp is
+// the same: that is how the detector grows a kill into a multikill. The store clones e's strings, so the
+// caller keeps owning e.
 store_add :: proc(s: ^Store, e: Event) {
-	insert_sorted(s, event_clone(e, store_allocator(s)))
-	enforce_cap(s)
+	allocator := store_allocator(s)
 	s.changed = true
+	for &old, i in s.events {
+		if old.id != e.id {continue}
+		in_place := old.timestamp_ms == e.timestamp_ms
+		event_destroy(&old, allocator)
+		if in_place {
+			old = event_clone(e, allocator)
+		} else {
+			ordered_remove(&s.events, i)
+			insert_sorted(s, event_clone(e, allocator))
+		}
+		return
+	}
+	insert_sorted(s, event_clone(e, allocator))
+	enforce_cap(s)
 }
 
 // Adds a bookmark at timestamp_ms labelled label (BOOKMARK_LABEL when empty) on map_name (the map CS2

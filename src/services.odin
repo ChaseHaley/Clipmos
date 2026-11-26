@@ -635,9 +635,6 @@ services_recorder_message :: proc(a: ^App, m: ^recorder.Message) {
 services_gsi_message :: proc(a: ^App, m: ^gsi.Message) {
 	switch &v in m^ {
 	case events.Event:
-		for e in a.event_store.events {
-			if e.id == v.id {return}
-		}
 		events.store_add(&a.event_store, v)
 		a.services.sessions_dirty = true
 	case gsi.Status:

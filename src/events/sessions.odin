@@ -42,8 +42,8 @@ Round_Block :: struct {
 	start_ms:  i64,
 	end_ms:    i64,
 	best:      Round_Best,
-	// The local player's kills in the round as the kill events imply: one per single-kill event, and at
-	// least N for an NK multikill.
+	// The local player's kills in the round as its kill events add up: one per single-kill event and N per
+	// NK multikill, each kill chain being one event.
 	kills:     int,
 	// Whether the local player's team won the round, from its round_end label.
 	outcome:   Round_Outcome,
@@ -99,7 +99,8 @@ event_visible :: proc(e: Event, oldest_ms, newest_ms: i64, has_buffer: bool) -> 
 // - Other events feed the current block's rounds; events before any block without a map belong to none.
 // - Rounds never form in menu blocks or from deathmatch events: round_start opens round map.round + 1
 //   (the count + 1 when unknown) and ends the previous round; round_end ends the last round
-//   ROUND_END_TAIL_MS later; multikills and bomb plants/defuses raise its best (Round_Best order).
+//   ROUND_END_TAIL_MS later; the round's kill tally (2K to 5K) and bomb plants/defuses raise its best
+//   (Round_Best order).
 // Warmup makes no rounds because the detector emits no round phase events during warmup.
 // Everything is allocated with the given allocator; free it with sessions_destroy.
 build_sessions :: proc(
@@ -261,25 +262,26 @@ feed_round :: proc(block: ^Session_Block, e: Event, newest_ms: i64) {
 			round.outcome = .Lost
 		}
 	case .Multikill_5k:
-		raise_best(round, .K5, 5)
+		add_kills(round, 5)
 	case .Multikill_4k:
-		raise_best(round, .K4, 4)
+		add_kills(round, 4)
 	case .Multikill_3k:
-		raise_best(round, .K3, 3)
+		add_kills(round, 3)
 	case .Multikill_2k:
-		raise_best(round, .K2, 2)
+		add_kills(round, 2)
 	case .Bomb_Defused:
 		round.best = max(round.best, Round_Best.Defuse)
 	case .Bomb_Planted:
 		round.best = max(round.best, Round_Best.Plant)
 	case .Kill, .Headshot, .Knife_Kill, .Zeus_Kill, .Blind_Kill, .Smoke_Kill:
-		round.kills += 1
+		add_kills(round, 1)
 	}
 }
 
-// Records a multikill of count kills: raises the round's best to best and its kills to at least count.
+// Adds count kills to the round and raises its best to the tier its kills reach: 2K at two kills, up to 5K.
 @(private)
-raise_best :: proc(round: ^Round_Block, best: Round_Best, count: int) {
-	round.best = max(round.best, best)
-	round.kills = max(round.kills, count)
+add_kills :: proc(round: ^Round_Block, count: int) {
+	tiers := [6]Round_Best{.None, .None, .K2, .K3, .K4, .K5}
+	round.kills += count
+	round.best = max(round.best, tiers[min(round.kills, 5)])
 }

@@ -270,7 +270,7 @@ settings_form :: proc(a: ^App, r: Rect, submit: ^bool) {
 	left, right := settings_columns(a, settings_row(&f, field_h))
 	label_delay := "Auto-Stop Delay After Game Exits (secs)"
 	settings_field(a, "settings.auto_stop", left, label_delay, &s.auto_stop_delay, "0–300", submit, true)
-	label_window := "Rapid Multikill Window (secs)"
+	label_window := "Multikill Window (secs)"
 	settings_field(a, "settings.multikill", right, label_window, &s.multikill_window, "3–60", submit, true)
 	left, right = settings_columns(a, settings_row(&f, field_h))
 	label_rolling := "Rolling Buffer Length (minutes)"

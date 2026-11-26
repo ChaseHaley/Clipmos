@@ -158,9 +158,18 @@ store_keeps_order_and_caps_at_2000 :: proc(t: ^testing.T) {
 
 	events.store_add(&store, ev(500, .Kill))
 	events.store_add(&store, ev(100, .Death))
-	events.store_add(&store, ev(500, .Mvp))
+	mvp := ev(500, .Mvp)
+	mvp.id = "id-500-mvp"
+	events.store_add(&store, mvp)
 	testing.expect_value(t, store.events[0].kind, events.Kind.Death)
 	testing.expect_value(t, store.events[1].kind, events.Kind.Kill)
+	testing.expect_value(t, store.events[2].kind, events.Kind.Mvp)
+
+	// An event with a stored id replaces it, as a kill chain's event grows into a multikill.
+	events.store_add(&store, ev(500, .Multikill_2k, "2K Double"))
+	testing.expect_value(t, len(store.events), 3)
+	testing.expect_value(t, store.events[1].kind, events.Kind.Multikill_2k)
+	testing.expect_value(t, store.events[1].label, "2K Double")
 	testing.expect_value(t, store.events[2].kind, events.Kind.Mvp)
 
 	events.store_clear(&store)
@@ -283,7 +292,7 @@ sessions_competitive_match_rounds_and_best_tags :: proc(t: ^testing.T) {
 		ev(4000, .Multikill_2k, "", m, c, 0),
 		ev(6000, .Round_End, "", m, c, 0),
 		ev(12_000, .Round_Start, "", m, c, 1),
-		ev(14_000, .Multikill_4k, "", m, c, 1),
+		ev(14_000, .Kill, "", m, c, 1),
 		ev(15_000, .Bomb_Defused, "", m, c, 1),
 		ev(16_000, .Round_End, "", m, c, 2),
 		ev(20_000, .Round_Start, "", m, c, 2),
@@ -308,8 +317,8 @@ sessions_competitive_match_rounds_and_best_tags :: proc(t: ^testing.T) {
 	if !testing.expect_value(t, len(s.rounds), 3) {
 		return
 	}
-	// A plant before a 2K no longer blocks it: the highest moment wins.
-	testing.expect_value(t, s.rounds[0], events.Round_Block{1, 2000, 12_000, .K2, 2, .Unknown})
+	// A lone kill and a double tally a 3K; the plant before them never blocks it: the highest moment wins.
+	testing.expect_value(t, s.rounds[0], events.Round_Block{1, 2000, 12_000, .K3, 3, .Unknown})
 	testing.expect_value(t, s.rounds[1], events.Round_Block{2, 12_000, 20_000, .K4, 4, .Unknown})
 	// Its round_end says the round was won.
 	testing.expect_value(t, s.rounds[2], events.Round_Block{3, 20_000, 27_000, .Defuse, 0, .Won})
@@ -320,8 +329,8 @@ sessions_round_numbers_fall_back_to_count :: proc(t: ^testing.T) {
 	input := []events.Event {
 		marker(1000, "de_nuke", "casual"),
 		ev(2000, .Round_Start, "", "de_nuke", "casual"),
-		ev(3000, .Multikill_5k, "", "de_nuke", "casual"),
-		ev(4000, .Multikill_3k, "", "de_nuke", "casual"),
+		ev(3000, .Multikill_3k, "", "de_nuke", "casual"),
+		ev(4000, .Multikill_2k, "", "de_nuke", "casual"),
 		ev(5000, .Round_Start, "", "de_nuke", "casual"),
 	}
 	sessions := events.build_sessions(input, 0, 9000, false)
