@@ -436,8 +436,7 @@ timeline_band :: proc(a: ^App, track: Rect) -> (band: Rect, ok: bool) {
 }
 
 // Timeline_Marker is one drawn pill: a single event, or a group of nearby events shown by its strongest
-// member with `more` counting the others.
-@(private = "file")
+// member with `more` counting the others. The Buffer timeline and the Editor's Clips track share it.
 Timeline_Marker :: struct {
 	rect:    Rect,
 	kind:    events.Kind,
@@ -473,7 +472,6 @@ Timeline_Popover_Row :: struct {
 }
 
 // TIMELINE_GROUP_SPAN is how many pill spacings a group may span before the next marker starts a new one.
-@(private = "file")
 TIMELINE_GROUP_SPAN :: 3
 
 // timeline_draw_markers draws the scoped events that fall on the visible track, so the filter chips filter
@@ -724,13 +722,11 @@ timeline_popover_draw :: proc(a: ^App) {
 }
 
 // timeline_badge_width is the room a group pill adds for its `+N` count.
-@(private = "file")
 timeline_badge_width :: proc(a: ^App) -> f32 {
 	return math.round(text_width(a, "+99", .Tiny) + dp(a, 8))
 }
 
 // timeline_marker_rect is a marker pill centred on x: icon plus the short tag, or icon only for "".
-@(private = "file")
 timeline_marker_rect :: proc(a: ^App, x, centre_y: f32, tier: events.Tier, tag: string) -> Rect {
 	h, pad, icon := timeline_marker_metrics(a, tier)
 	w := pad * 2 + icon
@@ -770,7 +766,6 @@ timeline_marker_metrics :: proc(a: ^App, tier: events.Tier) -> (height, pad, ico
 	return dp(a, 19), dp(a, 4), dp(a, 10)
 }
 
-@(private = "file")
 timeline_draw_marker :: proc(a: ^App, m: Timeline_Marker) {
 	pal := palette(a)
 	color := event_color(a, m.kind)
@@ -982,7 +977,6 @@ timeline_scrollbar :: proc(a: ^App, bar: Rect, modal: bool) {
 }
 
 // timeline_scale_rect grows `r` by `factor` about its centre.
-@(private = "file")
 timeline_scale_rect :: proc(r: Rect, factor: f32) -> Rect {
 	w, h := r.width * factor, r.height * factor
 	return {r.x - (w - r.width) / 2, r.y - (h - r.height) / 2, w, h}
