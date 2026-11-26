@@ -160,6 +160,7 @@ app_init :: proc(a: ^App, driver: render.Driver, options: App_Options) -> bool {
 
 	overlays_init(a)
 	jobs_init(a)
+	waveform_init(a)
 	// The recorder scans the buffer at once, so the first frame usually shows it.
 	services_init(a)
 	viewer_init(a)
@@ -284,6 +285,7 @@ app_destroy :: proc(a: ^App) {
 	if a.started {
 		services_destroy(a)
 		jobs_destroy(a)
+		waveform_destroy(a)
 		editor_destroy(a)
 		settings_destroy(a)
 		topbar_destroy(a)
@@ -379,6 +381,7 @@ app_tick :: proc(a: ^App, wait_frames := false) {
 	}
 	services_poll(a)
 	jobs_poll(a)
+	waveform_poll(a)
 	viewer_poll(a)
 	thumbnail_poll(a)
 	editor_poll(a)

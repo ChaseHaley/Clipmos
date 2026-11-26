@@ -100,6 +100,8 @@ App :: struct {
 	montage:          montage.Montage,
 	library:          [dynamic]audiolib.Item,
 	jobs:             Jobs,
+	// The audio peaks the editor timeline draws (waveform_service.odin).
+	waveforms:        Waveform_Service,
 	services:         Services,
 	obs_setup:        Obs_Setup,
 	// The wall clock at the start of the frame, in Unix milliseconds.
