@@ -23,16 +23,19 @@ AMBIENT_SATURATE :: 0.75
 @(private = "file")
 AMBIENT_CROP :: 0.06
 
-// The active glass levels: live from the Settings draft while Settings is open so sliders preview in real
-// time, else from the saved config.
+// The active glass levels: live from the Settings draft while Settings is open so controls preview in real
+// time, else from the saved config. Opaque style turns the ambient glow off and makes islands solid (0%,
+// 100%, 100%).
 @(private = "file")
 glass_levels :: proc(a: ^App) -> (brightness, softness, frost: f32) {
 	if a.settings.open {
+		if a.settings.style_opaque {return 0, 1, 1}
 		brightness = clamp(f32(a.settings.ambient_brightness), 0, 100) / 100
 		softness = clamp(f32(a.settings.ambient_softness), 0, 100) / 100
 		frost = clamp(f32(a.settings.glass_frost), f32(config.GLASS_FROST_MIN), 100) / 100
 		return
 	}
+	if a.config.appearance_style == config.STYLE_OPAQUE {return 0, 1, 1}
 	brightness = clamp(f32(a.config.ambient_brightness), 0, 100) / 100
 	softness = clamp(f32(a.config.ambient_softness), 0, 100) / 100
 	frost = clamp(f32(a.config.glass_frost), f32(config.GLASS_FROST_MIN), 100) / 100
@@ -122,8 +125,12 @@ glass_overlay :: proc(a: ^App, island: Rect, radius: f32 = -1) {
 	p := palette(a)
 	_, _, frost := glass_levels(a)
 	rad := ui.RADIUS_OVERLAY * a.scale if radius < 0 else radius
-	_ = render.push_backdrop_blur(&a.list, island, dp(a, GLASS_BLUR), rad, GLASS_SATURATE)
+	if frost < 1 {
+		_ = render.push_backdrop_blur(&a.list, island, dp(a, GLASS_BLUR), rad, GLASS_SATURATE)
+	}
 	fill(a, island, rail_alpha(p.surface, frost), rad)
 	stroke(a, island, p.border, rad)
-	_ = render.push_layer(&a.list, a.ui.clips[a.ui.clip_depth])
+	if frost < 1 {
+		_ = render.push_layer(&a.list, a.ui.clips[a.ui.clip_depth])
+	}
 }

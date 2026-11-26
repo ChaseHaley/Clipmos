@@ -174,16 +174,22 @@ glow :: proc(a: ^App, r: Rect, color: [4]f32, radius, spread: f32) {
 layer_push :: proc(a: ^App, clip: Rect) {
 	u := &a.ui
 	inner := rect_intersect(clip, u.clips[u.clip_depth])
-	if u.clip_depth + 1 < len(u.clips) {u.clip_depth += 1}
-	u.clips[u.clip_depth] = inner
-	_ = render.push_layer(&a.list, inner)
+	scope, _ := render.clip_push(&a.list, inner)
+	if u.clip_depth + 1 < len(u.clips) {
+		u.clip_depth += 1
+		u.clips[u.clip_depth] = inner
+		u.clip_scopes[u.clip_depth] = scope
+	}
 }
 
 // Returns to the enclosing clip, on a new layer over everything drawn so far.
 layer_pop :: proc(a: ^App) {
 	u := &a.ui
-	if u.clip_depth > 0 {u.clip_depth -= 1}
-	_ = render.push_layer(&a.list, u.clips[u.clip_depth])
+	if u.clip_depth > 0 {
+		scope := u.clip_scopes[u.clip_depth]
+		u.clip_depth -= 1
+		_ = render.clip_pop(&a.list, scope)
+	}
 }
 
 // What text looks like. Caption is the tiny size in capitals with letter spacing; Mono sets timecodes in
@@ -388,6 +394,7 @@ Ui :: struct {
 	replay:         bool,
 	attempt:        int,
 	clips:          [16]Rect,
+	clip_scopes:    [16]render.Clip_Scope,
 	clip_depth:     int,
 	cursor:         platform.Cursor_Shape,
 	styles:         [Text_Kind]ui.Text,

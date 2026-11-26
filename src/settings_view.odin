@@ -52,6 +52,10 @@ Settings_View :: struct {
 	with_windows_was: bool,
 	to_tray:            bool,
 	auto_clip:          bool,
+	style_opaque:       bool,
+	style_menu_open:    bool,
+	style_menu_anchor:  Rect,
+	style_menu_seen:    bool,
 	ambient_brightness: f64,
 	ambient_softness:   f64,
 	glass_frost:        f64,
@@ -98,6 +102,8 @@ settings_open :: proc(a: ^App) {
 	s.with_windows_was = s.with_windows
 	s.to_tray = c.minimize_to_tray
 	s.auto_clip = c.auto_clip_bounds
+	s.style_opaque = c.appearance_style == config.STYLE_OPAQUE
+	s.style_menu_open = false
 	s.ambient_brightness = f64(c.ambient_brightness)
 	s.ambient_softness = f64(c.ambient_softness)
 	s.glass_frost = f64(c.glass_frost)
@@ -157,7 +163,9 @@ settings_draw :: proc(a: ^App) {
 		settings_close(a)
 		return
 	}
-	if s.games_menu.open && key_pressed(a, .Escape) {
+	if s.style_menu_open && key_pressed(a, .Escape) {
+		s.style_menu_open = false
+	} else if s.games_menu.open && key_pressed(a, .Escape) {
 		games_menu_close(&s.games_menu)
 	} else if key_pressed(a, .Escape) {
 		settings_close(a)
@@ -211,6 +219,7 @@ settings_draw :: proc(a: ^App) {
 	if button(a, id_of("settings.save"), save_rect, "Save Settings", .Primary) {submit = true}
 	stroke(a, panel, pal.border, radius)
 	games_menu_draw(a)
+	settings_style_menu_draw(a)
 	if submit {settings_save(a)}
 }
 
@@ -315,40 +324,43 @@ settings_form :: proc(a: ^App, r: Rect, submit: ^bool) {
 	settings_path_field(a, "settings.obs_exe_path", row, "OBS Executable", .Obs_Exe, submit)
 
 	settings_section(a, &f, "Appearance")
-	settings_slider(
-		a,
-		"settings.ambient_brightness",
-		settings_row(&f, field_h),
-		"Ambient Glow Brightness",
-		&s.ambient_brightness,
-		f64(config.AMBIENT_BRIGHTNESS_MIN),
-		f64(config.AMBIENT_BRIGHTNESS_MAX),
-	)
-	settings_slider(
-		a,
-		"settings.ambient_softness",
-		settings_row(&f, field_h),
-		"Ambient Glow Softness",
-		&s.ambient_softness,
-		f64(config.AMBIENT_SOFTNESS_MIN),
-		f64(config.AMBIENT_SOFTNESS_MAX),
-	)
-	settings_slider(
-		a,
-		"settings.glass_frost",
-		settings_row(&f, field_h),
-		"Glass Island Frost",
-		&s.glass_frost,
-		f64(config.GLASS_FROST_MIN),
-		f64(config.GLASS_FROST_MAX),
-	)
-	reset_row := settings_row(&f, dp(a, SETTINGS_CONTROL_H))
-	reset_rect := cut_left(&reset_row, button_width(a, "Reset Appearance"))
-	if button(a, id_of("settings.appearance_reset"), reset_rect, "Reset Appearance") {
-		s.ambient_brightness = f64(config.DEFAULT_AMBIENT_BRIGHTNESS)
-		s.ambient_softness = f64(config.DEFAULT_AMBIENT_SOFTNESS)
-		s.glass_frost = f64(config.DEFAULT_GLASS_FROST)
-		a.dirty = true
+	settings_style_field(a, settings_row(&f, field_h))
+	if !s.style_opaque {
+		settings_slider(
+			a,
+			"settings.ambient_brightness",
+			settings_row(&f, field_h),
+			"Ambient Glow Brightness",
+			&s.ambient_brightness,
+			f64(config.AMBIENT_BRIGHTNESS_MIN),
+			f64(config.AMBIENT_BRIGHTNESS_MAX),
+		)
+		settings_slider(
+			a,
+			"settings.ambient_softness",
+			settings_row(&f, field_h),
+			"Ambient Glow Softness",
+			&s.ambient_softness,
+			f64(config.AMBIENT_SOFTNESS_MIN),
+			f64(config.AMBIENT_SOFTNESS_MAX),
+		)
+		settings_slider(
+			a,
+			"settings.glass_frost",
+			settings_row(&f, field_h),
+			"Glass Island Frost",
+			&s.glass_frost,
+			f64(config.GLASS_FROST_MIN),
+			f64(config.GLASS_FROST_MAX),
+		)
+		reset_row := settings_row(&f, dp(a, SETTINGS_CONTROL_H))
+		reset_rect := cut_left(&reset_row, button_width(a, "Reset Appearance"))
+		if button(a, id_of("settings.appearance_reset"), reset_rect, "Reset Appearance") {
+			s.ambient_brightness = f64(config.DEFAULT_AMBIENT_BRIGHTNESS)
+			s.ambient_softness = f64(config.DEFAULT_AMBIENT_SOFTNESS)
+			s.glass_frost = f64(config.DEFAULT_GLASS_FROST)
+			a.dirty = true
+		}
 	}
 
 	settings_section(a, &f, "Folders")
@@ -361,14 +373,101 @@ settings_form :: proc(a: ^App, r: Rect, submit: ^bool) {
 	settings_check(a, &f, "settings.with_windows", "Start Clipmos with Windows", &s.with_windows)
 	settings_check(a, &f, "settings.to_tray", "Minimize to system tray when closed", &s.to_tray)
 
-	// The picker open over the form has the wheel.
-	scroll_end(a, scroll_id, &s.scroll, r, f.y - f.gap + pad_y - origin, wheel = !s.games_menu.open)
+	// Any popup open over the form has the wheel.
+	wheel := !s.games_menu.open && !s.style_menu_open
+	scroll_end(a, scroll_id, &s.scroll, r, f.y - f.gap + pad_y - origin, wheel = wheel)
 }
 
 // The height of a labelled field: label, gap, control.
 @(private = "file")
 settings_field_h :: proc(a: ^App) -> f32 {
 	return dp(a, SETTINGS_LABEL_H) + dp(a, SETTINGS_LABEL_GAP) + dp(a, SETTINGS_CONTROL_H)
+}
+
+// Draws the Style picker button (Glassy or Opaque) under its label; a click toggles the popup menu.
+@(private = "file")
+settings_style_field :: proc(a: ^App, r: Rect) {
+	s := &a.settings
+	r := r
+	text(a, cut_top(&r, dp(a, SETTINGS_LABEL_H)), "Style", .Small, palette(a).muted)
+	_ = cut_top(&r, dp(a, SETTINGS_LABEL_GAP))
+	w := max(button_width(a, "Glassy", .Down), button_width(a, "Opaque", .Down), dp(a, 140))
+	btn := cut_left(&r, min(w, r.width))
+	label := "Opaque" if s.style_opaque else "Glassy"
+	if button(a, id_of("settings.style"), btn, label, .Normal, .Down, selected = s.style_menu_open) {
+		s.style_menu_open = !s.style_menu_open
+		games_menu_close(&s.games_menu)
+	}
+	s.style_menu_anchor, s.style_menu_seen = btn, true
+}
+
+// Draws the open Style dropdown above the Settings panel: Glassy and Opaque with descriptions.
+@(private = "file")
+settings_style_menu_draw :: proc(a: ^App) {
+	s := &a.settings
+	seen := s.style_menu_seen
+	s.style_menu_seen = false
+	if !s.style_menu_open {return}
+	if !seen {
+		s.style_menu_open = false
+		return
+	}
+	pal := palette(a)
+	Option :: struct {
+		opaque: bool,
+		name:   string,
+		hint:   string,
+	}
+	options := [2]Option {
+		{false, "Glassy", "Ambient glow and frosted islands"},
+		{true, "Opaque", "Solid surfaces without ambient glow"},
+	}
+	pad, row_h, check, gap := dp(a, 5), dp(a, 26), dp(a, 14), dp(a, 12)
+	name_w, hint_w: f32
+	for opt in options {
+		name_w = max(name_w, text_width(a, opt.name, .Body))
+		hint_w = max(hint_w, text_width(a, opt.hint, .Small))
+	}
+	width := max(s.style_menu_anchor.width, pad * 2 + dp(a, 16) + check + dp(a, 6) + name_w + gap + hint_w)
+	height := pad * 2 + f32(len(options)) * row_h
+	x := clamp(s.style_menu_anchor.x, 0, max(0, f32(a.width) - width))
+	y := s.style_menu_anchor.y + s.style_menu_anchor.height + dp(a, 4)
+	if y + height > f32(a.height) {y = max(0, s.style_menu_anchor.y - dp(a, 4) - height)}
+	panel := Rect{math.round(x), math.round(y), width, height}
+
+	layer_push(a, Rect{0, 0, f32(a.width), f32(a.height)})
+	defer layer_pop(a)
+	radius := ui.RADIUS_OVERLAY * a.scale
+	glow(a, panel, pal.scrim, radius, dp(a, 12))
+	fill(a, panel, pal.surface_raised, radius)
+	stroke(a, panel, pal.border, radius, 1)
+	_ = interact(a, id_of("settings.style_menu.panel"), panel)
+	body := rect_inset(panel, pad, pad)
+	for opt, i in options {
+		row := cut_top(&body, row_h)
+		hit := interact(a, id_of("settings.style_menu.item", i), row, .Hand)
+		if hit.hovered {
+			fill(a, row, pal.selection, ui.RADIUS_CONTROL * a.scale)
+		}
+		content := rect_inset(row, dp(a, 8), 0)
+		mark := cut_left(&content, check)
+		if opt.opaque == s.style_opaque {
+			mark_r := Rect{mark.x, math.round(row.y + (row.height - check) / 2), check, check}
+			glyph_draw(a, .Check, mark_r, pal.accent)
+		}
+		_ = cut_left(&content, dp(a, 6))
+		text(a, cut_left(&content, name_w + gap), opt.name, .Body, pal.text)
+		text(a, content, opt.hint, .Small, pal.muted)
+		if hit.clicked {
+			s.style_opaque = opt.opaque
+			s.style_menu_open = false
+			a.dirty = true
+		}
+	}
+	pressed := a.ui.mouse_pressed != {}
+	if pressed && !rect_contains(panel, a.ui.pointer) && !rect_contains(s.style_menu_anchor, a.ui.pointer) {
+		s.style_menu_open = false
+	}
 }
 
 // Draws a label with its live percentage readout above a continuous slider; changes preview immediately.
@@ -488,6 +587,7 @@ settings_close :: proc(a: ^App) {
 		s.pick = nil
 	}
 	s.open = false
+	s.style_menu_open = false
 	games_menu_close(&s.games_menu)
 	focus_clear(a)
 	a.dirty = true
@@ -514,6 +614,7 @@ settings_save :: proc(a: ^App) {
 	c.use_clipmos_obs_profile = s.obs_profile
 	c.minimize_to_tray = s.to_tray
 	c.auto_clip_bounds = s.auto_clip
+	c.appearance_style = config.STYLE_OPAQUE if s.style_opaque else config.STYLE_GLASSY
 	c.ambient_brightness = int(math.round(s.ambient_brightness))
 	c.ambient_softness = int(math.round(s.ambient_softness))
 	c.glass_frost = int(math.round(s.glass_frost))

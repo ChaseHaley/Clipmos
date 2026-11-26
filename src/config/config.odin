@@ -23,10 +23,13 @@ DEFAULT_EDITOR_VOLUME :: 100
 DEFAULT_COPY_LIMIT_MB :: 500
 // Holding the previous/next frame key plays at this percent of normal speed, backward or forward.
 DEFAULT_FRAME_HOLD_SPEED_PCT :: 25
-// Windowed ambient glow and frosted glass island levels, in percent.
-DEFAULT_AMBIENT_BRIGHTNESS :: 44
+// Windowed appearance style ("glassy" or "opaque") and frosted glass island levels, in percent.
+STYLE_GLASSY :: "glassy"
+STYLE_OPAQUE :: "opaque"
+DEFAULT_APPEARANCE_STYLE :: STYLE_GLASSY
+DEFAULT_AMBIENT_BRIGHTNESS :: 55
 DEFAULT_AMBIENT_SOFTNESS :: 100
-DEFAULT_GLASS_FROST :: 42
+DEFAULT_GLASS_FROST :: 35
 // The game watched when the list is left empty.
 DEFAULT_WATCHED_GAME :: "cs2.exe"
 
@@ -99,7 +102,9 @@ Config :: struct {
 	// The event categories the timeline and the Events list hide, by events.CATEGORY_NAMES, kept between
 	// runs. Names this build does not know are ignored.
 	hidden_event_categories: [dynamic]string,
-	// Windowed ambient glow brightness (0–100%), softness (0–100%) and glass island frost (10–100%).
+	// Windowed appearance style ("glassy" or "opaque") and glass levels: brightness (0–100%), softness
+	// (0–100%) and frost (10–100%).
+	appearance_style:        string,
 	ambient_brightness:      int,
 	ambient_softness:        int,
 	glass_frost:             int,
@@ -133,6 +138,7 @@ config_default :: proc(paths: Paths, allocator := context.allocator) -> Config {
 		auto_clip_bounds = true,
 		fullscreen_dock_pinned = false,
 		hidden_event_categories = make([dynamic]string, allocator),
+		appearance_style = strings.clone(DEFAULT_APPEARANCE_STYLE, allocator),
 		ambient_brightness = DEFAULT_AMBIENT_BRIGHTNESS,
 		ambient_softness = DEFAULT_AMBIENT_SOFTNESS,
 		glass_frost = DEFAULT_GLASS_FROST,
@@ -198,6 +204,10 @@ config_clamp :: proc(c: ^Config) {
 	c.ambient_brightness = clamp(c.ambient_brightness, AMBIENT_BRIGHTNESS_MIN, AMBIENT_BRIGHTNESS_MAX)
 	c.ambient_softness = clamp(c.ambient_softness, AMBIENT_SOFTNESS_MIN, AMBIENT_SOFTNESS_MAX)
 	c.glass_frost = clamp(c.glass_frost, GLASS_FROST_MIN, GLASS_FROST_MAX)
+	if c.appearance_style != STYLE_GLASSY && c.appearance_style != STYLE_OPAQUE {
+		delete(c.appearance_style, c.watched_games.allocator)
+		c.appearance_style = strings.clone(DEFAULT_APPEARANCE_STYLE, c.watched_games.allocator)
+	}
 
 	allocator := c.watched_games.allocator
 	kept := 0
@@ -258,6 +268,7 @@ config_clone :: proc(c: Config, allocator := context.allocator) -> Config {
 	copied.obs_exe_path = strings.clone(c.obs_exe_path, allocator)
 	copied.buffer_dir = strings.clone(c.buffer_dir, allocator)
 	copied.clips_dir = strings.clone(c.clips_dir, allocator)
+	copied.appearance_style = strings.clone(c.appearance_style, allocator)
 	copied.watched_games = make([dynamic]string, 0, len(c.watched_games), allocator)
 	for name in c.watched_games {
 		append(&copied.watched_games, strings.clone(name, allocator))
@@ -278,6 +289,7 @@ config_destroy :: proc(c: ^Config) {
 		delete(c.obs_exe_path, allocator)
 		delete(c.buffer_dir, allocator)
 		delete(c.clips_dir, allocator)
+		delete(c.appearance_style, allocator)
 		for name in c.watched_games {
 			delete(name, allocator)
 		}
@@ -344,6 +356,7 @@ decode :: proc(text: string, c: ^Config, allocator: runtime.Allocator) -> bool {
 	read_bool(object, "auto_clip_bounds", &c.auto_clip_bounds) or_return
 	read_bool(object, "fullscreen_dock_pinned", &c.fullscreen_dock_pinned) or_return
 	read_string_list(object, "hidden_event_categories", &c.hidden_event_categories, allocator) or_return
+	read_string(object, "appearance_style", &c.appearance_style, allocator) or_return
 	read_int(object, "ambient_brightness", &c.ambient_brightness, COUNT_FIELD_MAX) or_return
 	read_int(object, "ambient_softness", &c.ambient_softness, COUNT_FIELD_MAX) or_return
 	read_int(object, "glass_frost", &c.glass_frost, COUNT_FIELD_MAX) or_return
@@ -487,6 +500,8 @@ encode :: proc(c: Config, allocator: runtime.Allocator) -> string {
 	strings.write_string(&b, "true" if c.fullscreen_dock_pinned else "false")
 	write_key(&b, "hidden_event_categories", first = false)
 	write_string_list(&b, c.hidden_event_categories[:])
+	write_key(&b, "appearance_style", first = false)
+	write_json_string(&b, c.appearance_style)
 	write_key(&b, "ambient_brightness", first = false)
 	strings.write_int(&b, c.ambient_brightness)
 	write_key(&b, "ambient_softness", first = false)
