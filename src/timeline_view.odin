@@ -241,7 +241,7 @@ timeline_draw :: proc(a: ^App, r: Rect) {
 	tl := &a.timeline
 	pal := palette(a)
 	radius := ui.RADIUS_CONTROL * a.scale
-	fill(a, r, pal.surface, radius)
+	fill(a, r, pal.track, radius)
 	stroke(a, r, pal.border, radius, 1)
 	inner := rect_inset(r, 1, 1)
 	bar := cut_bottom(&inner, dp(a, 6))

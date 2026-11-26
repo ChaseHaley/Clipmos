@@ -107,10 +107,11 @@ rect_intersect :: proc(a, b: Rect) -> Rect {
 	return {x0, y0, max(0, x1 - x0), max(0, y1 - y0)}
 }
 
-// The semantic colours the views draw with, taken from the family theme's roles.
+// The semantic colours the views draw with, taken from the family theme's roles. `track` is the timeline
+// viewport's background: the pane colour, except on fullscreen's glass.
 Palette :: struct {
 	window, surface, surface_raised, text, muted, faint, accent, accent_text, border, selection: [4]f32,
-	success, warning, danger, info, scrim, video_bg:                                             [4]f32,
+	success, warning, danger, info, scrim, video_bg, track:                                      [4]f32,
 }
 
 palette :: proc(a: ^App) -> ^Palette {
@@ -137,6 +138,7 @@ palette_from :: proc(t: ui.Theme) -> Palette {
 		info = t.info,
 		scrim = t.scrim,
 		video_bg = {0, 0, 0, 1},
+		track = t.pane,
 	}
 }
 
