@@ -99,6 +99,11 @@ app_relaunch :: proc(args: startup.Args) {
 	}
 }
 
+// The single-instance app id. The headless platform holds the same named mutex as a windowed run, so a
+// headless test sharing the id would keep the owner's Clipmos from starting while it runs; test builds take
+// one of their own.
+APP_ID :: "Clipmos.Headless" when platform.HEADLESS else "Clipmos"
+
 // Starts Clipmos: the window, hidden until its first frame; the user's data and every area, while the
 // graphics device and the system fonts are made on threads of their own (App_Preload); then the surface, the
 // text and the theme. The app takes ownership of `options.paths`; their zero value resolves the real
@@ -110,7 +115,7 @@ app_init :: proc(a: ^App, driver: render.Driver, options: App_Options) -> bool {
 	a.paths = options.paths
 	a.options.paths = {}
 	if a.paths.data_dir == "" {a.paths = config.paths_resolve()}
-	if platform.init(&a.desktop, "Clipmos") != .Primary {return false}
+	if platform.init(&a.desktop, APP_ID) != .Primary {return false}
 	// Logging goes to the log file from here on, also on the threads started below, which inherit it.
 	a.telemetry.logger = telemetry_logger(a.paths, true)
 	context.logger = a.telemetry.logger
