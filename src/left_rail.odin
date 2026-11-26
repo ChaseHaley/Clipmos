@@ -43,14 +43,12 @@ LEFT_RAIL_CLEAR_MESSAGE ::
 	"Delete all completed segments and events in your rolling buffer? (Saved clips and kept sessions are " +
 	"untouched.)"
 
-// Scroll and text-field state of both rails. The scroll offsets survive across frames so each list keeps its
-// position; the title field mirrors a.montage.title while the user is not typing in it.
+// Scroll state of both rails. The scroll offsets survive across frames so each list keeps its position.
 Rails :: struct {
 	left_scroll:      Scroll,
 	montage_scroll:   Scroll,
 	events_scroll:    Scroll,
 	clips_scroll:     Scroll,
-	title:            Field,
 	// The session card Shift+click marks a range from: the last one clicked, -1 for none.
 	session_anchor:   int,
 	// The current session last frame (-1 for none), so the list reveals it when it changes.
@@ -60,14 +58,12 @@ Rails :: struct {
 }
 
 rails_init :: proc(a: ^App) {
-	field_set(&a.rails.title, a.montage.title)
 	a.rails.session_anchor = -1
 	a.rails.current_session = -1
 }
 
-// Frees the rails' field and the session marks, which a.buf owns.
+// Frees the session marks, which a.buf owns.
 rails_destroy :: proc(a: ^App) {
-	field_destroy(&a.rails.title)
 	services_unmark_sessions(a)
 	delete(a.buf.marked_sessions)
 	a.buf.marked_sessions = nil

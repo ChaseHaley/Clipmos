@@ -422,7 +422,7 @@ SETTINGS_QUALITY_LABELS := [obs.Recording_Quality]string {
 }
 @(private = "file")
 SETTINGS_QUALITY_TIPS := [obs.Recording_Quality]string {
-	.High     = "Near-lossless detail for montages; the largest files.",
+	.High     = "Near-lossless detail for editing; the largest files.",
 	.Balanced = "Good detail with much smaller files.",
 	.Compact  = "The smallest files; fast motion looks softer.",
 }

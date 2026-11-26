@@ -571,7 +571,7 @@ App_Layout :: struct {
 
 // Splits the window into inset floating islands: the topbar pills over the body; in the Buffer view the body
 // holds the left Sessions island, the centre column (unobstructed video over the timeline dock island) and
-// the right rail's two stacked islands (Montage & Speed over Events / Clips).
+// the right rail's two stacked islands (Editor Clips over Events / Clips).
 @(private = "file")
 app_layout :: proc(a: ^App) -> (l: App_Layout) {
 	gap := dp(a, ISLAND_GAP)

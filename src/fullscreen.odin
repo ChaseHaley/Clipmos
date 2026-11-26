@@ -215,10 +215,7 @@ fullscreen_islands :: proc(a: ^App, panel: Fullscreen_Panel, r: Rect) {
 		content := scroll.content
 		lists := Rect{r.x, r.y + gap, r.width - gap, r.height - 2 * gap}
 		height := math.round(lists.height * RIGHT_RAIL_MONTAGE_SHARE)
-		if content > 0 {
-			frame := dp(a, RAIL_HEAD_HEIGHT) + 2 * dp(a, RAIL_FOOTER_PAD_Y) + dp(a, RAIL_FOOTER_CONTROL)
-			height = min(height, frame + content)
-		}
+		if content > 0 {height = min(height, dp(a, RAIL_HEAD_HEIGHT) + content)}
 		montage_r := cut_top(&lists, height)
 		_ = cut_top(&lists, gap)
 		glass_overlay(a, montage_r)

@@ -78,7 +78,7 @@ export_montage_with :: proc(
 	cancel: ^bool,
 	allocator := context.allocator,
 ) -> Result {
-	if len(req.parts) == 0 {return failure(allocator, "Add at least one clip part to the montage")}
+	if len(req.parts) == 0 {return failure(allocator, "Add at least one clip to the Editor")}
 	fallback := options.fallback != "" ? options.fallback : "montage"
 	arena: virtual.Arena
 	if virtual.arena_init_growing(&arena) != nil {return failure(allocator, "Out of memory")}
@@ -278,7 +278,7 @@ join_parts :: proc(
 	list_path := join(work_dir, "concat.txt", scratch)
 	if err := os.write_entire_file(list_path, concat_list_text(entries, scratch)); err != nil {
 		return .Failed, fmt.aprintf(
-			"Failed to concat montage: %s",
+			"Failed to join the clips: %s",
 			os.error_string(err),
 			allocator = scratch,
 		)
@@ -287,7 +287,8 @@ join_parts :: proc(
 	defer tracker_end(tracker)
 	detail: string
 	outcome, detail = run_ffmpeg(concat_argv(list_path, out_path, scratch), tracker, cancel, scratch)
-	return outcome, describe(outcome, detail, "Failed to concat montage: ", "Montage concat failed: ", scratch)
+	failed, prefix := "Failed to join the clips: ", "Joining the clips failed: "
+	return outcome, describe(outcome, detail, failed, prefix, scratch)
 }
 
 // What a source file's streams decide for a re-encode or an audio mix.

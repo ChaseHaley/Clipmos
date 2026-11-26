@@ -126,7 +126,8 @@ topbar_draw :: proc(a: ^App, r: Rect) {
 	record_w := button_width(a, record_label, record_glyph, record_kind)
 	center_w := pad_x + auto_w + gap + obs_w + gap + record_w + pad_x
 
-	// Measure the right pill: live game/GSI readout (only when active or errored) + Settings gear.
+	// Measure the right pill: live game/GSI readout (only when active or errored), the event filter and the
+	// Settings gear.
 	status := a.gsi_status
 	gsi_fresh := status.last_packet_ms > 0 && a.now_ms - status.last_packet_ms < TOPBAR_GSI_FRESH_MS
 	gsi_dot := Dot.Muted
@@ -144,7 +145,7 @@ topbar_draw :: proc(a: ^App, r: Rect) {
 	gsi_gap := dp(a, 6)
 	gsi_pad := dp(a, 4)
 	gsi_w: f32
-	right_w := pad_x + h + pad_x
+	right_w := pad_x + h + right_gap + h + pad_x
 	if gsi_label != "" {
 		gsi_w = gsi_pad + gsi_dot_size + gsi_gap + math.ceil(text_width(a, gsi_label, .Small)) + gsi_pad
 		right_w += gsi_w + right_gap
@@ -253,7 +254,7 @@ topbar_draw :: proc(a: ^App, r: Rect) {
 		services_record_toggle(a)
 	}
 
-	// Right pill controls: live game/GSI readout (when active), Settings gear.
+	// Right pill controls: live game/GSI readout (when active), the event filter, Settings gear.
 	x = right_x
 	if gsi_label != "" {
 		gsi_r := Rect{x, y, gsi_w, h}
@@ -266,6 +267,9 @@ topbar_draw :: proc(a: ^App, r: Rect) {
 		text(a, label_r, gsi_label, .Small, pal.muted)
 		x += gsi_w + right_gap
 	}
+
+	event_filter_button(a, {x, y, h, h})
+	x += h + right_gap
 
 	if icon_button(a, id_of("topbar.settings"), {x, y, h, h}, .Gear, "Settings") && live {
 		settings_open(a)

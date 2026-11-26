@@ -181,7 +181,7 @@ timeline_menu_item_text :: proc(item: Timeline_Menu_Item) -> (label: string, gly
 	case .End_Clip:
 		return "End clip here", .Scissors
 	case .Add_Selection:
-		return "Add selection to Montage", .Plus
+		return "Add selection to Editor", .Plus
 	case .Add_Bookmark:
 		return "Add bookmark here", .Bookmark
 	case .Clear_Range:

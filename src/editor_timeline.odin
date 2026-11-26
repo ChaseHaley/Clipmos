@@ -464,7 +464,7 @@ editor_zoom_buttons :: proc(a: ^App, corner: Rect) {
 	playhead := a.editor.out_secs
 	fit_label :: "Fit"
 	fit_r := cut_right(&row, button_width(a, fit_label, .None, .Chip))
-	fit_tip :: "Fit the montage (0)"
+	fit_tip :: "Fit everything (0)"
 	if button(a, id_of("editor.zoom_fit"), fit_r, fit_label, .Chip, selected = tl.fit, tooltip = fit_tip) {
 		editor_zoom_fit(a)
 	}
@@ -757,11 +757,11 @@ editor_part_block_draw :: proc(a: ^App, part: montage.Part, block: Rect, covered
 	}
 }
 
-// A part's event markers along the bottom of its block (WORK-678): every event in the part's footage at its
-// time on the timeline, as on the Buffer timeline, with a tick on the block's bottom edge for each kill.
-// Markers whose pills would overlap merge into one showing the strongest with a `+N` count; all stay clear of
-// the block's trim edges. Hovering a marker names its events; pressing it acts as pressing the block, and a
-// click that did not drag puts the playhead on its first event.
+// A part's event markers along the bottom of its block (WORK-678): every event in the part's footage that
+// the event filter shows, at its time on the timeline, as on the Buffer timeline, with a tick on the block's
+// bottom edge for each kill. Markers whose pills would overlap merge into one showing the strongest with a
+// `+N` count; all stay clear of the block's trim edges. Hovering a marker names its events; pressing it acts
+// as pressing the block, and a click that did not drag puts the playhead on its first event.
 @(private = "file")
 editor_part_events :: proc(a: ^App, part: montage.Part, index: int, block, lane: Rect, box: Editor_Box) {
 	tl := &a.editor.timeline
@@ -786,7 +786,7 @@ editor_part_events :: proc(a: ^App, part: montage.Part, index: int, block, lane:
 	for i in first ..< len(all) {
 		e := all[i]
 		if e.timestamp_ms > end_ms {break}
-		if !events.filter_match(e.kind, {}) {continue}
+		if !events.filter_match(e.kind, a.buf.hidden_events) {continue}
 		// Kept inside the block, whose edges are rounded to whole pixels; events off screen are left out.
 		x := block.x + f32(f64(e.timestamp_ms - start_ms) / 1000 / speed * tl.px_per_sec)
 		x = min(x, block.x + block.width)

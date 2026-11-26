@@ -240,18 +240,18 @@ jobs_export_current :: proc(a: ^App, target: Export_Target) {
 		if len(plan.parts) == 0 {
 			jobs_plan_destroy(&plan)
 			verb := jobs_verb(target)
-			notify(a, .Error, fmt.tprintf("%s failed: the montage's footage is no longer in the buffer", verb))
+			notify(a, .Error, fmt.tprintf("%s failed: the Editor's footage is no longer in the buffer", verb))
 			return
 		}
 		if skipped > 0 {
-			notify(a, .Info, fmt.tprintf("Skipping %d montage part(s): footage pruned", skipped))
+			notify(a, .Info, fmt.tprintf("Skipping %d Editor clip(s): footage pruned", skipped))
 		}
 	} else if a.buf.has_in && a.buf.has_out && a.buf.out_ms > a.buf.in_ms {
 		plan.kind = .Export_Clip
 		append(&plan.parts, export.Part{start_ms = a.buf.in_ms, end_ms = a.buf.out_ms, speed = 1, volume = 1})
 	} else {
 		jobs_plan_destroy(&plan)
-		notify(a, .Info, "Set Start clip & End clip (or add parts to Montage) first")
+		notify(a, .Info, "Set Start clip & End clip (or add clips to the Editor) first")
 		return
 	}
 
@@ -337,8 +337,8 @@ jobs_launch :: proc(a: ^App) {
 	}
 	j.plan = {}
 	if a.has_snapshot {request.summary = buffer.summary_clone(a.snapshot.buffer)}
-	stage := request.plan.kind == .Export_Clip ? "clip" : "montage"
-	jobs_set_stage(a, fmt.tprintf("%s %s", request.plan.target == .Copy ? "Copying" : "Exporting", stage))
+	verb := request.plan.target == .Copy ? "Copying" : "Exporting"
+	jobs_set_stage(a, fmt.tprintf("%s clip", verb) if request.plan.kind == .Export_Clip else verb)
 	jobs_submit(a, request)
 }
 

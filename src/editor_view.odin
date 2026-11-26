@@ -381,7 +381,7 @@ editor_empty_draw :: proc(a: ^App, r: Rect) {
 	card := Rect{r.x + (r.width - w) / 2, r.y + (r.height - h) / 2, w, h}
 	glass_island(a, card)
 	inner := rect_inset(card, dp(a, 20), dp(a, 18))
-	text(a, cut_top(&inner, dp(a, 24)), "No clips in montage", .Title, pal.text, .Center)
+	text(a, cut_top(&inner, dp(a, 24)), "No clips yet", .Title, pal.text, .Center)
 	_ = cut_top(&inner, dp(a, 6))
 	text(a, cut_top(&inner, dp(a, 20)), "Add clips from Buffer.", .Body, pal.muted, .Center)
 	_ = cut_top(&inner, dp(a, 14))
@@ -418,9 +418,9 @@ editor_transport_draw :: proc(a: ^App, r: Rect) {
 		editor_step_frame(a, false)
 	}
 	_ = cut_left(&row, dp(a, 4))
-	play_label := "Pause" if playing else "Play Montage"
+	play_label := "Pause" if playing else "Play"
 	play_glyph: Glyph = .Pause if playing else .Play
-	pw := max(button_width(a, "Play Montage", .Play, .Primary), button_width(a, "Pause", .Pause, .Primary))
+	pw := max(button_width(a, "Play", .Play, .Primary), button_width(a, "Pause", .Pause, .Primary))
 	if button(a, id_of("editor.play"), cut_left(&row, pw), play_label, .Primary, play_glyph, tooltip = "Space") {
 		editor_toggle_play(a)
 	}
@@ -436,9 +436,9 @@ editor_transport_draw :: proc(a: ^App, r: Rect) {
 	clock := fmt.tprintf("%s / %s", editor_fmt_secs(e.out_secs), editor_fmt_secs(total))
 	clock_w := text_width(a, clock, .Mono) + gap
 	exporting := jobs_busy(a) && !e.library.yt_running
-	export_label := "Copying Montage..." if a.jobs.target == .Copy else "Rendering Montage..."
+	export_label := "Copying..." if a.jobs.target == .Copy else "Rendering..."
 	if !exporting {
-		export_label = fmt.tprintf("Export Montage (%s)", editor_fmt_secs(editor_exported_secs(a)))
+		export_label = fmt.tprintf("Export (%s)", editor_fmt_secs(editor_exported_secs(a)))
 	}
 	export_w := button_width(a, export_label, .Download, .Primary)
 	quality_w := export_quality_width(a, false)
@@ -468,7 +468,7 @@ editor_transport_draw :: proc(a: ^App, r: Rect) {
 	export_quality_button(a, id_of("editor.quality"), cut_right(&row, quality_w), false, true)
 	_ = cut_right(&row, gap)
 	copy_rect := cut_right(&row, icon)
-	if icon_button(a, id_of("editor.copy"), copy_rect, .Copy, "Copy montage to clipboard", !busy) {
+	if icon_button(a, id_of("editor.copy"), copy_rect, .Copy, "Copy to clipboard", !busy) {
 		jobs_export_current(a, .Copy)
 	}
 	if exporting {
