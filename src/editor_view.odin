@@ -441,7 +441,7 @@ editor_transport_draw :: proc(a: ^App, r: Rect) {
 		export_label = fmt.tprintf("Export (%s)", editor_fmt_secs(editor_exported_secs(a)))
 	}
 	export_w := button_width(a, export_label, .Download, .Primary)
-	quality_w := export_quality_width(a, false)
+	quality_w := export_quality_width(a)
 	rest := gap * 7 + split_w + clock_w + export_w + quality_w + icon + dp(a, 60)
 	if exporting {rest += icon + gap}
 	folded := row.width - rest < icon + dp(a, 5) + dp(a, EDITOR_MASTER_SLIDER_W) + dp(a, 4)
@@ -462,14 +462,14 @@ editor_transport_draw :: proc(a: ^App, r: Rect) {
 	export_rect := cut_right(&row, export_w)
 	busy := jobs_busy(a)
 	if button(a, id_of("editor.export"), export_rect, export_label, .Primary, .Download, enabled = !busy) {
-		jobs_export_current(a, .Save)
+		jobs_export_editor(a, .Save)
 	}
 	_ = cut_right(&row, gap)
-	export_quality_button(a, id_of("editor.quality"), cut_right(&row, quality_w), false, true)
+	export_quality_button(a, id_of("editor.quality"), cut_right(&row, quality_w), true)
 	_ = cut_right(&row, gap)
 	copy_rect := cut_right(&row, icon)
 	if icon_button(a, id_of("editor.copy"), copy_rect, .Copy, "Copy to clipboard", !busy) {
-		jobs_export_current(a, .Copy)
+		jobs_export_editor(a, .Copy)
 	}
 	if exporting {
 		bar := Rect{export_rect.x, export_rect.y + export_rect.height - dp(a, 3), export_rect.width, dp(a, 3)}

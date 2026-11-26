@@ -1,10 +1,9 @@
 package main
 
-// The compression picker beside the Save Clip / Export Montage buttons of the dock and the Editor: a button
+// The compression picker beside the Export buttons of the dock and the Editor: a button
 // showing the session's choice that opens a small popup of the export package's compressions. The choice
 // lasts until Clipmos quits; every launch starts at Original (lossless). Copies to the clipboard ignore it.
 
-import "core:fmt"
 import "core:math"
 import "clipmos:export"
 import "cosmos:ui"
@@ -23,21 +22,20 @@ EXPORT_QUALITY_TIP ::
 	"Quality of saved clips and Editor exports. Original keeps the recording untouched; Smaller and Compact " +
 	"re-encode it into a much smaller file for sharing, losing some detail and taking longer."
 
-// The picker's widest button over every compression, so choosing one never shifts the row; `short` drops
-// the "Quality: " prefix for a narrow row.
-export_quality_width :: proc(a: ^App, short: bool) -> f32 {
+// The picker's widest button over every compression, so choosing one never shifts the row.
+export_quality_width :: proc(a: ^App) -> f32 {
 	w: f32
 	for c in export.Compression {
-		w = max(w, button_width(a, export_quality_label(c, short), .Down))
+		w = max(w, button_width(a, export_quality_label(c), .Gem))
 	}
 	return w
 }
 
-// Draws the picker button in `r`; a click opens or closes the popup.
-export_quality_button :: proc(a: ^App, id: Id, r: Rect, short: bool, enabled: bool) {
+// Draws the picker button in `r`, the gem marking it as the quality; a click opens or closes the popup.
+export_quality_button :: proc(a: ^App, id: Id, r: Rect, enabled: bool) {
 	q := &a.export_quality
-	label := export_quality_label(q.compression, short)
-	if button(a, id, r, label, .Normal, .Down, enabled, q.open, EXPORT_QUALITY_TIP) {
+	label := export_quality_label(q.compression)
+	if button(a, id, r, label, .Normal, .Gem, enabled, q.open, EXPORT_QUALITY_TIP) {
 		open := !q.open
 		timeline_menu_close(a)
 		q.open = open
@@ -63,7 +61,7 @@ export_quality_popup_draw :: proc(a: ^App) {
 	pad, row_h, check, gap := dp(a, 5), dp(a, 24), dp(a, 14), dp(a, 12)
 	name_w, hint_w: f32
 	for c in export.Compression {
-		name_w = max(name_w, text_width(a, export_quality_label(c, true), .Body))
+		name_w = max(name_w, text_width(a, export_quality_label(c), .Body))
 		hint_w = max(hint_w, text_width(a, export_quality_hint(c), .Small))
 	}
 	width := max(q.anchor.width, pad * 2 + dp(a, 16) + check + dp(a, 6) + name_w + gap + hint_w)
@@ -91,7 +89,7 @@ export_quality_popup_draw :: proc(a: ^App) {
 			glyph_draw(a, .Check, mark_r, pal.accent)
 		}
 		_ = cut_left(&content, dp(a, 6))
-		text(a, cut_left(&content, name_w + gap), export_quality_label(c, true), .Body, pal.text)
+		text(a, cut_left(&content, name_w + gap), export_quality_label(c), .Body, pal.text)
 		text(a, content, export_quality_hint(c), .Small, pal.muted)
 		if hit.clicked {
 			q.compression = c
@@ -105,19 +103,18 @@ export_quality_popup_draw :: proc(a: ^App) {
 	}
 }
 
-// The compression's name, after "Quality: " unless `short`; a constant or temp-allocated.
+// The compression's name.
 @(private = "file")
-export_quality_label :: proc(c: export.Compression, short: bool) -> string {
-	name: string
+export_quality_label :: proc(c: export.Compression) -> string {
 	switch c {
 	case .Original:
-		name = "Original"
+		return "Original"
 	case .Smaller:
-		name = "Smaller"
+		return "Smaller"
 	case .Compact:
-		name = "Compact"
+		return "Compact"
 	}
-	return name if short else fmt.tprintf("Quality: %s", name)
+	return ""
 }
 
 // What the compression does, beside its name in the popup.

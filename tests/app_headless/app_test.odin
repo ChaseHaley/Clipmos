@@ -18,6 +18,7 @@ import "clipmos:montage"
 import "clipmos:timeline"
 import "cosmos:host"
 import "cosmos:input"
+import "cosmos:platform"
 import "cosmos:pixels"
 import "cosmos:render"
 import app "../../src"
@@ -61,6 +62,7 @@ Scenario :: enum {
 	Frame_Key_Hold,
 	Timeline_Thumbnail,
 	Event_Ribbon,
+	Dock_Narrow,
 }
 
 @(private = "file")
@@ -80,6 +82,7 @@ SCENARIO_NAMES := [Scenario]string {
 	.Frame_Key_Hold = "frame_key_hold",
 	.Timeline_Thumbnail = "timeline_thumbnail",
 	.Event_Ribbon  = "event_ribbon",
+	.Dock_Narrow   = "dock_narrow",
 }
 
 // Every view renders and changes pixels; the captures are left for review.
@@ -161,7 +164,7 @@ run_scenario :: proc(t: ^testing.T, root, media: string, scenario: Scenario) {
 			app.Confirm_Clear_Buffer{},
 		)
 	case .Buffer_Loaded, .Timeline_Menu, .Zoomed, .Fullscreen, .Timeline_Dense, .Session_Zoom, .Event_Filter,
-	     .Frame_Key_Hold, .Timeline_Thumbnail, .Event_Ribbon:
+	     .Frame_Key_Hold, .Timeline_Thumbnail, .Event_Ribbon, .Dock_Narrow:
 		if !load_scene(t, a, media) {return}
 		// A frame lays the snapshot's segments out on the track, which seeks resolve against.
 		pump(a, 2, nil)
@@ -226,6 +229,11 @@ run_scenario :: proc(t: ^testing.T, root, media: string, scenario: Scenario) {
 			timeline_thumbnail(t, a, name)
 		case .Event_Ribbon:
 			event_ribbon(t, a, name)
+		case .Dock_Narrow:
+			buffer_exports_clip(t, a, name)
+			// The smallest window, where the dock's controls row folds the most.
+			min_w, min_h := i32(f32(app.WINDOW_MIN_WIDTH) * a.scale), i32(f32(app.WINDOW_MIN_HEIGHT) * a.scale)
+			app.app_event(a, platform.Resize_Event{window = a.window, width = min_w, height = min_h})
 		case .Buffer_Empty, .Settings, .Confirm, .Editor, .Editor_Drags:
 		}
 	case .Editor, .Editor_Drags:
@@ -464,6 +472,19 @@ filter_restarts :: proc(t: ^testing.T, root: string) {
 		free(a)
 		free_all(context.temp_allocator)
 	}
+}
+
+// Export Clip in the Buffer saves the clip range alone, though the Editor holds clips: the Editor exports its
+// own.
+@(private = "file")
+buffer_exports_clip :: proc(t: ^testing.T, a: ^app.App, name: string) {
+	app.jobs_export_clip(a, .Save)
+	testing.expectf(t, a.jobs.kind == .Export_Clip, "%s: the Buffer started a %v export", name, a.jobs.kind)
+	idle :: proc(a: ^app.App) -> bool {return !app.jobs_busy(a)}
+	if !testing.expectf(t, pump(a, 3000, idle), "%s: the export never finished", name) {return}
+	files, _ := os.read_all_directory_by_path(a.config.clips_dir, context.temp_allocator)
+	saved := len(files) == 1 && strings.has_suffix(files[0].name, "_clip.mp4")
+	testing.expectf(t, saved, "%s: the clips folder holds %v", name, files)
 }
 
 // Windowed, the cursor resting on the video hides after the Hide Cursor delay and comes back when it moves.

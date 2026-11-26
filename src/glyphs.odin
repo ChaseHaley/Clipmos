@@ -59,10 +59,14 @@ Glyph :: enum {
 	Zoom_Out,
 	Step_Back,
 	Step_Forward,
+	Rewind,
+	Fast_Forward,
 	Fullscreen,
 	Exit_Fullscreen,
 	Pin,
 	Filter,
+	Gauge,
+	Gem,
 }
 
 // The glyphs Cosmos already draws, by its own icon.
@@ -120,10 +124,14 @@ GLYPH_ICONS := [Glyph]ui.Icon {
 	.Zoom_Out     = .None,
 	.Step_Back    = .None,
 	.Step_Forward = .None,
+	.Rewind       = .None,
+	.Fast_Forward = .None,
 	.Fullscreen   = .None,
 	.Exit_Fullscreen = .None,
 	.Pin          = .None,
 	.Filter       = .Filter,
+	.Gauge        = .None,
+	.Gem          = .None,
 }
 
 // Draws `g` centred in `r` in `color`: at the icon-button size where `r` has room, smaller in tight spots.
@@ -392,6 +400,13 @@ glyph_paint :: proc(p: Glyph_Pen, g: Glyph) {
 	case .Step_Forward:
 		pen_path(p, {12.5, 3.5}, {12.5, 12.5})
 		pen_triangle(p, {10.5, 8}, {3.5, 3.5}, {3.5, 12.5})
+	case .Rewind:
+		// Two solid triangles pointing back, as video players mark a skip.
+		pen_triangle(p, {1.5, 8}, {7.5, 3.5}, {7.5, 12.5})
+		pen_triangle(p, {8.5, 8}, {14.5, 3.5}, {14.5, 12.5})
+	case .Fast_Forward:
+		pen_triangle(p, {14.5, 8}, {8.5, 3.5}, {8.5, 12.5})
+		pen_triangle(p, {7.5, 8}, {1.5, 3.5}, {1.5, 12.5})
 	case .Fullscreen:
 		// Four corners pointing out.
 		pen_path(p, {2, 6}, {2, 2}, {6, 2})
@@ -409,5 +424,15 @@ glyph_paint :: proc(p: Glyph_Pen, g: Glyph) {
 		pen_path(p, {4.5, 2}, {11.5, 2})
 		pen_path(p, {6, 2}, {6, 6.5}, {3.5, 9.5}, {12.5, 9.5}, {10, 6.5}, {10, 2})
 		pen_path(p, {8, 9.5}, {8, 14.5})
+	case .Gauge:
+		// A speedometer: the upper arc of its dial and the needle swung towards fast.
+		pen_arc(p, 8, 10.5, 6.5, math.PI, math.PI)
+		pen_path(p, {8, 10.5}, {11.5, 6})
+		pen_disc(p, 8, 10.5, 1.25)
+	case .Gem:
+		// A cut gem: its outline, the girdle across it and the facets down to its point.
+		pen_path(p, {4.5, 2.5}, {11.5, 2.5}, {14.5, 6}, {8, 14}, {1.5, 6}, {4.5, 2.5})
+		pen_path(p, {1.5, 6}, {14.5, 6})
+		pen_path(p, {6, 2.5}, {5.5, 6}, {8, 14}, {10.5, 6}, {10, 2.5})
 	}
 }

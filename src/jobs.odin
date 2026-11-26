@@ -207,62 +207,79 @@ jobs_poll :: proc(a: ^App) {
 	clear(&j.batch)
 }
 
-/*
-Saves, or copies to the clipboard, the montage when it has parts, else the in/out range (E19). A range
-reaching into the segment OBS is still writing first asks the recorder to split, then waits in jobs_poll
-for the finalized file.
-*/
-jobs_export_current :: proc(a: ^App, target: Export_Target) {
-	j := &a.jobs
-	if j.busy {return}
+// Saves, or copies to the clipboard, the Buffer's clip range (E19), named by the time it is saved.
+jobs_export_clip :: proc(a: ^App, target: Export_Target) {
+	if a.jobs.busy {return}
+	if !range_valid(a) {
+		notify(a, .Info, "Set Start clip & End clip first")
+		return
+	}
+	plan := jobs_plan_make(a, .Export_Clip, target, "")
+	append(&plan.parts, export.Part{start_ms = a.buf.in_ms, end_ms = a.buf.out_ms, speed = 1, volume = 1})
+	jobs_start(a, plan)
+}
+
+// Saves, or copies to the clipboard, the Editor's clips under its title, with its audio tracks; clips whose
+// footage left the buffer are skipped.
+jobs_export_editor :: proc(a: ^App, target: Export_Target) {
+	if a.jobs.busy {return}
+	if len(a.montage.parts) == 0 {
+		notify(a, .Info, "Add clips to the Editor first")
+		return
+	}
+	segments := services_segments(a)
+	covered := make([]bool, len(a.montage.parts), context.temp_allocator)
+	skipped := 0
+	for part, i in a.montage.parts {
+		covered[i] = montage.part_covered(part, segments)
+		if !covered[i] {skipped += 1}
+	}
+	if skipped == len(a.montage.parts) {
+		verb := jobs_verb(target)
+		notify(a, .Error, fmt.tprintf("%s failed: the Editor's footage is no longer in the buffer", verb))
+		return
+	}
+	if skipped > 0 {
+		notify(a, .Info, fmt.tprintf("Skipping %d Editor clip(s): footage pruned", skipped))
+	}
+	plan := jobs_plan_make(a, .Export_Montage, target, a.montage.title)
+	plan.parts = montage.to_export_parts(a.montage, covered)
+	plan.audio = montage.to_export_audio(a.montage, covered)
+	for &clip in plan.audio {clip.path = strings.clone(clip.path)}
+	jobs_start(a, plan)
+}
+
+// A plan of `kind` for `target`: into the clipboard folder within the copy limit, or into the clips folder
+// at the chosen quality.
+@(private = "file")
+jobs_plan_make :: proc(a: ^App, kind: Job_Kind, target: Export_Target, title: string) -> Jobs_Plan {
 	plan := Jobs_Plan {
+		kind      = kind,
 		target    = target,
 		clips_dir = strings.clone(target == .Copy ? a.paths.clipboard_dir : a.config.clips_dir),
-		title     = strings.clone(a.montage.title),
+		title     = strings.clone(title),
 	}
 	if target == .Copy {
 		plan.limit_bytes = i64(a.config.copy_limit_mb) * 1_000_000
 	} else {
 		plan.compression = a.export_quality.compression
 	}
-	segments := services_segments(a)
-	if len(a.montage.parts) > 0 {
-		plan.kind = .Export_Montage
-		covered := make([]bool, len(a.montage.parts), context.temp_allocator)
-		skipped := 0
-		for part, i in a.montage.parts {
-			covered[i] = montage.part_covered(part, segments)
-			if !covered[i] {skipped += 1}
-		}
-		plan.parts = montage.to_export_parts(a.montage, covered)
-		plan.audio = montage.to_export_audio(a.montage, covered)
-		for &clip in plan.audio {clip.path = strings.clone(clip.path)}
-		if len(plan.parts) == 0 {
-			jobs_plan_destroy(&plan)
-			verb := jobs_verb(target)
-			notify(a, .Error, fmt.tprintf("%s failed: the Editor's footage is no longer in the buffer", verb))
-			return
-		}
-		if skipped > 0 {
-			notify(a, .Info, fmt.tprintf("Skipping %d Editor clip(s): footage pruned", skipped))
-		}
-	} else if a.buf.has_in && a.buf.has_out && a.buf.out_ms > a.buf.in_ms {
-		plan.kind = .Export_Clip
-		append(&plan.parts, export.Part{start_ms = a.buf.in_ms, end_ms = a.buf.out_ms, speed = 1, volume = 1})
-	} else {
-		jobs_plan_destroy(&plan)
-		notify(a, .Info, "Set Start clip & End clip (or add clips to the Editor) first")
-		return
-	}
+	return plan
+}
 
+// Starts the export `plan`, which the jobs take over. One reaching into the segment OBS is still writing
+// first asks the recorder to split, then waits in jobs_poll for the finalized file.
+@(private = "file")
+jobs_start :: proc(a: ^App, plan: Jobs_Plan) {
+	j := &a.jobs
 	j.plan = plan
 	j.busy = true
 	j.kind = plan.kind
-	j.target = target
+	j.target = plan.target
 	j.fraction = 0
 	j.cancel = false
 	now := services_now_ms(a)
-	if a.recorder_running && jobs_touches_active(plan.parts[:], segments, now) {
+	if a.recorder_running && jobs_touches_active(plan.parts[:], services_segments(a), now) {
 		j.waiting = true
 		j.wait_since_ms = now
 		j.wait_after_scan_ms = a.has_snapshot ? a.snapshot.scanned_ms : 0
