@@ -134,8 +134,8 @@ observed_properties := [Observed]Observed_Property {
 // Makes a player that renders on `d3d_device`, an ID3D11Device such as render.device_native_handles
 // returns, and calls `waker` from mpv's threads whenever it has events or a frame, so the UI loop wakes
 // and calls player_poll and player_render. A nil device makes an audio-only player, as for a montage's
-// music: it decodes no video and player_render never renders; with options.pictures it decodes video but
-// shows it only through player_request_picture. Loads libmpv first. On failure `p` is left empty.
+// audio tracks: it decodes no video and player_render never renders; with options.pictures it decodes
+// video but shows it only through player_request_picture. Loads libmpv first. On failure `p` is left empty.
 @(require_results)
 player_create :: proc(
 	p: ^Player,
@@ -187,8 +187,9 @@ player_create :: proc(
 		{"terminal", "no"},
 		{"msg-level", "all=warn"},
 		{"video-timing-offset", "0"},
-		// Clips in a montage play at up to 150% volume.
-		{"volume-max", "150"},
+		// Montage audio plays at up to 300% volume: the Clip Audio volume times a part's, or an audio clip's
+		// gain times its track's volume.
+		{"volume-max", "300"},
 		{"gpu-shader-cache-dir", options.shader_cache_dir},
 	}
 	for setting in settings {
@@ -291,12 +292,12 @@ player_set_speed :: proc(p: ^Player, speed: f64) {
 	player_command(p, "ao-reload")
 }
 
-// Sets the volume in percent, clamped to 0 to 150; above 100 mpv amplifies.
+// Sets the volume in percent, clamped to 0 to 300, the players' volume-max; above 100 mpv amplifies.
 player_set_volume :: proc(p: ^Player, volume: f64) {
-	player_set_double(p, "volume", clamp(volume, 0, 150))
+	player_set_double(p, "volume", clamp(volume, 0, 300))
 }
 
-// Sets whether the loaded file starts over at its end, as a montage's music does, instead of holding there.
+// Sets whether the loaded file starts over at its end instead of holding there.
 player_set_loop :: proc(p: ^Player, looping: bool) {
 	if p.handle == nil {return}
 	err := Mpv_Error(lib.set_property_string(p.handle, "loop-file", "inf" if looping else "no"))

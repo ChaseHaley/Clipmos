@@ -385,6 +385,7 @@ app_tick :: proc(a: ^App, wait_frames := false) {
 	viewer_poll(a)
 	thumbnail_poll(a)
 	editor_poll(a)
+	history_poll(a)
 	tray_sync(a, now)
 	_, settle_error := host.surface_settle(&a.surface, a.device, platform.window_sizing(&a.desktop, a.window))
 	if settle_error == .Device_Lost {
@@ -667,7 +668,7 @@ app_editor_toast_area :: proc(a: ^App, body: Rect) -> Rect {
 	if len(a.montage.parts) == 0 {return body}
 	inner := body
 	gap := dp(a, ISLAND_GAP)
-	_ = cut_bottom(&inner, dp(a, EDITOR_TIMELINE_H) + gap + dp(a, EDITOR_TRANSPORT_H) + gap)
+	_ = cut_bottom(&inner, editor_timeline_h(a, body.height) + gap + dp(a, EDITOR_TRANSPORT_H) + gap)
 	_ = cut_right(&inner, dp(a, EDITOR_INSPECTOR_W) + gap)
 	return inner
 }

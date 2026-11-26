@@ -156,7 +156,7 @@ play :: proc(t: ^testing.T, clip, awkward: string) {
 	testing.expectf(t, abs(length - 2) < 0.1, "audio-only, the clip lasts %v s", length)
 	testing.expect(t, !mpv.player_render(&music, texture, WIDTH, HEIGHT), "an audio-only player rendered")
 
-	// Volume goes up to 150%, and a looping player starts over at the end rather than holding there.
+	// Volume goes up to 300%, and a looping player starts over at the end rather than holding there.
 	mpv.player_set_volume(&music, 400)
 	mpv.player_set_loop(&music, true)
 	mpv.player_command(&music, "seek", "1", "absolute")
@@ -165,13 +165,13 @@ play :: proc(t: ^testing.T, clip, awkward: string) {
 	// buffers audio ahead, so its position stops short of the end before it wraps.
 	past_seek, wrapped := false, false
 	deadline = time.tick_add(time.tick_now(), 5 * time.Second)
-	for !(wrapped && music.state.volume == 150) && before(deadline) {
+	for !(wrapped && music.state.volume == 300) && before(deadline) {
 		mpv.player_poll(&music)
 		if music.state.time_pos > 1.2 {past_seek = true}
 		if past_seek && music.state.time_pos < 0.5 {wrapped = true}
 		time.sleep(2 * time.Millisecond)
 	}
-	testing.expect_value(t, music.state.volume, 150)
+	testing.expect_value(t, music.state.volume, 300)
 	testing.expectf(t, wrapped, "the looping player did not start over; it is at %v s", music.state.time_pos)
 }
 

@@ -98,6 +98,8 @@ App :: struct {
 	// Newest first; refreshed by the services every 3 s and after an export.
 	clips:            [dynamic]buffer.Clip,
 	montage:          montage.Montage,
+	// The montage's undo and redo (montage_history.odin).
+	history:          Montage_History,
 	library:          [dynamic]audiolib.Item,
 	jobs:             Jobs,
 	// The audio peaks the editor timeline draws (waveform_service.odin).

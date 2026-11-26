@@ -52,6 +52,7 @@ Scenario :: enum {
 	Settings,
 	Confirm,
 	Editor,
+	Editor_Drags,
 	Zoomed,
 	Fullscreen,
 	Timeline_Dense,
@@ -70,6 +71,7 @@ SCENARIO_NAMES := [Scenario]string {
 	.Settings      = "settings",
 	.Confirm       = "confirm",
 	.Editor        = "editor",
+	.Editor_Drags  = "editor_drags",
 	.Zoomed        = "zoomed",
 	.Fullscreen    = "fullscreen",
 	.Timeline_Dense = "timeline_dense",
@@ -224,15 +226,191 @@ run_scenario :: proc(t: ^testing.T, root, media: string, scenario: Scenario) {
 			timeline_thumbnail(t, a, name)
 		case .Event_Ribbon:
 			event_ribbon(t, a, name)
-		case .Buffer_Empty, .Settings, .Confirm, .Editor:
+		case .Buffer_Empty, .Settings, .Confirm, .Editor, .Editor_Drags:
 		}
-	case .Editor:
+	case .Editor, .Editor_Drags:
 		if !load_scene(t, a, media) {return}
 		app.app_set_mode(a, .Editor)
 		if !testing.expectf(t, pump(a, 600, editor_shows), "%s: the editor showed no frame", name) {return}
+		if scenario == .Editor {
+			editor_tracks(t, a, name)
+		} else {
+			editor_drags(t, a, name)
+		}
 	}
 	pump(a, 10, nil)
 	capture(t, a, name)
+}
+
+// The time the next mouse event editor_drags sends carries, a second after the last, so two presses on
+// one control are never taken for a double click.
+@(private = "file")
+drag_clock: i64
+
+// Sends a left-button drag from `from` to `to` in eight moves with `modifiers` held, turning the app's
+// loop after each event, and releases it unless `hold`.
+@(private = "file")
+drag :: proc(a: ^app.App, from, to: [2]f32, modifiers: input.Modifiers = {}, hold := false) {
+	clock :: proc() -> i64 {
+		drag_clock += 1_000_000_000
+		return drag_clock
+	}
+	at :: proc(p: [2]f32) -> [2]i32 {return {i32(math.round(p.x)), i32(math.round(p.y))}}
+	start := at(from)
+	app.app_event(a, input.Mouse_Move_Event{window = a.window, x = start.x, y = start.y, modifiers = modifiers})
+	pump(a, 1, nil)
+	press := input.Mouse_Button_Event {
+		window    = a.window,
+		button    = .Left,
+		pressed   = true,
+		x         = start.x,
+		y         = start.y,
+		modifiers = modifiers,
+		time_ns   = clock(),
+	}
+	app.app_event(a, press)
+	pump(a, 2, nil)
+	for i in 1 ..= 8 {
+		p := at(from + (to - from) * f32(i) / 8)
+		move := input.Mouse_Move_Event {
+			window    = a.window,
+			x         = p.x,
+			y         = p.y,
+			buttons   = {.Left},
+			modifiers = modifiers,
+			time_ns   = clock(),
+		}
+		app.app_event(a, move)
+		pump(a, 1, nil)
+	}
+	if hold {return}
+	end := at(to)
+	release := press
+	release.pressed, release.x, release.y, release.time_ns = false, end.x, end.y, clock()
+	app.app_event(a, release)
+	pump(a, 3, nil)
+}
+
+// Presses and releases `key` with `modifiers` held.
+@(private = "file")
+tap :: proc(a: ^app.App, key: input.Key, modifiers: input.Modifiers = {}) {
+	app.app_event(a, input.Key_Event{window = a.window, key = key, modifiers = modifiers, pressed = true})
+	pump(a, 2, nil)
+	app.app_event(a, input.Key_Event{window = a.window, key = key, modifiers = modifiers, pressed = false})
+	pump(a, 2, nil)
+}
+
+// The Editor's timeline by mouse and keys, as a user drives it: a part dragged before the other reorders
+// the Clips track (captured mid-drag as editor_drags_reorder) and Ctrl+Z takes that back; a part's end
+// dragged left trims it; an audio clip dragged right moves along its track, and dragged onto the row below
+// the last track gets a track of its own; Ctrl+Z and Ctrl+Y step through those edits. Alt keeps the drags
+// from snapping, so where they land follows the pointer alone.
+@(private = "file")
+editor_drags :: proc(t: ^testing.T, a: ^app.App, name: string) {
+	segments := app.services_segments(a)
+	song := montage.Audio_Source{path = segments[0].path, filename = "segment_1.mp4", serve_name = "s1"}
+	track := montage.add_track(&a.montage)
+	_ = montage.add_audio_clip(&a.montage, track, song, 0.5, 0, 1, 0)
+	app.montage_changed(a)
+	pump(a, 5, nil)
+	tl := &a.editor.timeline
+	lanes := tl.lanes
+	gap := app.dp(a, app.EDITOR_LANE_GAP)
+	clips_y := lanes.y + app.dp(a, app.EDITOR_LANE_VIDEO_H) / 2
+	track_y := lanes.y + app.dp(a, app.EDITOR_LANE_VIDEO_H) + gap + app.dp(a, app.EDITOR_LANE_AUDIO_H) + gap +
+		app.dp(a, app.EDITOR_LANE_AUDIO_H) / 2
+	add_y := track_y + app.dp(a, app.EDITOR_LANE_AUDIO_H) / 2 + gap + app.dp(a, app.EDITOR_ADD_ROW_H) / 2
+	x :: proc(a: ^app.App, secs: f64) -> f32 {
+		return app.editor_x(&a.editor.timeline, a.editor.timeline.lanes, secs)
+	}
+	labels :: proc(a: ^app.App) -> string {
+		names := make([]string, len(a.montage.parts), context.temp_allocator)
+		for part, i in a.montage.parts {names[i] = part.label}
+		return strings.join(names, ",", context.temp_allocator)
+	}
+	testing.expectf(t, labels(a) == "Round 1,3K", "%s: the parts start as %s", name, labels(a))
+
+	// The 3K part (2 s to 5 s) dragged by its middle to the very start drops before Round 1.
+	drag(a, {x(a, 3.5), clips_y}, {x(a, 0.6), clips_y}, {.Alt}, hold = true)
+	capture(t, a, fmt.tprintf("%s_reorder", name))
+	release := input.Mouse_Button_Event{window = a.window, button = .Left, x = i32(x(a, 0.6)), y = i32(clips_y)}
+	app.app_event(a, release)
+	pump(a, 5, nil)
+	testing.expectf(t, labels(a) == "3K,Round 1", "%s: after the reorder the parts are %s", name, labels(a))
+	tap(a, .Z, {.Control})
+	testing.expectf(t, labels(a) == "Round 1,3K", "%s: Ctrl+Z left the parts as %s", name, labels(a))
+
+	// Round 1's end (at 2 s) dragged half a second left trims half a second of its footage.
+	end_before := a.montage.parts[0].end_ms
+	edge := x(a, 2) - 1
+	drag(a, {edge, clips_y}, {edge - f32(0.5 * tl.px_per_sec), clips_y}, {.Alt})
+	trimmed := end_before - a.montage.parts[0].end_ms
+	testing.expectf(t, abs(trimmed - 500) <= 20, "%s: the end trim took %d ms off, not 500", name, trimmed)
+
+	// The audio clip (0.5 s to 1.5 s) dragged one second right starts at 1.5 s.
+	drag(a, {x(a, 1), track_y}, {x(a, 2), track_y}, {.Alt})
+	clip := a.montage.tracks[0].clips[0]
+	testing.expectf(t, abs(clip.at_secs - 1.5) < 0.02, "%s: the moved clip starts at %.3f", name, clip.at_secs)
+	// Dragged onto the row below the last track, it gets a new track.
+	drag(a, {x(a, 2), track_y}, {x(a, 2), add_y}, {.Alt})
+	tracks := a.montage.tracks[:]
+	moved := len(tracks) == 2 && len(tracks[0].clips) == 0 && len(tracks[1].clips) == 1
+	testing.expectf(t, moved, "%s: the clip did not move to a new track (%d tracks)", name, len(tracks))
+	tap(a, .Z, {.Control})
+	testing.expectf(t, len(a.montage.tracks[0].clips) == 1, "%s: Ctrl+Z did not bring the clip back", name)
+	tap(a, .Y, {.Control})
+	testing.expectf(t, len(a.montage.tracks) == 2, "%s: Ctrl+Y did not make the new track again", name)
+}
+
+// The audio file editor_tracks lays on the timeline.
+@(private = "file")
+tracks_music: string
+
+// The Editor with two audio tracks under the montage: a pulsing tone with fades in and out, selected, and
+// a short stretch of it on a second track. The capture waits for the waveforms of the tone and of the
+// footage, and the tone's clip learns the file's length without changing its own.
+@(private = "file")
+editor_tracks :: proc(t: ^testing.T, a: ^app.App, name: string) {
+	// In the app's data folder, which outlives the scenario's frames; pump frees the temp allocator every
+	// frame.
+	tracks_music = fmt.aprintf("%s/pulse.m4a", a.paths.data_dir)
+	defer delete(tracks_music)
+	state, stdout, stderr, exec_error := os.process_exec(
+		{
+			command = {
+				"ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+				"-f", "lavfi", "-i", "aevalsrc=0.8*sin(2*PI*220*t)*abs(sin(PI*t)):s=48000:d=8",
+				"-c:a", "aac", tracks_music,
+			},
+		},
+		context.allocator,
+	)
+	delete(stdout)
+	defer delete(stderr)
+	made := exec_error == nil && state.exit_code == 0
+	if !testing.expectf(t, made, "%s: ffmpeg failed: %s", name, string(stderr)) {return}
+	source := montage.Audio_Source{path = tracks_music, filename = "pulse.m4a", serve_name = "pulse.m4a"}
+	music := montage.add_track(&a.montage)
+	clip := montage.add_audio_clip(&a.montage, music, source, 0.5, 0, 4, 0)
+	montage.set_audio_fades(&a.montage, clip, 1, 1.5)
+	hits := montage.add_track(&a.montage)
+	_ = montage.add_audio_clip(&a.montage, hits, source, 2, 1, 1.2, 0)
+	app.montage_changed(a)
+	app.editor_select(a, clip)
+	analysed :: proc(a: ^app.App) -> bool {
+		secs, ok := app.waveform_file_secs(a, tracks_music)
+		if !ok || a.montage.tracks[0].clips[0].file_secs != secs {return false}
+		part := a.montage.parts[0]
+		peaks: [8]f32
+		app.waveform_footage_columns(a, f64(part.start_ms), f64(part.end_ms), peaks[:])
+		for v in peaks {
+			if v <= 0 {return false}
+		}
+		return true
+	}
+	testing.expectf(t, pump(a, 2000, analysed), "%s: the waveforms were never analysed", name)
+	c := a.montage.tracks[0].clips[0]
+	testing.expectf(t, abs(c.file_secs - 8) < 0.1 && c.length_secs == 4, "%s: the tone's clip is %v", name, c)
 }
 
 // The event filter survives a restart: what was hidden at exit is hidden at the next start, and showing

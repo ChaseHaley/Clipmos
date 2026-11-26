@@ -1,6 +1,7 @@
 #+build windows
 package export_test
 
+import "core:fmt"
 import "core:os"
 import "core:strconv"
 import "core:strings"
@@ -125,6 +126,62 @@ stream_types :: proc(t: ^testing.T, path: string) -> string {
 	return out
 }
 
+// The loudest sample, in dBFS, of the `length` seconds of the file's audio from `from`, as volumedetect reports
+// it; -1000 when it cannot be read.
+@(private = "file")
+max_volume_db :: proc(t: ^testing.T, path: string, from, length: f64) -> f64 {
+	argv := []string {
+		"ffmpeg",
+		"-hide_banner",
+		"-nostats",
+		"-ss",
+		fmt.tprintf("%.3f", from),
+		"-t",
+		fmt.tprintf("%.3f", length),
+		"-i",
+		path,
+		"-af",
+		"volumedetect",
+		"-f",
+		"null",
+		"-",
+	}
+	result, err := process.run(argv, {timeout = 60 * time.Second}, context.temp_allocator)
+	if !testing.expectf(t, err == .None && result.exit_code == 0, "volumedetect failed: %s", result.stderr) {
+		return -1000
+	}
+	_, found, rest := strings.partition(result.stderr, "max_volume:")
+	if !testing.expectf(t, found != "", "no max_volume in %q", result.stderr) {return -1000}
+	value, _, _ := strings.partition(strings.trim_space(rest), " ")
+	if value == "-inf" {return -1000}
+	db, ok := strconv.parse_f64(value)
+	testing.expectf(t, ok, "max_volume %q", value)
+	return db
+}
+
+// A `secs` long 220 Hz tone at `path`, as an audio file to lay under a montage.
+@(private = "file")
+make_tone :: proc(t: ^testing.T, path: string, secs: string) -> bool {
+	argv := []string {
+		"ffmpeg",
+		"-y",
+		"-hide_banner",
+		"-loglevel",
+		"error",
+		"-f",
+		"lavfi",
+		"-i",
+		"sine=frequency=220",
+		"-t",
+		secs,
+		"-c:a",
+		"aac",
+		path,
+	}
+	_, ok := run_tool(t, argv)
+	return ok
+}
+
 @(private = "file")
 file_count :: proc(t: ^testing.T, dir: string) -> int {
 	if !os.exists(dir) {return 0}
@@ -235,31 +292,31 @@ atempo_chain_keeps_factors_in_range :: proc(t: ^testing.T) {
 
 @(test)
 montage_is_lossless_matrix :: proc(t: ^testing.T) {
-	plain := []export.Part{{0, 1000, 1, false}, {2000, 3000, 1, false}}
-	sped := []export.Part{{0, 1000, 1, false}, {2000, 3000, 2, false}}
-	nearly := []export.Part{{0, 1000, 1.005, false}}
-	muted := []export.Part{{0, 1000, 1, true}}
+	plain := []export.Part{{0, 1000, 1, false, 1}, {2000, 3000, 1, false, 1}}
+	sped := []export.Part{{0, 1000, 1, false, 1}, {2000, 3000, 2, false, 1}}
+	nearly := []export.Part{{0, 1000, 1.005, false, 1.005}}
+	muted := []export.Part{{0, 1000, 1, true, 1}}
+	quiet := []export.Part{{0, 1000, 1, false, 1}, {2000, 3000, 1, false, 0.5}}
+	loud := []export.Part{{0, 1000, 1, false, 1.5}}
+	clips := []export.Audio_Clip{{path = `C:\music.mp3`, at_secs = 0.5, length_secs = 1, volume = 1}}
 	Vector :: struct {
-		parts:  []export.Part,
-		volume: f64,
-		music:  string,
-		want:   bool,
+		parts: []export.Part,
+		audio: []export.Audio_Clip,
+		want:  bool,
 	}
 	vectors := []Vector {
-		{plain, 1, "", true},
-		{plain, 1, `C:\music.mp3`, true},
-		{plain, 1.005, "", true},
-		{plain, 0.5, "", false},
-		{plain, 1.5, "", false},
-		{sped, 1, "", false},
-		{nearly, 1, "", true},
-		{muted, 1, "", false},
+		{plain, nil, true},
+		{plain, clips, true},
+		{nearly, nil, true},
+		{quiet, nil, false},
+		{loud, nil, false},
+		{sped, nil, false},
+		{muted, nil, false},
 	}
 	for v, i in vectors {
 		req := export.Montage_Request {
-			parts       = v.parts,
-			clip_volume = v.volume,
-			music_path  = v.music,
+			parts = v.parts,
+			audio = v.audio,
 		}
 		testing.expectf(t, export.montage_is_lossless(req) == v.want, "vector %d", i)
 	}
@@ -350,20 +407,19 @@ invalid_ranges_and_active_segments_are_refused :: proc(t: ^testing.T) {
 	}
 
 	montage := export.Montage_Request {
-		segments    = segments,
-		parts       = []export.Part {
-			{BASE_MS, BASE_MS + 1000, 2, false},
-			{BASE_MS + 2100, BASE_MS + 2500, 1, false},
+		segments  = segments,
+		parts     = []export.Part {
+			{BASE_MS, BASE_MS + 1000, 2, false, 1},
+			{BASE_MS + 2100, BASE_MS + 2500, 1, false, 1},
 		},
-		clips_dir   = clips,
-		clip_volume = 1,
+		clips_dir = clips,
 	}
 	r := export.export_montage(montage, nil, nil, nil)
 	testing.expectf(t, !r.ok && strings.has_prefix(r.message, "Part 2: "), "message %q", r.message)
 	testing.expect(t, strings.contains(r.message, "still recording"))
 	export.result_destroy(&r)
 
-	empty := export.export_montage({clips_dir = clips, clip_volume = 1}, nil, nil, nil)
+	empty := export.export_montage({clips_dir = clips}, nil, nil, nil)
 	testing.expect_value(t, empty.message, "Add at least one clip part to the montage")
 	export.result_destroy(&empty)
 	testing.expect_value(t, file_count(t, clips), 0)
@@ -421,15 +477,16 @@ lossless_montage_joins_parts :: proc(t: ^testing.T) {
 	segments, generated := make_segments(t, dir)
 	if !generated {return}
 	clips := join(dir, "clips")
+	// The audio clip's file is missing, so it is left out and the parts are still only stream-copied.
 	req := export.Montage_Request {
-		segments    = segments,
-		parts       = []export.Part {
-			{BASE_MS + 200, BASE_MS + 1200, 1, false},
-			{BASE_MS + 2500, BASE_MS + 3500, 1, false},
+		segments  = segments,
+		parts     = []export.Part {
+			{BASE_MS + 200, BASE_MS + 1200, 1, false, 1},
+			{BASE_MS + 2500, BASE_MS + 3500, 1, false, 1},
 		},
-		title       = "lossless",
-		clips_dir   = clips,
-		clip_volume = 1,
+		title     = "lossless",
+		clips_dir = clips,
+		audio     = []export.Audio_Clip{{path = join(dir, "missing.m4a"), length_secs = 1, volume = 1}},
 	}
 	r := export.export_montage(req, nil, nil, nil)
 	defer export.result_destroy(&r)
@@ -440,46 +497,28 @@ lossless_montage_joins_parts :: proc(t: ^testing.T) {
 }
 
 @(test)
-reencoded_montage_applies_speed_mute_and_music :: proc(t: ^testing.T) {
+reencoded_montage_applies_speed_mute_volume_and_audio :: proc(t: ^testing.T) {
 	dir, made := make_temp(t)
 	if !made {return}
 	defer os.remove_all(dir)
 	segments, generated := make_segments(t, dir)
 	if !generated {return}
 	music := join(dir, "music.m4a")
-	music_argv := []string {
-		"ffmpeg",
-		"-y",
-		"-hide_banner",
-		"-loglevel",
-		"error",
-		"-f",
-		"lavfi",
-		"-i",
-		"sine=frequency=220",
-		"-t",
-		"1",
-		"-c:a",
-		"aac",
-		music,
-	}
-	if _, ok := run_tool(t, music_argv); !ok {return}
+	if !make_tone(t, music, "1") {return}
 	clips := join(dir, "clips")
-	// 1 s at 2x, 1 s across both segments at 0.5x, and 0.5 s muted at 1x: 0.5 + 2 + 0.5 seconds out.
+	// 1 s at 2x, 1 s across both segments at 0.5x and half volume, and 0.5 s muted at 1x: 0.5 + 2 + 0.5
+	// seconds out.
 	parts := []export.Part {
-		{BASE_MS + 500, BASE_MS + 1500, 2, false},
-		{BASE_MS + 1500, BASE_MS + 2500, 0.5, false},
-		{BASE_MS + 3000, BASE_MS + 3500, 1, true},
+		{BASE_MS + 500, BASE_MS + 1500, 2, false, 1},
+		{BASE_MS + 1500, BASE_MS + 2500, 0.5, false, 0.5},
+		{BASE_MS + 3000, BASE_MS + 3500, 1, true, 1},
 	}
 	req := export.Montage_Request {
-		segments          = segments,
-		parts             = parts,
-		title             = "Ramp Mix",
-		clips_dir         = clips,
-		clip_volume       = 1,
-		music_path        = music,
-		music_volume      = 0.5,
-		music_offset_secs = 0.2,
+		segments  = segments,
+		parts     = parts,
+		title     = "Ramp Mix",
+		clips_dir = clips,
+		audio     = []export.Audio_Clip{{path = music, at_secs = 1, in_secs = 0.2, length_secs = 0.8, volume = 0.5}},
 	}
 	log := Progress_Log {
 		in_range  = true,
@@ -498,6 +537,144 @@ reencoded_montage_applies_speed_mute_and_music :: proc(t: ^testing.T) {
 	testing.expect_value(t, file_count(t, clips), 1)
 }
 
+// The mix filter pads the stitched audio to the video's length, or stands silence in for it, and lays every clip
+// that starts before the end over it with its volume, fades and delay; the argv seeks and cuts each clip's file.
+@(test)
+audio_mix_filter_and_argv_place_the_clips :: proc(t: ^testing.T) {
+	clips := []export.Audio_Clip {
+		{path = `C:\a.m4a`, at_secs = 0.5, in_secs = 0, length_secs = 1, volume = 1, fade_in_secs = 0.3},
+		{path = `C:\b.mp3`, at_secs = 2.5, in_secs = 1, length_secs = 1, volume = 0.5, fade_out_secs = 0.5},
+		{path = `C:\late.mp3`, at_secs = 4, length_secs = 1, volume = 1},
+		{path = `C:\empty.mp3`, at_secs = 1, length_secs = 0, volume = 1},
+	}
+	FORMAT :: "aformat=sample_rates=48000:channel_layouts=stereo"
+	want :=
+		"[0:a]" + FORMAT + ",apad,atrim=duration=4.000[base];" +
+		"[1:a]" + FORMAT + ",asetpts=PTS-STARTPTS,volume=1.000,afade=t=in:st=0:d=0.300,adelay=500:all=1[c1];" +
+		"[2:a]" + FORMAT + ",asetpts=PTS-STARTPTS,volume=0.500,afade=t=out:st=0.500:d=0.500,adelay=2500:all=1[c2];" +
+		"[base][c1][c2]amix=inputs=3:duration=first:dropout_transition=0:normalize=0[aout]"
+	testing.expect_value(t, export.audio_mix_filter(clips, true, 4, context.temp_allocator), want)
+
+	// Without stitched audio the base is silence; a gain over 4 is clamped and fades longer than the clip
+	// cover it.
+	odd := []export.Audio_Clip {
+		{path = `C:\a.m4a`, at_secs = 0, length_secs = 2, volume = 9, fade_in_secs = 3, fade_out_secs = 3},
+	}
+	want =
+		"anullsrc=r=48000:cl=stereo,atrim=duration=3.500[base];" +
+		"[1:a]" + FORMAT + ",asetpts=PTS-STARTPTS,volume=4.000,afade=t=in:st=0:d=2.000," +
+		"afade=t=out:st=0.000:d=2.000,adelay=0:all=1[c1];" +
+		"[base][c1]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]"
+	testing.expect_value(t, export.audio_mix_filter(odd, false, 3.5, context.temp_allocator), want)
+
+	// No clip plays: the base alone is the output.
+	testing.expect_value(
+		t,
+		export.audio_mix_filter(clips[2:], false, 4, context.temp_allocator),
+		"anullsrc=r=48000:cl=stereo,atrim=duration=4.000[aout]",
+	)
+
+	argv := export.audio_mix_argv(`C:\work\stitched.mp4`, clips, true, 4, 0, `C:\clips\out.mp4`, context.temp_allocator)
+	want_argv := []string {
+		process.tool_path(.Ffmpeg),
+		"-y",
+		"-hide_banner",
+		"-loglevel",
+		"error",
+		"-nostats",
+		"-progress",
+		"pipe:1",
+		"-i",
+		`C:\work\stitched.mp4`,
+		"-ss",
+		"0.000",
+		"-t",
+		"1.000",
+		"-i",
+		`C:\a.m4a`,
+		"-ss",
+		"1.000",
+		"-t",
+		"1.000",
+		"-i",
+		`C:\b.mp3`,
+		"-filter_complex",
+		export.audio_mix_filter(clips, true, 4, context.temp_allocator),
+		"-map",
+		"0:v:0",
+		"-map",
+		"[aout]",
+		"-c:v",
+		"copy",
+		"-c:a",
+		"aac",
+		"-b:a",
+		"192k",
+		"-movflags",
+		"+faststart",
+		`C:\clips\out.mp4`,
+	}
+	if !testing.expectf(t, len(argv) == len(want_argv), "%d arguments, want %d", len(argv), len(want_argv)) {return}
+	for arg, i in argv {
+		testing.expectf(t, arg == want_argv[i], "argument %d: got %q, want %q", i, arg, want_argv[i])
+	}
+}
+
+// Two audio clips under a silent 4 s montage play where they are placed, fade in where asked, and leave the
+// rest silent; the video's length bounds the output.
+@(test)
+audio_clips_play_at_their_positions :: proc(t: ^testing.T) {
+	dir, made := make_temp(t)
+	if !made {return}
+	defer os.remove_all(dir)
+	segments, generated := make_segments(t, dir)
+	if !generated {return}
+	tone := join(dir, "tone.m4a")
+	if !make_tone(t, tone, "3") {return}
+	clips := join(dir, "clips")
+	req := export.Montage_Request {
+		segments  = segments,
+		parts     = []export.Part{{BASE_MS, BASE_MS + 2000, 1, true, 1}, {BASE_MS + 2000, BASE_MS + 4000, 1, true, 1}},
+		title     = "Placed",
+		clips_dir = clips,
+		audio     = []export.Audio_Clip {
+			{path = tone, at_secs = 0.5, in_secs = 0, length_secs = 1, volume = 1, fade_in_secs = 0.3},
+			{path = tone, at_secs = 2.5, in_secs = 1, length_secs = 2, volume = 0.5, fade_out_secs = 0.5},
+		},
+	}
+	log := Progress_Log {
+		in_range  = true,
+		monotonic = true,
+	}
+	r := export.export_montage_with(req, {skip_nvenc = true}, log_progress, &log, nil)
+	defer export.result_destroy(&r)
+	if !testing.expectf(t, r.ok, "export failed: %s", r.message) {return}
+	got := media_duration(t, r.saved.path)
+	testing.expectf(t, abs(got - 4.0) <= DURATION_SLACK, "duration %v, want 4", got)
+	types := stream_types(t, r.saved.path)
+	testing.expectf(t, strings.contains(types, "video") && strings.contains(types, "audio"), "streams %q", types)
+	testing.expect(t, log.calls > 0 && log.in_range && log.monotonic)
+	testing.expectf(t, log.last > 0.99, "final progress %v", log.last)
+	testing.expect_value(t, file_count(t, clips), 1)
+
+	Window :: struct {
+		from, length: f64,
+		loud:         bool,
+	}
+	windows := []Window{{0, 0.35, false}, {0.9, 0.5, true}, {1.7, 0.6, false}, {2.6, 0.4, true}}
+	for w in windows {
+		db := max_volume_db(t, r.saved.path, w.from, w.length)
+		if w.loud {
+			testing.expectf(t, db > -30, "%.2f s: %.1f dB, want the tone", w.from, db)
+		} else {
+			testing.expectf(t, db < -60, "%.2f s: %.1f dB, want silence", w.from, db)
+		}
+	}
+	fading := max_volume_db(t, r.saved.path, 0.5, 0.08)
+	full := max_volume_db(t, r.saved.path, 0.9, 0.5)
+	testing.expectf(t, fading < full - 6, "fade in: %.1f dB at its start, %.1f dB once in", fading, full)
+}
+
 @(test)
 cancel_stops_the_export_and_deletes_its_output :: proc(t: ^testing.T) {
 	dir, made := make_temp(t)
@@ -514,11 +691,10 @@ cancel_stops_the_export_and_deletes_its_output :: proc(t: ^testing.T) {
 		cancel           = &cancel,
 	}
 	req := export.Montage_Request {
-		segments    = segments,
-		parts       = []export.Part{{BASE_MS, BASE_MS + 4000, 0.25, false}},
-		title       = "cancelled",
-		clips_dir   = clips,
-		clip_volume = 1,
+		segments  = segments,
+		parts     = []export.Part{{BASE_MS, BASE_MS + 4000, 0.25, false, 1}},
+		title     = "cancelled",
+		clips_dir = clips,
 	}
 	r := export.export_montage_with(req, {skip_nvenc = true}, log_progress, &log, &cancel)
 	defer export.result_destroy(&r)
@@ -592,10 +768,9 @@ share_copy_fits_the_size_limit :: proc(t: ^testing.T) {
 	segments, generated := make_large_segment(t, dir)
 	if !generated {return}
 	req := export.Montage_Request {
-		segments    = segments,
-		parts       = []export.Part{{BASE_MS, BASE_MS + 4000, 1, false}},
-		clips_dir   = join(dir, "saved"),
-		clip_volume = 1,
+		segments  = segments,
+		parts     = []export.Part{{BASE_MS, BASE_MS + 4000, 1, false, 1}},
+		clips_dir = join(dir, "saved"),
 	}
 	saved := export.export_montage(req, nil, nil, nil)
 	defer export.result_destroy(&saved)

@@ -41,13 +41,12 @@ export_clip_with :: proc(
 	if options.compression == .Original && options.video_kbps <= 0 {
 		return clip_export(req, "clip", progress, user, cancel, allocator)
 	}
-	parts := [1]Part{{start_ms = req.start_ms, end_ms = req.end_ms, speed = 1}}
+	parts := [1]Part{{start_ms = req.start_ms, end_ms = req.end_ms, speed = 1, volume = 1}}
 	montage := Montage_Request {
-		segments    = req.segments,
-		parts       = parts[:],
-		title       = req.title,
-		clips_dir   = req.clips_dir,
-		clip_volume = 1,
+		segments  = req.segments,
+		parts     = parts[:],
+		title     = req.title,
+		clips_dir = req.clips_dir,
 	}
 	encode := options
 	encode.fallback = "clip"
