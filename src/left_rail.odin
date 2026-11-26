@@ -5,6 +5,7 @@ import "core:math"
 import "core:strings"
 import "clipmos:events"
 import "clipmos:timeline"
+import "cosmos:ui"
 
 // Shared rail metrics in DIPs (spec-buffer-ui 2.1): the fixed rail-head, the scrolling rail-body's padding
 // and item gap, and the line heights the cards and rows lay their text out on.
@@ -52,6 +53,8 @@ Rails :: struct {
 	session_anchor:   int,
 	// The current session last frame (-1 for none), so the list reveals it when it changes.
 	current_session:  int,
+	// Smooth slide (0 = Events, 1 = Clips) for the right rail's tab underline.
+	tab_slide:        ui.Motion,
 }
 
 rails_init :: proc(a: ^App) {

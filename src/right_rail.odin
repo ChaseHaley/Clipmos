@@ -330,11 +330,11 @@ right_rail_lists :: proc(a: ^App, r: Rect) {
 		selected := a.buf.sidebar_tab == tab
 		color := pal.text if selected || interaction.hovered else pal.muted
 		text(a, tab_r, labels[tab], Text_Kind.Strong if selected else Text_Kind.Body, color, .Center)
-		if selected {
-			underline := dp(a, RIGHT_RAIL_TAB_UNDERLINE)
-			fill(a, Rect{tab_r.x, tab_r.y + tab_r.height - underline, tab_r.width, underline}, pal.accent)
-		}
 	}
+	tab_t := slide_step(a, &a.rails.tab_slide, 1 if a.buf.sidebar_tab == .Clips else 0)
+	underline := dp(a, RIGHT_RAIL_TAB_UNDERLINE)
+	bar := Rect{tabs.x + tab_t * half, tabs.y + tabs.height - 1 - underline, half, underline}
+	fill(a, bar, pal.accent, underline / 2)
 
 	if a.buf.sidebar_tab == .Events {
 		_ = interact(a, id_of("right_rail.filter"), filter)

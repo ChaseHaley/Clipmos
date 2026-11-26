@@ -55,6 +55,7 @@ Settings_View :: struct {
 	to_tray:            bool,
 	auto_clip:          bool,
 	style_opaque:       bool,
+	style_slide:        ui.Motion,
 	ambient_brightness: f64,
 	ambient_softness:   f64,
 	glass_frost:        f64,
@@ -104,6 +105,8 @@ settings_open :: proc(a: ^App) {
 	s.to_tray = c.minimize_to_tray
 	s.auto_clip = c.auto_clip_bounds
 	s.style_opaque = c.appearance_style == config.STYLE_OPAQUE
+	s.style_slide = {}
+	ui.motion_target(&s.style_slide, 1 if s.style_opaque else 0, 0, .Decelerate, false)
 	s.ambient_brightness = f64(c.ambient_brightness)
 	s.ambient_softness = f64(c.ambient_softness)
 	s.glass_frost = f64(c.glass_frost)
@@ -202,10 +205,11 @@ settings_draw :: proc(a: ^App) {
 	}
 
 	_ = interact(a, id_of("settings.footer"), footer)
-	// Subtle translucent footer band in Glassy mode (render.clip_push keeps scrolled fields out of it).
-	footer_bg := pal.surface_raised if glass_is_opaque(a) else rail_alpha(pal.text, 0.04)
-	fill(a, footer, footer_bg, radius)
-	fill(a, {footer.x, footer.y, footer.width, min(radius, footer.height)}, footer_bg)
+	// In Opaque mode, draw a distinct raised footer band; in Glassy mode, let the uniform glass panel show.
+	if glass_is_opaque(a) {
+		fill(a, footer, pal.surface_raised, radius)
+		fill(a, {footer.x, footer.y, footer.width, min(radius, footer.height)}, pal.surface_raised)
+	}
 	line_h(a, footer.x, footer.x + footer.width, footer.y, pal.border)
 	actions := rect_inset(footer, dp(a, SETTINGS_PAD_X), math.round((footer.height - control_h) / 2))
 	save_rect := cut_right(&actions, button_width(a, "Save Settings", .None, .Primary))
@@ -393,7 +397,7 @@ settings_field_h :: proc(a: ^App) -> f32 {
 	return dp(a, SETTINGS_LABEL_H) + dp(a, SETTINGS_LABEL_GAP) + dp(a, SETTINGS_CONTROL_H)
 }
 
-// Draws a pill-styled segmented button group (Glassy | Opaque) under the Style label; previews live.
+// Draws a pill-styled segmented button group (Glassy | Opaque) whose accent pill slides smoothly.
 @(private = "file")
 settings_style_field :: proc(a: ^App, r: Rect) {
 	s := &a.settings
@@ -404,23 +408,28 @@ settings_style_field :: proc(a: ^App, r: Rect) {
 	glassy_w := max(button_width(a, "Glassy", .None, .Segment), dp(a, 78))
 	opaque_w := max(button_width(a, "Opaque", .None, .Segment), dp(a, 78))
 	group := Rect{r.x, r.y, glassy_w + opaque_w + pad * 3, r.height}
-	track := GLASS_TRACK if !glass_is_opaque(a) else palette(a).window
-	fill(a, group, track, ui.pill_radius(group))
-	stroke(a, group, palette(a).border, ui.pill_radius(group), 1)
-	inner := Rect{group.x + pad, group.y + pad, glassy_w, group.height - pad * 2}
-	if button(a, id_of("settings.style.glassy"), inner, "Glassy", .Segment, selected = !s.style_opaque) {
-		if s.style_opaque {
-			s.style_opaque = false
-			a.dirty = true
-		}
+	left_r := Rect{group.x + pad, group.y + pad, glassy_w, group.height - pad * 2}
+	right_r := Rect{left_r.x + glassy_w + pad, group.y + pad, opaque_w, group.height - pad * 2}
+	pick_glassy, pick_opaque := segment_pair(
+		a,
+		group,
+		left_r,
+		right_r,
+		&s.style_slide,
+		s.style_opaque,
+		id_of("settings.style.glassy"),
+		id_of("settings.style.opaque"),
+		"Glassy",
+		"Opaque",
+		bordered = true,
+	)
+	if pick_glassy && s.style_opaque {
+		s.style_opaque = false
+		a.dirty = true
 	}
-	inner.x += glassy_w + pad
-	inner.width = opaque_w
-	if button(a, id_of("settings.style.opaque"), inner, "Opaque", .Segment, selected = s.style_opaque) {
-		if !s.style_opaque {
-			s.style_opaque = true
-			a.dirty = true
-		}
+	if pick_opaque && !s.style_opaque {
+		s.style_opaque = true
+		a.dirty = true
 	}
 }
 

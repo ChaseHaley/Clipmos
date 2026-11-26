@@ -9,6 +9,7 @@ package main
 import "core:fmt"
 import "core:math"
 import "core:slice"
+import "cosmos:render"
 import "cosmos:ui"
 import "clipmos:events"
 
@@ -132,35 +133,37 @@ event_ribbon_draw :: proc(a: ^App, video: Rect, bottom_y: f32) {
 	if area.width <= 0 || area.height <= 0 {area = {0, 0, f32(a.width), f32(a.height)}}
 	toast_area_set(a, {area.x, area.y, area.width, max(0, min(area.height, strip.y - area.y))})
 
-	fade :: proc(c: [4]f32, k: f32) -> [4]f32 {return {c.r, c.g, c.b, c.a * k}}
 	radius := ui.pill_radius(strip)
+	mark := render.draw_mark(&a.list)
 	layer_push(a, {0, 0, f32(a.width), f32(a.height)})
-	defer layer_pop(a)
-	glow(a, strip, fade(pal.scrim, alpha), radius, dp(a, 14))
-	fill(a, strip, fade(pal.surface_raised, 0.94 * alpha), radius)
-	stroke(a, strip, fade(pal.border, alpha), radius, 1)
+	glass_popup(a, strip, radius)
 	layer_push(a, strip)
-	defer layer_pop(a)
 	x := strip.x + inner
 	y := strip.y + inner
 	for p, k in parts {
 		if k > 0 {
 			chevron_r := Rect{x, math.round(y + (height - chevron) / 2), chevron, chevron}
-			glyph_draw(a, .Right, chevron_r, fade(pal.faint, alpha))
+			glyph_draw(a, .Right, chevron_r, pal.faint)
 			x += chevron
 		}
 		part := Rect{x, y, p.width, height}
 		color := event_color(a, p.stop.kind)
 		if p.current {
-			fill(a, part, fade(color, 0.22 * alpha), ui.pill_radius(part))
-			stroke(a, part, fade(color, 0.85 * alpha), ui.pill_radius(part), 1)
+			fill(a, part, rail_alpha(color, 0.22), ui.pill_radius(part))
+			stroke(a, part, rail_alpha(color, 0.85), ui.pill_radius(part), 1)
 		}
 		icon_r := Rect{part.x + pad, math.round(y + (height - icon) / 2), icon, icon}
-		glyph_draw(a, event_glyph(p.stop.kind), icon_r, fade(color if p.current else pal.muted, alpha))
+		glyph_draw(a, event_glyph(p.stop.kind), icon_r, color if p.current else pal.muted)
 		text_x := icon_r.x + icon + gap
 		kind: Text_Kind = .Strong if p.current else .Small
 		ink := pal.text if p.current else pal.muted
-		text(a, {text_x, y, part.x + part.width - text_x, height}, p.title, kind, fade(ink, alpha))
+		text(a, {text_x, y, part.x + part.width - text_x, height}, p.title, kind, ink)
 		x += p.width
+	}
+	layer_pop(a)
+	layer_pop(a)
+	if alpha < 1 {
+		ui.fade_draw(&a.list, mark, {opacity = alpha})
+		for &layer in a.list.layers[mark.layers:] {layer.blur *= alpha}
 	}
 }

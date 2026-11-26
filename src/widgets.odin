@@ -697,6 +697,60 @@ button_text_kind :: proc(kind: Button_Kind) -> Text_Kind {
 	return .Body
 }
 
+// Steps a UI slide motion (0..1) toward `target` over 160 ms, keeping the loop animating while it moves.
+slide_step :: proc(a: ^App, m: ^ui.Motion, target: f32) -> f32 {
+	ui.motion_target(m, target, 160 * time.Millisecond, .Decelerate, a.ui.animations)
+	_ = ui.motion_update(m, a.ui.frame)
+	if ui.motion_active(m^) {a.ui.animating = true}
+	return m.value
+}
+
+// Draws a pill-shaped 2-option segmented button group whose accent pill smoothly slides between options.
+segment_pair :: proc(
+	a: ^App,
+	group: Rect,
+	left_r, right_r: Rect,
+	slide: ^ui.Motion,
+	selected_right: bool,
+	left_id, right_id: Id,
+	left_label, right_label: string,
+	bordered := false,
+	live := true,
+) -> (
+	clicked_left, clicked_right: bool,
+) {
+	pal := palette(a)
+	track := pal.window if glass_is_opaque(a) else GLASS_TRACK
+	fill(a, group, track, ui.pill_radius(group))
+	if bordered {stroke(a, group, pal.border, ui.pill_radius(group), 1)}
+
+	hit_l := interact(a, left_id, left_r, .Hand)
+	hit_r := interact(a, right_id, right_r, .Hand)
+	clicked_left = hit_l.clicked && live
+	clicked_right = hit_r.clicked && live
+
+	t := slide_step(a, slide, 1 if selected_right else 0)
+	indicator := Rect {
+		math.lerp(left_r.x, right_r.x, t),
+		left_r.y,
+		math.lerp(left_r.width, right_r.width, t),
+		left_r.height,
+	}
+	if hit_l.hovered && selected_right && live {
+		fill(a, left_r, rail_alpha(pal.text, GLASS_CARD_ALPHA), ui.pill_radius(left_r))
+	}
+	if hit_r.hovered && !selected_right && live {
+		fill(a, right_r, rail_alpha(pal.text, GLASS_CARD_ALPHA), ui.pill_radius(right_r))
+	}
+	fill(a, indicator, pal.accent, ui.pill_radius(indicator))
+
+	ink_l := pal.accent_text if !selected_right else (pal.text if hit_l.hovered else pal.muted)
+	ink_r := pal.accent_text if selected_right else (pal.text if hit_r.hovered else pal.muted)
+	text(a, left_r, left_label, .Strong if !selected_right else .Body, ink_l, .Center)
+	text(a, right_r, right_label, .Strong if selected_right else .Body, ink_r, .Center)
+	return
+}
+
 // The width a button needs to show `label` and `glyph` whole.
 button_width :: proc(a: ^App, label: string, glyph: Glyph = .None, kind: Button_Kind = .Normal) -> f32 {
 	padding := f32(kind == .Chip ? CHIP_PADDING : BUTTON_PADDING)

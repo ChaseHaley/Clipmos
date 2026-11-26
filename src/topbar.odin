@@ -38,6 +38,7 @@ Topbar :: struct {
 	menu_anchor: Rect,
 	menu_seen:   bool,
 	icon_failed: bool,
+	mode_slide:  ui.Motion,
 }
 
 @(private = "file")
@@ -167,16 +168,23 @@ topbar_draw :: proc(a: ^App, r: Rect) {
 	x += brand_btn_w + gap
 
 	seg_rect := Rect{x, y, seg_w, h}
-	fill(a, seg_rect, GLASS_TRACK, ui.pill_radius(seg_rect))
-	inner := Rect{x + seg_pad, y + seg_pad, buffer_w, h - seg_pad * 2}
-	if button(a, id_of("topbar.mode.buffer"), inner, "Buffer", .Segment, selected = a.mode == .Buffer) {
-		if live && a.mode != .Buffer {app_set_mode(a, .Buffer)}
-	}
-	inner.x += buffer_w + seg_pad
-	inner.width = editor_w
-	if button(a, id_of("topbar.mode.editor"), inner, editor_label, .Segment, selected = a.mode == .Editor) {
-		if live && a.mode != .Editor {app_set_mode(a, .Editor)}
-	}
+	buf_r := Rect{x + seg_pad, y + seg_pad, buffer_w, h - seg_pad * 2}
+	ed_r := Rect{buf_r.x + buffer_w + seg_pad, y + seg_pad, editor_w, h - seg_pad * 2}
+	pick_buf, pick_ed := segment_pair(
+		a,
+		seg_rect,
+		buf_r,
+		ed_r,
+		&tb.mode_slide,
+		a.mode == .Editor,
+		id_of("topbar.mode.buffer"),
+		id_of("topbar.mode.editor"),
+		"Buffer",
+		editor_label,
+		live = live,
+	)
+	if pick_buf && a.mode != .Buffer {app_set_mode(a, .Buffer)}
+	if pick_ed && a.mode != .Editor {app_set_mode(a, .Editor)}
 
 	// Centre pill controls: Auto-Record, OBS status, Connect/Disconnect, Record/Stop.
 	x = center_x
