@@ -32,6 +32,10 @@ LEFT_RAIL_TILE_PAD_X :: 6
 LEFT_RAIL_TILE_PAD_Y :: 5
 LEFT_RAIL_TILE_GAP :: 4
 LEFT_RAIL_TILE_GLYPH :: 12
+// The play mark before the title of the session and round the playhead is in (glyph_draw's smallest size),
+// and its gap to the text.
+LEFT_RAIL_PLAY_MARK :: 10
+LEFT_RAIL_PLAY_MARK_GAP :: 4
 LEFT_RAIL_MENU_ALPHA :: 0.65
 
 // The confirmation text of the Clear Buffer button (spec-buffer-ui 3.4).
@@ -149,7 +153,7 @@ left_rail_body :: proc(a: ^App, body: Rect) {
 	y += card_h
 
 	// The session the playhead is in is current, like an outline's current section: it shows selected
-	// unless sessions are marked, and keeps its accent bar either way. When it changes the list scrolls it
+	// unless sessions are marked, and keeps its play mark either way. When it changes the list scrolls it
 	// into view.
 	current := services_current_session(a)
 	reveal := current != a.rails.current_session
@@ -308,15 +312,12 @@ left_rail_card :: proc(a: ^App, id: Id, r: Rect, clip: Rect, card: Left_Rail_Car
 	}
 	fill(a, r, pal.selection if card.selected else rail_alpha(pal.surface_raised, emphasis), radius)
 	stroke(a, r, rail_alpha(outline, emphasis), radius)
-	if card.current {
-		// An accent bar down the left edge, inside the outline, as an outline marks its current section.
-		inset := dp(a, 3)
-		fill(a, {r.x + inset, r.y + inset * 2, dp(a, 3), r.height - inset * 4}, pal.accent, dp(a, 1.5))
-	}
-
 	pad_x := dp(a, RAIL_CARD_PAD_X)
 	pad_y := dp(a, RAIL_CARD_PAD_Y)
 	title_r := Rect{r.x + pad_x, r.y + pad_y, r.width - 2 * pad_x - card.title_inset, dp(a, RAIL_LINE_BODY)}
+	if card.current {
+		left_rail_play_mark(a, &title_r, rail_alpha(pal.text, emphasis))
+	}
 	text(a, title_r, card.title, .Strong, rail_alpha(card.title_color, emphasis))
 	sub_y := title_r.y + title_r.height + dp(a, LEFT_RAIL_TITLE_GAP)
 	sub_r := Rect{r.x + pad_x, sub_y, r.width - 2 * pad_x, dp(a, RAIL_LINE_SMALL)}
@@ -335,7 +336,7 @@ left_rail_rounds :: proc(a: ^App, session: ^events.Session_Block, area: Rect, cl
 	tile_h := 2 * pad_y + dp(a, RAIL_LINE_SMALL)
 	column_w := (area.width - gap) / 2
 	radius := dp(a, CARD_RADIUS)
-	// The round the playhead is in gets the session card's accent bar, as an outline marks its section.
+	// The round the playhead is in gets the session card's play mark before its number.
 	playhead, has_playhead := viewer_current_ms(a)
 	if viewer_previewing(a) {has_playhead = false}
 
@@ -414,12 +415,10 @@ left_rail_rounds :: proc(a: ^App, session: ^events.Session_Block, area: Rect, cl
 		} else {
 			stroke(a, tile, pal.accent if interaction.hovered else outline, radius)
 		}
-		if has_playhead && round.start_ms <= playhead && playhead < round.end_ms {
-			bar := dp(a, 2)
-			fill(a, {tile.x + bar, tile.y + bar * 2, bar, tile.height - bar * 4}, pal.accent, bar / 2)
-		}
-
 		inner := rect_inset(tile, pad_x, pad_y)
+		if has_playhead && round.start_ms <= playhead && playhead < round.end_ms {
+			left_rail_play_mark(a, &inner, pal.text)
+		}
 		number := fmt.tprintf("R%d", round.round_num)
 		text(a, inner, number, .Strong, pal.text)
 		// A round with kills but no multikill gets a small accent dot after its number.
@@ -443,6 +442,16 @@ left_rail_rounds :: proc(a: ^App, session: ^events.Session_Block, area: Rect, cl
 		return area.y
 	}
 	return area.y + f32(rows) * tile_h + f32(rows - 1) * gap
+}
+
+// Draws the play mark that marks the current session or round at the left of `r`, centred on its line, and
+// cuts it and its gap from `r`.
+@(private = "file")
+left_rail_play_mark :: proc(a: ^App, r: ^Rect, color: [4]f32) {
+	size := dp(a, LEFT_RAIL_PLAY_MARK)
+	mark := cut_left(r, size)
+	glyph_draw(a, .Play, {mark.x, math.round(mark.y + (mark.height - size) / 2), size, size}, color)
+	_ = cut_left(r, dp(a, LEFT_RAIL_PLAY_MARK_GAP))
 }
 
 // Returns c with its alpha scaled by k.
