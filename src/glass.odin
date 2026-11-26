@@ -1,5 +1,7 @@
 package main
 
+import "core:math"
+import "clipmos:config"
 import "cosmos:render"
 import "cosmos:ui"
 
@@ -8,21 +10,34 @@ import "cosmos:ui"
 ISLAND_GAP :: 10
 GLASS_BLUR :: 24
 GLASS_SATURATE :: 0.5
-GLASS_ALPHA :: 0.42
 GLASS_CARD_ALPHA :: 0.07
 GLASS_TRACK :: [4]f32{0, 0, 0, 0.28}
 
 // Ambient glow behind windowed views: the active video texture cover-fitted to the window, blurred and
-// saturated, then tempered by a dark veil so the crisp center video and floating islands stay legible.
+// saturated, then tempered by a dark veil whose strength follows the user's ambient_brightness setting.
 @(private = "file")
 AMBIENT_BLUR :: 24
 @(private = "file")
 AMBIENT_SATURATE :: 0.75
-@(private = "file")
-AMBIENT_VEIL_ALPHA :: 0.56
 // Slight zoom into the video frame so blurred edges stay rich instead of darkening at the borders.
 @(private = "file")
 AMBIENT_CROP :: 0.06
+
+// The active glass levels: live from the Settings draft while Settings is open so sliders preview in real
+// time, else from the saved config.
+@(private = "file")
+glass_levels :: proc(a: ^App) -> (brightness, softness, frost: f32) {
+	if a.settings.open {
+		brightness = clamp(f32(a.settings.ambient_brightness), 0, 100) / 100
+		softness = clamp(f32(a.settings.ambient_softness), 0, 100) / 100
+		frost = clamp(f32(a.settings.glass_frost), f32(config.GLASS_FROST_MIN), 100) / 100
+		return
+	}
+	brightness = clamp(f32(a.config.ambient_brightness), 0, 100) / 100
+	softness = clamp(f32(a.config.ambient_softness), 0, 100) / 100
+	frost = clamp(f32(a.config.glass_frost), f32(config.GLASS_FROST_MIN), 100) / 100
+	return
+}
 
 // Draws the windowed ambient backdrop over `full`: a blurred, saturated mirror of the active video texture
 // when footage is ready, else the theme's window background. On WARP (the headless test suite's CPU
@@ -32,12 +47,20 @@ glass_backdrop :: proc(a: ^App, full: Rect) {
 	p := palette(a)
 	fill(a, full, p.window)
 	if a.driver == .Warp {return}
+	brightness, softness, _ := glass_levels(a)
+	if brightness <= 0 {return}
 	key, size, ok := glass_ambient_source(a)
 	if !ok || full.width <= 0 || full.height <= 0 {return}
 	uv := glass_cover_uv(full, size)
 	_ = render.push_image(&a.list, {rect = full, uv = uv, key = key})
-	_ = render.push_backdrop_blur(&a.list, full, dp(a, AMBIENT_BLUR), 0, AMBIENT_SATURATE)
-	fill(a, full, rail_alpha(p.window, AMBIENT_VEIL_ALPHA))
+	sigma := math.round(dp(a, AMBIENT_BLUR) * softness)
+	if sigma >= 1 {
+		_ = render.push_backdrop_blur(&a.list, full, sigma, 0, AMBIENT_SATURATE)
+	}
+	veil := clamp(1 - brightness, 0, 1)
+	if veil > 0 {
+		fill(a, full, rail_alpha(p.window, veil))
+	}
 	_ = render.push_layer(&a.list, full)
 }
 
@@ -86,8 +109,9 @@ glass_cover_uv :: proc(dst: Rect, src: [2]int) -> Rect {
 // glass_backdrop, so each island avoids a redundant full blur pass).
 glass_island :: proc(a: ^App, island: Rect, radius: f32 = -1) {
 	p := palette(a)
+	_, _, frost := glass_levels(a)
 	rad := ui.RADIUS_OVERLAY * a.scale if radius < 0 else radius
-	fill(a, island, rail_alpha(p.surface, GLASS_ALPHA), rad)
+	fill(a, island, rail_alpha(p.surface, frost), rad)
 	stroke(a, island, p.border, rad)
 }
 
@@ -96,9 +120,10 @@ glass_island :: proc(a: ^App, island: Rect, radius: f32 = -1) {
 // Content drawn after it lands on the enclosing clip so popovers can still rise outside the island.
 glass_overlay :: proc(a: ^App, island: Rect, radius: f32 = -1) {
 	p := palette(a)
+	_, _, frost := glass_levels(a)
 	rad := ui.RADIUS_OVERLAY * a.scale if radius < 0 else radius
 	_ = render.push_backdrop_blur(&a.list, island, dp(a, GLASS_BLUR), rad, GLASS_SATURATE)
-	fill(a, island, rail_alpha(p.surface, GLASS_ALPHA), rad)
+	fill(a, island, rail_alpha(p.surface, frost), rad)
 	stroke(a, island, p.border, rad)
 	_ = render.push_layer(&a.list, a.ui.clips[a.ui.clip_depth])
 }

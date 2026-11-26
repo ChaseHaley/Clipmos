@@ -50,9 +50,12 @@ Settings_View :: struct {
 	// they differ, so a value another Clipmos executable owns is left alone.
 	with_windows:     bool,
 	with_windows_was: bool,
-	to_tray:          bool,
-	auto_clip:        bool,
-	watched_games:    Field,
+	to_tray:            bool,
+	auto_clip:          bool,
+	ambient_brightness: f64,
+	ambient_softness:   f64,
+	glass_frost:        f64,
+	watched_games:      Field,
 	games_menu:       Games_Menu,
 	auto_stop_delay:  Field,
 	multikill_window: Field,
@@ -95,6 +98,9 @@ settings_open :: proc(a: ^App) {
 	s.with_windows_was = s.with_windows
 	s.to_tray = c.minimize_to_tray
 	s.auto_clip = c.auto_clip_bounds
+	s.ambient_brightness = f64(c.ambient_brightness)
+	s.ambient_softness = f64(c.ambient_softness)
+	s.glass_frost = f64(c.glass_frost)
 	field_set(&s.watched_games, strings.join(c.watched_games[:], ", ", context.temp_allocator))
 	field_set(&s.auto_stop_delay, fmt.tprintf("%d", c.auto_stop_delay_secs))
 	field_set(&s.multikill_window, fmt.tprintf("%d", c.multikill_window_secs))
@@ -308,6 +314,43 @@ settings_form :: proc(a: ^App, r: Rect, submit: ^bool) {
 	row := settings_row(&f, field_h)
 	settings_path_field(a, "settings.obs_exe_path", row, "OBS Executable", .Obs_Exe, submit)
 
+	settings_section(a, &f, "Appearance")
+	settings_slider(
+		a,
+		"settings.ambient_brightness",
+		settings_row(&f, field_h),
+		"Ambient Glow Brightness",
+		&s.ambient_brightness,
+		f64(config.AMBIENT_BRIGHTNESS_MIN),
+		f64(config.AMBIENT_BRIGHTNESS_MAX),
+	)
+	settings_slider(
+		a,
+		"settings.ambient_softness",
+		settings_row(&f, field_h),
+		"Ambient Glow Softness",
+		&s.ambient_softness,
+		f64(config.AMBIENT_SOFTNESS_MIN),
+		f64(config.AMBIENT_SOFTNESS_MAX),
+	)
+	settings_slider(
+		a,
+		"settings.glass_frost",
+		settings_row(&f, field_h),
+		"Glass Island Frost",
+		&s.glass_frost,
+		f64(config.GLASS_FROST_MIN),
+		f64(config.GLASS_FROST_MAX),
+	)
+	reset_row := settings_row(&f, dp(a, SETTINGS_CONTROL_H))
+	reset_rect := cut_left(&reset_row, button_width(a, "Reset Appearance"))
+	if button(a, id_of("settings.appearance_reset"), reset_rect, "Reset Appearance") {
+		s.ambient_brightness = f64(config.DEFAULT_AMBIENT_BRIGHTNESS)
+		s.ambient_softness = f64(config.DEFAULT_AMBIENT_SOFTNESS)
+		s.glass_frost = f64(config.DEFAULT_GLASS_FROST)
+		a.dirty = true
+	}
+
 	settings_section(a, &f, "Folders")
 	row = settings_row(&f, field_h)
 	settings_path_field(a, "settings.buffer_dir", row, "Rolling Buffer", .Buffer_Dir, submit)
@@ -326,6 +369,21 @@ settings_form :: proc(a: ^App, r: Rect, submit: ^bool) {
 @(private = "file")
 settings_field_h :: proc(a: ^App) -> f32 {
 	return dp(a, SETTINGS_LABEL_H) + dp(a, SETTINGS_LABEL_GAP) + dp(a, SETTINGS_CONTROL_H)
+}
+
+// Draws a label with its live percentage readout above a continuous slider; changes preview immediately.
+@(private = "file")
+settings_slider :: proc(a: ^App, key: string, r: Rect, label: string, value: ^f64, lo, hi: f64) {
+	pal := palette(a)
+	r := r
+	label_rect := cut_top(&r, dp(a, SETTINGS_LABEL_H))
+	text(a, label_rect, label, .Small, pal.muted)
+	readout := fmt.tprintf("%.0f%%", value^)
+	text(a, label_rect, readout, .Mono, pal.text, .Right)
+	_ = cut_top(&r, dp(a, SETTINGS_LABEL_GAP))
+	if slider(a, id_of(key), r, value, lo, hi, 1) {
+		a.dirty = true
+	}
 }
 
 // Draws a label above a text field; Enter in it sets `submit`.
@@ -456,6 +514,9 @@ settings_save :: proc(a: ^App) {
 	c.use_clipmos_obs_profile = s.obs_profile
 	c.minimize_to_tray = s.to_tray
 	c.auto_clip_bounds = s.auto_clip
+	c.ambient_brightness = int(math.round(s.ambient_brightness))
+	c.ambient_softness = int(math.round(s.ambient_softness))
+	c.glass_frost = int(math.round(s.glass_frost))
 	c.watched_games = make([dynamic]string, context.temp_allocator)
 	for name in strings.split(field_text(&s.watched_games), ",", context.temp_allocator) {
 		trimmed := strings.trim_space(name)

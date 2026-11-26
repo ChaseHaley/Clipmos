@@ -77,6 +77,9 @@ expect_same_config :: proc(t: ^testing.T, got, want: config.Config) {
 	testing.expect_value(t, got.auto_clip_bounds, want.auto_clip_bounds)
 	testing.expect_value(t, got.fullscreen_dock_pinned, want.fullscreen_dock_pinned)
 	expect_names(t, "hidden_event_categories", got.hidden_event_categories[:], want.hidden_event_categories[:])
+	testing.expect_value(t, got.ambient_brightness, want.ambient_brightness)
+	testing.expect_value(t, got.ambient_softness, want.ambient_softness)
+	testing.expect_value(t, got.glass_frost, want.glass_frost)
 }
 
 @(private = "file")
@@ -572,7 +575,10 @@ test_saved_json_layout :: proc(t: ^testing.T) {
 			`  "frame_hold_speed_pct": 25,`, "\n",
 			`  "auto_clip_bounds": true,`, "\n",
 			`  "fullscreen_dock_pinned": false,`, "\n",
-			`  "hidden_event_categories": []`, "\n",
+			`  "hidden_event_categories": [],`, "\n",
+			`  "ambient_brightness": 44,`, "\n",
+			`  "ambient_softness": 100,`, "\n",
+			`  "glass_frost": 42`, "\n",
 			"}",
 		},
 	)

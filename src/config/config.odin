@@ -23,6 +23,10 @@ DEFAULT_EDITOR_VOLUME :: 100
 DEFAULT_COPY_LIMIT_MB :: 500
 // Holding the previous/next frame key plays at this percent of normal speed, backward or forward.
 DEFAULT_FRAME_HOLD_SPEED_PCT :: 25
+// Windowed ambient glow and frosted glass island levels, in percent.
+DEFAULT_AMBIENT_BRIGHTNESS :: 44
+DEFAULT_AMBIENT_SOFTNESS :: 100
+DEFAULT_GLASS_FROST :: 42
 // The game watched when the list is left empty.
 DEFAULT_WATCHED_GAME :: "cs2.exe"
 
@@ -46,6 +50,12 @@ COPY_LIMIT_MB_MAX :: 10_000
 // mpv plays no slower than 0.1x (mpv.player_set_speed clamps there).
 FRAME_HOLD_SPEED_PCT_MIN :: 10
 FRAME_HOLD_SPEED_PCT_MAX :: 100
+AMBIENT_BRIGHTNESS_MIN :: 0
+AMBIENT_BRIGHTNESS_MAX :: 100
+AMBIENT_SOFTNESS_MIN :: 0
+AMBIENT_SOFTNESS_MAX :: 100
+GLASS_FROST_MIN :: 10
+GLASS_FROST_MAX :: 100
 
 // The settings. Field order is the key order of config.json. Every string and both lists are allocated with
 // the allocator watched_games carries, which config_destroy frees them with.
@@ -89,6 +99,10 @@ Config :: struct {
 	// The event categories the timeline and the Events list hide, by events.CATEGORY_NAMES, kept between
 	// runs. Names this build does not know are ignored.
 	hidden_event_categories: [dynamic]string,
+	// Windowed ambient glow brightness (0–100%), softness (0–100%) and glass island frost (10–100%).
+	ambient_brightness:      int,
+	ambient_softness:        int,
+	glass_frost:             int,
 }
 
 // The default settings; the buffer and clips folders sit under paths.videos_root.
@@ -119,6 +133,9 @@ config_default :: proc(paths: Paths, allocator := context.allocator) -> Config {
 		auto_clip_bounds = true,
 		fullscreen_dock_pinned = false,
 		hidden_event_categories = make([dynamic]string, allocator),
+		ambient_brightness = DEFAULT_AMBIENT_BRIGHTNESS,
+		ambient_softness = DEFAULT_AMBIENT_SOFTNESS,
+		glass_frost = DEFAULT_GLASS_FROST,
 	}
 	append(&c.watched_games, strings.clone(DEFAULT_WATCHED_GAME, allocator))
 	return c
@@ -178,6 +195,9 @@ config_clamp :: proc(c: ^Config) {
 	c.editor_volume = clamp(c.editor_volume, EDITOR_VOLUME_MIN, EDITOR_VOLUME_MAX)
 	c.copy_limit_mb = clamp(c.copy_limit_mb, COPY_LIMIT_MB_MIN, COPY_LIMIT_MB_MAX)
 	c.frame_hold_speed_pct = clamp(c.frame_hold_speed_pct, FRAME_HOLD_SPEED_PCT_MIN, FRAME_HOLD_SPEED_PCT_MAX)
+	c.ambient_brightness = clamp(c.ambient_brightness, AMBIENT_BRIGHTNESS_MIN, AMBIENT_BRIGHTNESS_MAX)
+	c.ambient_softness = clamp(c.ambient_softness, AMBIENT_SOFTNESS_MIN, AMBIENT_SOFTNESS_MAX)
+	c.glass_frost = clamp(c.glass_frost, GLASS_FROST_MIN, GLASS_FROST_MAX)
 
 	allocator := c.watched_games.allocator
 	kept := 0
@@ -324,6 +344,9 @@ decode :: proc(text: string, c: ^Config, allocator: runtime.Allocator) -> bool {
 	read_bool(object, "auto_clip_bounds", &c.auto_clip_bounds) or_return
 	read_bool(object, "fullscreen_dock_pinned", &c.fullscreen_dock_pinned) or_return
 	read_string_list(object, "hidden_event_categories", &c.hidden_event_categories, allocator) or_return
+	read_int(object, "ambient_brightness", &c.ambient_brightness, COUNT_FIELD_MAX) or_return
+	read_int(object, "ambient_softness", &c.ambient_softness, COUNT_FIELD_MAX) or_return
+	read_int(object, "glass_frost", &c.glass_frost, COUNT_FIELD_MAX) or_return
 	return true
 }
 
@@ -464,6 +487,12 @@ encode :: proc(c: Config, allocator: runtime.Allocator) -> string {
 	strings.write_string(&b, "true" if c.fullscreen_dock_pinned else "false")
 	write_key(&b, "hidden_event_categories", first = false)
 	write_string_list(&b, c.hidden_event_categories[:])
+	write_key(&b, "ambient_brightness", first = false)
+	strings.write_int(&b, c.ambient_brightness)
+	write_key(&b, "ambient_softness", first = false)
+	strings.write_int(&b, c.ambient_softness)
+	write_key(&b, "glass_frost", first = false)
+	strings.write_int(&b, c.glass_frost)
 	strings.write_string(&b, "\n}")
 	return strings.to_string(b)
 }
