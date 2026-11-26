@@ -358,6 +358,7 @@ multikill_is_one_event_at_its_first_kill :: proc(t: ^testing.T) {
 			if i == 0 {chain_id = strings.clone(got[0].id, context.temp_allocator)}
 			testing.expect_value(t, got[0].id, chain_id)
 			testing.expect_value(t, got[0].timestamp_ms, 30_000)
+			testing.expect_value(t, got[0].kills, i + 1)
 		}
 		expect_events(t, got, {step.want})
 	}

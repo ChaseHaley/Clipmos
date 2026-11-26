@@ -5,6 +5,7 @@ package events
 
 import "core:crypto"
 import "core:encoding/uuid"
+import "core:fmt"
 import "core:strings"
 
 // What happened. The order is the persistence and filter order only; KIND_NAMES holds the JSON names.
@@ -98,6 +99,9 @@ Event :: struct {
 	round:        int,
 	// CS2's `player.activity` ("playing", "menu", "textinput").
 	activity:     string,
+	// The kills a kill event stands for: 1 for a single kill, N for a chain of N. 0 for other kinds, and for
+	// kill events recorded before kill chains, which store_migrate_kills rewrites.
+	kills:        int,
 }
 
 // Looks up a kind by its events.json name.
@@ -149,6 +153,20 @@ kind_tier :: proc(k: Kind) -> Tier {
 		return .Multikill
 	}
 	return .Normal
+}
+
+// The kind and label of a kill chain of count >= 2 kills; past five the label (temp-allocated) keeps the
+// count.
+multikill :: proc(count: int) -> (kind: Kind, label: string) {
+	switch {
+	case count >= 5:
+		return .Multikill_5k, count == 5 ? "ACE! 5K" : fmt.tprintf("ACE! %dK", count)
+	case count == 4:
+		return .Multikill_4k, "4K Quadra"
+	case count == 3:
+		return .Multikill_3k, "3K Triple"
+	}
+	return .Multikill_2k, "2K Double"
 }
 
 // The groups of events the filter shows or hides, on the timeline and in the Events list alike.

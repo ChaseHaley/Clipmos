@@ -140,6 +140,7 @@ app_init :: proc(a: ^App, driver: render.Driver, options: App_Options) -> bool {
 	a.kept = make([dynamic]buffer.Kept)
 	buffer.kept_load(&a.kept, a.paths.kept_file)
 	events.store_load(&a.event_store, a.paths.events_file, services_kept_spans(a))
+	events.store_migrate_kills(&a.event_store, i64(a.config.multikill_window_secs) * 1000)
 	montage.montage_init(&a.montage)
 	montage.montage_load(&a.montage, a.paths.montage_file)
 	a.loaded = true

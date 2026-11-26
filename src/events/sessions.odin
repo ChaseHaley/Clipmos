@@ -42,8 +42,7 @@ Round_Block :: struct {
 	start_ms:  i64,
 	end_ms:    i64,
 	best:      Round_Best,
-	// The local player's kills in the round as its kill events add up: one per single-kill event and N per
-	// NK multikill, each kill chain being one event.
+	// The local player's kills in the round: the sum of its kill events' kills (one per kill chain).
 	kills:     int,
 	// Whether the local player's team won the round, from its round_end label.
 	outcome:   Round_Outcome,
@@ -261,20 +260,13 @@ feed_round :: proc(block: ^Session_Block, e: Event, newest_ms: i64) {
 		case ROUND_LOST_LABEL:
 			round.outcome = .Lost
 		}
-	case .Multikill_5k:
-		add_kills(round, 5)
-	case .Multikill_4k:
-		add_kills(round, 4)
-	case .Multikill_3k:
-		add_kills(round, 3)
-	case .Multikill_2k:
-		add_kills(round, 2)
 	case .Bomb_Defused:
 		round.best = max(round.best, Round_Best.Defuse)
 	case .Bomb_Planted:
 		round.best = max(round.best, Round_Best.Plant)
-	case .Kill, .Headshot, .Knife_Kill, .Zeus_Kill, .Blind_Kill, .Smoke_Kill:
-		add_kills(round, 1)
+	case .Kill, .Headshot, .Knife_Kill, .Zeus_Kill, .Blind_Kill, .Smoke_Kill, .Multikill_2k, .Multikill_3k,
+	     .Multikill_4k, .Multikill_5k:
+		add_kills(round, e.kills)
 	}
 }
 

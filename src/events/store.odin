@@ -179,8 +179,8 @@ store_destroy :: proc(s: ^Store) {
 
 // The JSON text store_save writes for events, allocated with the given allocator: a pretty-printed
 // array (two-space indent, as the prototype's serde_json wrote) of objects with the keys id,
-// timestamp_ms, kind, label, game, map, mode, round and activity, in that order. Empty map, mode and
-// activity and a round of -1 are written as null.
+// timestamp_ms, kind, label, game, map, mode, round, activity and, for kill events, kills, in that order.
+// Empty map, mode and activity and a round of -1 are written as null.
 store_to_json :: proc(events: []Event, allocator := context.allocator) -> string {
 	b := strings.builder_make(allocator)
 	if len(events) == 0 {
@@ -209,6 +209,10 @@ store_to_json :: proc(events: []Event, allocator := context.allocator) -> string
 		strings.write_string(&b, ",\n")
 		strings.write_string(&b, "    \"activity\": ")
 		write_nullable(&b, e.activity)
+		if e.kills > 0 {
+			strings.write_string(&b, ",\n    \"kills\": ")
+			strings.write_int(&b, e.kills)
+		}
 		strings.write_string(&b, i + 1 < len(events) ? "\n  },\n" : "\n  }\n")
 	}
 	strings.write_string(&b, "]")
@@ -331,6 +335,9 @@ event_from_json :: proc(object: json.Object) -> (e: Event, ok: bool) {
 	e.mode = object["mode"].(json.String) or_else ""
 	e.activity = object["activity"].(json.String) or_else ""
 	e.round = -1
+	if kills, is_count := object["kills"].(json.Integer); is_count && kills > 0 {
+		e.kills = int(kills)
+	}
 	#partial switch round in object["round"] {
 	case json.Integer:
 		if round >= 0 {

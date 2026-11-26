@@ -284,15 +284,8 @@ detect_kills :: proc(d: ^Detector, e: ^Emitter, window_ms: i64) {
 	kind: events.Kind
 	base: string
 	switch {
-	case count >= 5:
-		// Only deathmatch and practice chains run past five kills; the label keeps the true count.
-		kind, base = .Multikill_5k, fmt.tprintf("ACE! %dK", count)
-	case count == 4:
-		kind, base = .Multikill_4k, "4K Quadra"
-	case count == 3:
-		kind, base = .Multikill_3k, "3K Triple"
-	case count == 2:
-		kind, base = .Multikill_2k, "2K Double"
+	case count >= 2:
+		kind, base = events.multikill(count)
 	case is_knife:
 		kind, base = .Knife_Kill, "Knife Kill"
 	case is_zeus:
@@ -306,7 +299,8 @@ detect_kills :: proc(d: ^Detector, e: ^Emitter, window_ms: i64) {
 	case:
 		kind, base = .Kill, "Kill"
 	}
-	id := emit_at(e, kind, fmt.tprintf("%s%s", base, suffix), d.chain_id, d.recent_kill_times[0])
+	label := fmt.tprintf("%s%s", base, suffix)
+	id := emit_at(e, kind, label, d.chain_id, d.recent_kill_times[0], count)
 	if d.chain_id == "" {d.chain_id = strings.clone(id, d.allocator)}
 }
 
@@ -331,13 +325,14 @@ Emitter :: struct {
 // Appends an event at the packet's time with a fresh id; see emit_at.
 @(private)
 emit :: proc(e: ^Emitter, kind: events.Kind, label: string) {
-	_ = emit_at(e, kind, label, "", e.now_ms)
+	_ = emit_at(e, kind, label, "", e.now_ms, 0)
 }
 
-// Appends an event at timestamp_ms whose strings (`id`, or a fresh UUIDv4 for "", `label` and the packet's
-// context) are copies owned by the emitter's allocator. Returns the event's id, owned by the event.
+// Appends an event at timestamp_ms standing for `kills` kills, whose strings (`id`, or a fresh UUIDv4 for
+// "", `label` and the packet's context) are copies owned by the emitter's allocator. Returns the event's id,
+// owned by the event.
 @(private)
-emit_at :: proc(e: ^Emitter, kind: events.Kind, label: string, id: string, timestamp_ms: i64) -> string {
+emit_at :: proc(e: ^Emitter, kind: events.Kind, label, id: string, timestamp_ms: i64, kills: int) -> string {
 	event_id: string
 	if id != "" {
 		event_id = strings.clone(id, e.allocator)
@@ -363,6 +358,7 @@ emit_at :: proc(e: ^Emitter, kind: events.Kind, label: string, id: string, times
 			mode = clone_or_empty(p.mode, e.allocator),
 			round = int(p.map_round.? or_else -1),
 			activity = clone_or_empty(p.activity, e.allocator),
+			kills = kills,
 		},
 	)
 	return event_id

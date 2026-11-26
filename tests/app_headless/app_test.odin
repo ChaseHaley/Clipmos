@@ -763,22 +763,23 @@ load_scene :: proc(t: ^testing.T, a: ^app.App, media: string) -> bool {
 		kind:  events.Kind,
 		label: string,
 		round: int,
+		kills: int,
 	}
 	specs := [?]Spec {
-		{200, .Session_Change, "de_dust2", -1},
-		{500, .Round_Start, "Round start", 0},
-		{1500, .Kill, "AK-47", 0},
-		{2200, .Headshot, "AK-47 HS", 0},
-		{3000, .Round_End, events.ROUND_WON_LABEL, 0},
-		{3500, .Round_Start, "Round start", 1},
-		{4500, .Kill, "M4A1-S", 1},
-		{5000, .Multikill_3k, "3K", 1},
-		{6000, .Bomb_Planted, "Bomb planted", 1},
-		{7000, .Round_End, events.ROUND_LOST_LABEL, 1},
-		{7500, .Round_Start, "Round start", 2},
-		{9500, .Multikill_5k, "ACE", 2},
-		{10500, .Round_End, events.ROUND_WON_LABEL, 2},
-		{11000, .Bookmark, "Bookmark", -1},
+		{200, .Session_Change, "de_dust2", -1, 0},
+		{500, .Round_Start, "Round start", 0, 0},
+		{1500, .Kill, "AK-47", 0, 1},
+		{2200, .Headshot, "AK-47 HS", 0, 1},
+		{3000, .Round_End, events.ROUND_WON_LABEL, 0, 0},
+		{3500, .Round_Start, "Round start", 1, 0},
+		{4500, .Kill, "M4A1-S", 1, 1},
+		{5000, .Multikill_3k, "3K", 1, 3},
+		{6000, .Bomb_Planted, "Bomb planted", 1, 0},
+		{7000, .Round_End, events.ROUND_LOST_LABEL, 1, 0},
+		{7500, .Round_Start, "Round start", 2, 0},
+		{9500, .Multikill_5k, "ACE", 2, 5},
+		{10500, .Round_End, events.ROUND_WON_LABEL, 2, 0},
+		{11000, .Bookmark, "Bookmark", -1, 0},
 	}
 	for spec, i in specs {
 		e := events.Event {
@@ -791,6 +792,7 @@ load_scene :: proc(t: ^testing.T, a: ^app.App, media: string) -> bool {
 			mode         = "competitive",
 			round        = spec.round,
 			activity     = "playing",
+			kills        = spec.kills,
 		}
 		events.store_add(&a.event_store, e)
 	}
