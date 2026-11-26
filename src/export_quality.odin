@@ -20,7 +20,7 @@ Export_Quality :: struct {
 
 @(private = "file")
 EXPORT_QUALITY_TIP ::
-	"Quality of saved clips and montages. Original keeps the recording untouched; Smaller and Compact " +
+	"Quality of saved clips and Editor exports. Original keeps the recording untouched; Smaller and Compact " +
 	"re-encode it into a much smaller file for sharing, losing some detail and taking longer."
 
 // The picker's widest button over every compression, so choosing one never shifts the row; `short` drops

@@ -420,7 +420,7 @@ invalid_ranges_and_active_segments_are_refused :: proc(t: ^testing.T) {
 	export.result_destroy(&r)
 
 	empty := export.export_montage({clips_dir = clips}, nil, nil, nil)
-	testing.expect_value(t, empty.message, "Add at least one clip part to the montage")
+	testing.expect_value(t, empty.message, "Add at least one clip to the Editor")
 	export.result_destroy(&empty)
 	testing.expect_value(t, file_count(t, clips), 0)
 }

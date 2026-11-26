@@ -6,9 +6,9 @@ import "clipmos:events"
 import "clipmos:montage"
 import "clipmos:timeline"
 
-// Right-rail metrics in DIPs (spec-buffer-ui 2.4 and 5): the montage section's share of the rail height
-// (flex 1 against the events section's 1.15), montage cards, speed chips, tabs, filter chips and list rows.
-RIGHT_RAIL_MONTAGE_SHARE :: 1.0 / 2.15
+// Right-rail metrics in DIPs (spec-buffer-ui 2.4 and 5): the Editor Clips section's share of the rail height
+// (the Events / Clips lists below take the rest), its cards, tabs, filter chips and list rows.
+RIGHT_RAIL_MONTAGE_SHARE :: 1.0 / 3
 RIGHT_RAIL_ROW_GAP :: 5
 RIGHT_RAIL_CARD_ROW :: 20
 RIGHT_RAIL_CHIP_HEIGHT :: 20
@@ -25,14 +25,11 @@ RIGHT_RAIL_LIST_GAP :: 7
 RIGHT_RAIL_BADGE :: 23
 RIGHT_RAIL_BADGE_GLYPH :: 14
 
-// The per-part speed chips, matching montage.SPEEDS.
-RIGHT_RAIL_SPEED_LABELS :: [len(montage.SPEEDS)]string{"0.5x", "1x", "2x", "4x", "8x"}
-
 // The filter chip count: "All", then one per event category (EVENT_CATEGORY_LABELS).
 RIGHT_RAIL_CHIPS :: len(events.Category) + 1
 
-// Draws the Buffer view's right rail: the Montage & Speed queue on top, then the Events / Clips lists with
-// the Open Clips Folder footer.
+// Draws the Buffer view's right rail: the Editor Clips queue on top, then the Events / Clips lists with the
+// Open Clips Folder footer.
 right_rail_draw :: proc(a: ^App, r: Rect) {
 	pal := palette(a)
 	fill(a, r, pal.surface)
@@ -46,13 +43,12 @@ right_rail_draw :: proc(a: ^App, r: Rect) {
 	right_rail_lists(a, area)
 }
 
-// A change to the montage queue requested by a control while the cards were drawn; applied after the loop
-// so the parts array is never modified while it is iterated.
+// A change to the Editor Clips queue requested by a control while the cards were drawn; applied after the
+// loop so the parts array is never modified while it is iterated.
 @(private = "file")
 Right_Rail_Edit :: union {
 	Right_Rail_Remove,
 	Right_Rail_Move,
-	Right_Rail_Speed,
 }
 @(private = "file")
 Right_Rail_Remove :: struct {
@@ -63,21 +59,15 @@ Right_Rail_Move :: struct {
 	id:    u64,
 	delta: int,
 }
-@(private = "file")
-Right_Rail_Speed :: struct {
-	id:    u64,
-	speed: f64,
-}
 
-// The Montage & Speed queue in `r`: its head with Clear, the cards and the title field.
+// The Editor Clips queue in `r`: its head with Clear, then the cards.
 right_rail_montage :: proc(a: ^App, r: Rect) {
 	pal := palette(a)
 	area := r
 	head := cut_top(&area, dp(a, RAIL_HEAD_HEIGHT))
-	footer := cut_bottom(&area, 2 * dp(a, RAIL_FOOTER_PAD_Y) + dp(a, RAIL_FOOTER_CONTROL))
 	right_rail_queue(a, area)
 
-	// Head and footer register after the body so cards scrolled underneath them cannot be hit.
+	// The head registers after the body so cards scrolled underneath it cannot be hit.
 	_ = interact(a, id_of("right_rail.montage_head"), head)
 	line_h(a, head.x, head.x + head.width, head.y + head.height - 1, pal.border)
 	inner := rect_inset(head, dp(a, RAIL_HEAD_INSET), 0)
@@ -92,22 +82,10 @@ right_rail_montage :: proc(a: ^App, r: Rect) {
 			montage_changed(a)
 		}
 	}
-	text(a, inner, fmt.tprintf("Montage (%d)", count), .Caption, pal.muted)
-
-	_ = interact(a, id_of("right_rail.montage_footer"), footer)
-	line_h(a, footer.x, footer.x + footer.width, footer.y, pal.border)
-	field_r := rect_inset(footer, dp(a, RAIL_FOOTER_PAD_X), dp(a, RAIL_FOOTER_PAD_Y))
-	changed, _ := text_field(a, id_of("right_rail.title"), field_r, &a.rails.title, "Clip / montage name...")
-	if changed {
-		montage.set_title(&a.montage, field_text(&a.rails.title))
-		montage_changed(a)
-	} else if !text_focused(a) && field_text(&a.rails.title) != a.montage.title {
-		// The title also changes from the Editor; mirror it while the user is not typing here.
-		field_set(&a.rails.title, a.montage.title)
-	}
+	text(a, inner, fmt.tprintf("Editor Clips (%d)", count), .Caption, pal.muted)
 }
 
-// Draws the scrolling queue of montage parts, or the empty-state text.
+// Draws the scrolling queue of Editor clips, or the empty-state text.
 @(private = "file")
 right_rail_queue :: proc(a: ^App, body: Rect) {
 	pal := palette(a)
@@ -132,7 +110,6 @@ right_rail_queue :: proc(a: ^App, body: Rect) {
 	pad_y := dp(a, RAIL_CARD_PAD_Y)
 	row_h := dp(a, RIGHT_RAIL_CARD_ROW)
 	row_gap := dp(a, RIGHT_RAIL_ROW_GAP)
-	chip_h := dp(a, RIGHT_RAIL_CHIP_HEIGHT)
 	radius := dp(a, CARD_RADIUS)
 	edit: Right_Rail_Edit
 
@@ -141,7 +118,7 @@ right_rail_queue :: proc(a: ^App, body: Rect) {
 			y += gap
 		}
 		covered := montage.part_covered(part, segments)
-		card_h := 2 * pad_y + row_h + row_gap + chip_h
+		card_h := 2 * pad_y + row_h
 		if !covered {
 			card_h += row_gap + row_h
 		}
@@ -172,36 +149,14 @@ right_rail_queue :: proc(a: ^App, body: Rect) {
 		if icon_button(a, id_of("right_rail.part_down", int(part.id)), down, .Down, "Move down", i < last) {
 			edit = Right_Rail_Move{part.id, 1}
 		}
-		if icon_button(a, id_of("right_rail.part_remove", int(part.id)), trash, .Trash, "Remove from montage") {
+		if icon_button(a, id_of("right_rail.part_remove", int(part.id)), trash, .Trash, "Remove from Editor") {
 			edit = Right_Rail_Remove{part.id}
 		}
 
-		// Row 2: the speed chips. A custom speed (set in the Editor) highlights none and shows its value.
-		chip_x := card.x + pad_x
-		chip_y := card.y + pad_y + row_h + row_gap
-		labels := RIGHT_RAIL_SPEED_LABELS
-		speeds := montage.SPEEDS
-		custom := true
-		for speed, k in speeds {
-			chip_w := button_width(a, labels[k], .None, .Chip)
-			chip := Rect{chip_x, chip_y, chip_w, chip_h}
-			chip_x += chip_w + dp(a, RIGHT_RAIL_CHIP_GAP)
-			selected := abs(montage.part_speed(part) - speed) < 0.000_000_001
-			if selected {custom = false}
-			chip_id := id_of(labels[k], int(part.id))
-			if button(a, chip_id, chip, labels[k], .Chip, selected = selected) && !selected {
-				edit = Right_Rail_Speed{part.id, speed}
-			}
-		}
-		if custom {
-			value_r := Rect{chip_x, chip_y, max(0, card.x + card.width - pad_x - chip_x), chip_h}
-			text(a, value_r, editor_speed_label(montage.part_speed(part)), .Small, pal.accent)
-		}
-
-		// Row 3, only for parts whose footage left the buffer: preview and export skip them.
+		// Row 2, only for parts whose footage left the buffer: preview and export skip them.
 		if !covered {
 			warning := "Footage pruned"
-			warning_y := chip_y + chip_h + row_gap
+			warning_y := card.y + pad_y + row_h + row_gap
 			warning_r := Rect{card.x + pad_x, warning_y, pill_width(a, warning, .Warning), row_h}
 			pill(a, warning_r, warning, .Warning, "This part's footage is no longer in the buffer")
 		}
@@ -214,9 +169,6 @@ right_rail_queue :: proc(a: ^App, body: Rect) {
 		montage_changed(a)
 	case Right_Rail_Move:
 		_ = montage.move_part(&a.montage, change.id, change.delta)
-		montage_changed(a)
-	case Right_Rail_Speed:
-		montage.set_speed(&a.montage, change.id, change.speed)
 		montage_changed(a)
 	}
 }

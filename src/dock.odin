@@ -105,8 +105,8 @@ range_valid :: proc(a: ^App) -> bool {
 	return b.has_in && b.has_out && b.out_ms > b.in_ms
 }
 
-// add_range_to_montage appends the clip range as a montage part labelled by its round or its start clock
-// (spec-buffer-ui 5.1); the range stays set.
+// add_range_to_montage appends the clip range to the Editor as a part labelled by its round or its start
+// clock (spec-buffer-ui 5.1); the range stays set.
 add_range_to_montage :: proc(a: ^App) {
 	if !range_valid(a) {
 		notify(a, .Info, "Set Start clip and End clip first")
@@ -124,7 +124,7 @@ add_range_to_montage :: proc(a: ^App) {
 		return
 	}
 	montage_changed(a)
-	notify(a, .Success, "Added clip part to Montage")
+	notify(a, .Success, "Added clip to Editor")
 }
 
 // dock_bookmark_ms is when the Bookmark button marks: the playhead, else the buffer's newest time, else now
@@ -139,8 +139,8 @@ dock_bookmark_ms :: proc(a: ^App) -> i64 {
 	return a.now_ms
 }
 
-// dock_meta_row: status text on the left; hint, with a current session Session, Fit, the event filter, zoom
-// out, zoom readout, zoom in, in fullscreen the timeline's pin, and fullscreen on the right (4.1).
+// dock_meta_row: status text on the left; hint, with a current session Session, Fit, zoom out, zoom readout,
+// zoom in, in fullscreen the timeline's pin, and fullscreen on the right (4.1).
 @(private = "file")
 dock_meta_row :: proc(a: ^App, r: Rect) {
 	pal := palette(a)
@@ -182,8 +182,6 @@ dock_meta_row :: proc(a: ^App, r: Rect) {
 		timeline_zoom(a, 1 / TIMELINE_BUTTON_ZOOM, timeline_centre_secs(a))
 	}
 	_ = cut_right(&row, dp(a, 6))
-	filter := cut_right(&row, icon)
-	event_filter_button(a, {filter.x, centre_y, icon, icon})
 	if zoom > timeline.MIN_ZOOM {
 		_ = cut_right(&row, dp(a, 4))
 		fit_w := button_width(a, "Fit", .None, .Ghost)
@@ -223,10 +221,10 @@ dock_status_text :: proc(a: ^App) -> string {
 	return status
 }
 
-// dock_controls_row: play/pause, frame steps, Start clip, End clip, Add to Montage, Bookmark and the speed
+// dock_controls_row: play/pause, frame steps, Start clip, End clip, Add to Editor, Bookmark and the speed
 // chips on the left; Open Editor, Copy to clipboard, the export quality picker and the hero Save Clip /
-// Export Montage button on the right (6.1). When the row is too narrow (the 1120 DIP minimum window),
-// it compacts step by step: the speed chips fold into one chip that cycles, Bookmark and Add to Montage
+// Export Editor button on the right (6.1). When the row is too narrow (the 1120 DIP minimum window),
+// it compacts step by step: the speed chips fold into one chip that cycles, Bookmark and Add to Editor
 // become icons, then the right labels shorten; the quality picker keeps its "Quality: " prefix only when
 // everything else fits at full size.
 @(private = "file")
@@ -249,12 +247,12 @@ dock_controls_row :: proc(a: ^App, r: Rect) {
 		hero_short = hero_label
 	} else if parts > 0 {
 		total := montage.total_out_secs(a.montage)
-		hero_label = fmt.tprintf("Export Montage (%.1fs)", total)
+		hero_label = fmt.tprintf("Export Editor (%.1fs)", total)
 		hero_short = fmt.tprintf("Export (%.1fs)", total)
 	}
 	editor_label := fmt.tprintf("Open Editor (%d)", parts)
 	editor_short := fmt.tprintf("Editor (%d)", parts)
-	add_label := "Add to Montage"
+	add_label := "Add to Editor"
 	speeds := VIEWER_SPEEDS
 
 	// Pick the least compact layout that fits.
@@ -307,7 +305,7 @@ dock_controls_row :: proc(a: ^App, r: Rect) {
 	_ = cut_right(&row, gap)
 	export_quality_button(a, id_of("dock.quality"), cut_right(&row, quality_w), quality_short, !modal)
 	_ = cut_right(&row, gap)
-	copy_tip := "Copy montage to clipboard (Ctrl+C)" if parts > 0 else "Copy clip to clipboard (Ctrl+C)"
+	copy_tip := "Copy Editor clips to clipboard (Ctrl+C)" if parts > 0 else "Copy clip to clipboard (Ctrl+C)"
 	if icon_button(a, id_of("dock.copy"), cut_right(&row, h), .Copy, copy_tip, hero_enabled) {
 		jobs_export_current(a, .Copy)
 	}
@@ -352,7 +350,7 @@ dock_controls_row :: proc(a: ^App, r: Rect) {
 		mark_out(a, current_ms)
 	}
 	_ = cut_left(&row, gap)
-	add_tip := "Add the clip range to the montage (M)"
+	add_tip := "Add the clip range to the Editor (M)"
 	add_enabled := range_valid(a)
 	if add_used <= row.width {
 		add_r := cut_left(&row, add_used)

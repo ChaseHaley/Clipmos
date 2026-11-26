@@ -1,8 +1,8 @@
 package main
 
-// The event filter: the categories hidden in a.buf.hidden_events, shared by the timeline markers and the
-// Events list. The right rail's chips and the timeline's Filter popup show and change the same set, which
-// config.json keeps between runs.
+// The event filter: the categories hidden in a.buf.hidden_events, shared by the timeline markers, the
+// Editor's Clips track and the Events list. The right rail's chips and the topbar's Filter popup show and
+// change the same set, which config.json keeps between runs.
 
 import "core:fmt"
 import "core:math"
@@ -70,8 +70,8 @@ event_filter_chip_click :: proc(a: ^App, c: events.Category) {
 	event_filter_toggle(a, c)
 }
 
-// event_filter_button draws the timeline's funnel button in `r`, lit while something is hidden (its tooltip
-// says how many types show); a click opens or closes the popup above it.
+// event_filter_button draws the topbar's funnel button in `r`, lit while something is hidden (its tooltip
+// says how many types show); a click opens or closes the popup under it.
 event_filter_button :: proc(a: ^App, r: Rect) {
 	m := &a.menu
 	tip := "Filter events"
@@ -80,16 +80,18 @@ event_filter_button :: proc(a: ^App, r: Rect) {
 		tip = fmt.tprintf("Filter events (%d of %d types shown)", n - card(a.buf.hidden_events), n)
 	}
 	selected := m.filter_open || !event_filter_shows_all(a)
-	if icon_button(a, id_of("dock.filter"), r, .Filter, tip, true, .Ghost, selected) {
+	if icon_button(a, id_of("topbar.filter"), r, .Filter, tip, true, .Ghost, selected) {
 		open := !m.filter_open
 		timeline_menu_close(a)
+		a.topbar.menu_open = false
+		a.export_quality.open = false
 		m.filter_open = open
 	}
 	m.filter_anchor, m.filter_anchor_seen = r, true
 }
 
 /*
-Draws the Filter popup above the timeline's Filter button: "Show all", then every category with a checkbox.
+Draws the Filter popup under the topbar's Filter button: "Show all", then every category with a checkbox.
 "Show all" hides everything when everything shows and shows everything otherwise. A click toggles and keeps
 the popup open; a press outside it (other than on the button, which toggles), Escape, a modal or the
 button going away closes it.
@@ -99,7 +101,7 @@ event_filter_popup_draw :: proc(a: ^App) {
 	seen := m.filter_anchor_seen
 	m.filter_anchor_seen = false
 	if !m.filter_open {return}
-	if !seen || a.mode != .Buffer || modal_open(a) || key_pressed(a, .Escape) {
+	if !seen || modal_open(a) || key_pressed(a, .Escape) {
 		m.filter_open = false
 		return
 	}
@@ -111,7 +113,7 @@ event_filter_popup_draw :: proc(a: ^App) {
 	width := max(m.filter_anchor.width, pad * 2 + dp(a, 16) + box + dp(a, 8) + name_w)
 	height := pad * 2 + f32(len(events.Category) + 1) * row_h
 	x := clamp(m.filter_anchor.x + m.filter_anchor.width - width, 0, max(0, f32(a.width) - width))
-	y := max(0, m.filter_anchor.y - dp(a, 4) - height)
+	y := min(m.filter_anchor.y + m.filter_anchor.height + dp(a, 4), max(0, f32(a.height) - height))
 	panel := Rect{math.round(x), math.round(y), width, height}
 
 	layer_push(a, Rect{0, 0, f32(a.width), f32(a.height)})
