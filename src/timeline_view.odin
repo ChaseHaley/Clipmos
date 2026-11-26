@@ -217,11 +217,11 @@ event_color :: proc(a: ^App, k: events.Kind) -> [4]f32 {
 	case .Multikill_4k:
 		return pal.danger
 	case .Multikill_3k:
-		return timeline_mix(pal.accent, pal.danger, 0.5)
+		return timeline_mix(pal.event_accent, pal.danger, 0.5)
 	case .Multikill_2k:
-		return pal.accent
+		return pal.event_accent
 	case .Knife_Kill, .Zeus_Kill, .Blind_Kill, .Smoke_Kill, .Low_Hp_Clutch, .High_Dmg:
-		return timeline_mix(pal.info, pal.accent, 0.5)
+		return timeline_mix(pal.info, pal.event_accent, 0.5)
 	case .Headshot, .Kill:
 		return pal.info
 	case .Bomb_Planted, .Bomb_Exploded:
@@ -299,8 +299,8 @@ timeline_draw :: proc(a: ^App, r: Rect) {
 		band_fill := pal.accent
 		band_fill.a = 0.18
 		fill(a, band, band_fill)
-		line_v(a, band.x + dp(a, 1), track.y, track.y + track.height, pal.accent, dp(a, 2))
-		line_v(a, band.x + band.width - dp(a, 1), track.y, track.y + track.height, pal.accent, dp(a, 2))
+		accent_bar(a, {band.x + dp(a, 1), track.y, dp(a, 2), track.height}, pal.accent)
+		accent_bar(a, {band.x + band.width - dp(a, 1), track.y, dp(a, 2), track.height}, pal.accent)
 	}
 	layer_pop(a)
 	if has_track {
@@ -863,7 +863,7 @@ timeline_draw_handles :: proc(a: ^App, clip: Rect, track: Rect, band: Rect, moda
 		grip_y := math.round(track.y + (track.height - grip_h) / 2)
 		grip := Rect{math.round(x - dp(a, 2)), grip_y, dp(a, 4), grip_h}
 		color := timeline_mix(pal.accent, pal.text, 0.3) if active else pal.accent
-		fill(a, grip, color, ui.pill_radius(grip))
+		accent_bar(a, grip, color, ui.pill_radius(grip))
 	}
 }
 
@@ -959,7 +959,7 @@ timeline_scrollbar :: proc(a: ^App, bar: Rect, modal: bool) {
 	if ms, ok := viewer_current_ms(a); ok && !viewer_previewing(a) {
 		frac := clamp(timeline.abs_to_pos_snapped(a.track, ms) / total, 0, 1)
 		x := math.round(bar.x + f32(frac) * (bar.width - dp(a, 2)))
-		fill(a, {x, bar.y, dp(a, 2), bar.height}, pal.accent, dp(a, 1))
+		accent_bar(a, {x, bar.y, dp(a, 2), bar.height}, pal.accent, dp(a, 1))
 	}
 }
 

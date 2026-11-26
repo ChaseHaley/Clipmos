@@ -23,7 +23,6 @@ import "cosmos:host"
 import "cosmos:input"
 import "cosmos:platform"
 import "cosmos:render"
-import "cosmos:theme"
 import "cosmos:ui"
 
 // The window's first size, in pixels.
@@ -189,9 +188,7 @@ app_init :: proc(a: ^App, driver: render.Driver, options: App_Options) -> bool {
 			break
 		}
 	}
-	// No lift and no rim light: Clipmos hovers with a flat fill, as its window controls do.
-	a.theme = ui.theme_from(theme.default(), 0, 0)
-	a.colors = palette_from(a.theme)
+	accent_update(a)
 	a.list = render.draw_list_init()
 	ui_init(a)
 	a.heartbeat = time.tick_add(host.clock_now(&a.clock), HEARTBEAT)
@@ -597,6 +594,7 @@ app_layout :: proc(a: ^App) -> (l: App_Layout) {
 // on the input twice. Fullscreen Buffer has no topbar: the video fills the window under its panels.
 @(private = "file")
 app_build :: proc(a: ^App) {
+	accent_update(a)
 	ui_build_begin(a)
 	toast_area_set(a, {})
 	full := Rect{0, 0, f32(a.width), f32(a.height)}

@@ -332,7 +332,7 @@ editor_transport_draw :: proc(a: ^App, r: Rect) {
 		layer_push(a, export_rect)
 		fill(a, bar, pal.surface)
 		bar.width *= f32(clamp(a.jobs.fraction, 0, 1))
-		fill(a, bar, pal.accent)
+		accent_bar(a, bar, pal.accent)
 		layer_pop(a)
 		if a.jobs.stage != "" {
 			stage_w := min(text_width(a, a.jobs.stage, .Small), dp(a, 220))

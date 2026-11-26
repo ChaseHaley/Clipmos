@@ -54,7 +54,10 @@ App :: struct {
 	scale:            f32,
 	run:              host.Run,
 	clock:            host.Clock,
+	// Built by accent_update for the accent style showing, `accent`; `accent_set` once it has been.
 	theme:            ui.Theme,
+	accent:           Accent_Style,
+	accent_set:       bool,
 	fonts:            ^font.System,
 	cache:            glyphs.Cache,
 	// The body text at 13 DIPs, which every Text_Kind derives from, and the monospaced family for

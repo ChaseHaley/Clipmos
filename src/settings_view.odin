@@ -58,6 +58,8 @@ Settings_View :: struct {
 	auto_clip:          bool,
 	style_opaque:       bool,
 	style_slide:        ui.Motion,
+	glass_accent:       Accent_Style,
+	accent_slide:       ui.Motion,
 	ambient_brightness: f64,
 	ambient_softness:   f64,
 	glass_frost:        f64,
@@ -110,6 +112,9 @@ settings_open :: proc(a: ^App) {
 	s.style_opaque = c.appearance_style == config.STYLE_OPAQUE
 	s.style_slide = {}
 	ui.motion_target(&s.style_slide, 1 if s.style_opaque else 0, 0, .Decelerate, false)
+	s.glass_accent = accent_style_from_name(c.glass_accent)
+	s.accent_slide = {}
+	ui.motion_target(&s.accent_slide, 1 if s.glass_accent == .Aurora else 0, 0, .Decelerate, false)
 	s.ambient_brightness = f64(c.ambient_brightness)
 	s.ambient_softness = f64(c.ambient_softness)
 	s.glass_frost = f64(c.glass_frost)
@@ -349,6 +354,7 @@ settings_form :: proc(a: ^App, r: Rect, submit: ^bool) {
 	settings_section(a, &f, "Appearance")
 	settings_style_field(a, settings_row(&f, field_h))
 	if !s.style_opaque {
+		settings_accent_field(a, settings_row(&f, field_h))
 		settings_slider(
 			a,
 			"settings.ambient_brightness",
@@ -382,6 +388,7 @@ settings_form :: proc(a: ^App, r: Rect, submit: ^bool) {
 			s.ambient_brightness = f64(config.DEFAULT_AMBIENT_BRIGHTNESS)
 			s.ambient_softness = f64(config.DEFAULT_AMBIENT_SOFTNESS)
 			s.glass_frost = f64(config.DEFAULT_GLASS_FROST)
+			s.glass_accent = accent_style_from_name(config.DEFAULT_GLASS_ACCENT)
 			a.dirty = true
 		}
 	}
@@ -444,32 +451,13 @@ settings_quality_field :: proc(a: ^App, r: Rect) {
 	}
 }
 
-// Draws a pill-styled segmented button group (Glassy | Opaque) whose accent pill slides smoothly.
+// Draws the Style choice, Glassy | Opaque, as a segmented pair whose accent pill slides between them.
 @(private = "file")
 settings_style_field :: proc(a: ^App, r: Rect) {
 	s := &a.settings
-	r := r
-	text(a, cut_top(&r, dp(a, SETTINGS_LABEL_H)), "Style", .Small, palette(a).muted)
-	_ = cut_top(&r, dp(a, SETTINGS_LABEL_GAP))
-	pad := dp(a, TOPBAR_SEGMENT_PAD)
-	glassy_w := max(button_width(a, "Glassy", .None, .Segment), dp(a, 78))
-	opaque_w := max(button_width(a, "Opaque", .None, .Segment), dp(a, 78))
-	group := Rect{r.x, r.y, glassy_w + opaque_w + pad * 3, r.height}
-	left_r := Rect{group.x + pad, group.y + pad, glassy_w, group.height - pad * 2}
-	right_r := Rect{left_r.x + glassy_w + pad, group.y + pad, opaque_w, group.height - pad * 2}
-	pick_glassy, pick_opaque := segment_pair(
-		a,
-		group,
-		left_r,
-		right_r,
-		&s.style_slide,
-		s.style_opaque,
-		id_of("settings.style.glassy"),
-		id_of("settings.style.opaque"),
-		"Glassy",
-		"Opaque",
-		bordered = true,
-	)
+	ids := [2]Id{id_of("settings.style.glassy"), id_of("settings.style.opaque")}
+	options := [2]string{"Glassy", "Opaque"}
+	pick_glassy, pick_opaque := settings_pair_field(a, r, "Style", options, ids, &s.style_slide, s.style_opaque)
 	if pick_glassy && s.style_opaque {
 		s.style_opaque = false
 		a.dirty = true
@@ -478,6 +466,61 @@ settings_style_field :: proc(a: ^App, r: Rect) {
 		s.style_opaque = true
 		a.dirty = true
 	}
+}
+
+// Draws Glassy's accent style choice, Vibrancy | Aurora; Opaque always draws Aurora.
+@(private = "file")
+settings_accent_field :: proc(a: ^App, r: Rect) {
+	s := &a.settings
+	ids := [2]Id{id_of("settings.accent.vibrancy"), id_of("settings.accent.aurora")}
+	aurora := s.glass_accent == .Aurora
+	options := [2]string{"Vibrancy", "Aurora"}
+	pick_vibrancy, pick_aurora := settings_pair_field(a, r, "Accent", options, ids, &s.accent_slide, aurora)
+	if pick_vibrancy && aurora {
+		s.glass_accent = .Vibrancy
+		a.dirty = true
+	}
+	if pick_aurora && !aurora {
+		s.glass_accent = .Aurora
+		a.dirty = true
+	}
+}
+
+// A labelled two-option segmented pair; true for the option clicked.
+@(private = "file")
+settings_pair_field :: proc(
+	a: ^App,
+	r: Rect,
+	label: string,
+	options: [2]string,
+	ids: [2]Id,
+	slide: ^ui.Motion,
+	right_selected: bool,
+) -> (
+	pick_left, pick_right: bool,
+) {
+	r := r
+	text(a, cut_top(&r, dp(a, SETTINGS_LABEL_H)), label, .Small, palette(a).muted)
+	_ = cut_top(&r, dp(a, SETTINGS_LABEL_GAP))
+	pad := dp(a, TOPBAR_SEGMENT_PAD)
+	left_w := max(button_width(a, options[0], .None, .Segment), dp(a, 78))
+	right_w := max(button_width(a, options[1], .None, .Segment), dp(a, 78))
+	group := Rect{r.x, r.y, left_w + right_w + pad * 3, r.height}
+	left_r := Rect{group.x + pad, group.y + pad, left_w, group.height - pad * 2}
+	right_r := Rect{left_r.x + left_w + pad, group.y + pad, right_w, group.height - pad * 2}
+	return segment_pair(
+		a,
+		group,
+		left_r,
+		right_r,
+		slide,
+		right_selected,
+		ids[0],
+		ids[1],
+		options[0],
+		options[1],
+		bordered = true,
+	)
 }
 
 // Draws a label with its live readout (a percentage unless `readout` is given) above a slider moving in
@@ -635,6 +678,7 @@ settings_save :: proc(a: ^App) {
 	c.minimize_to_tray = s.to_tray
 	c.auto_clip_bounds = s.auto_clip
 	c.appearance_style = config.STYLE_OPAQUE if s.style_opaque else config.STYLE_GLASSY
+	c.glass_accent = ACCENT_STYLE_NAMES[s.glass_accent]
 	c.ambient_brightness = int(math.round(s.ambient_brightness))
 	c.ambient_softness = int(math.round(s.ambient_softness))
 	c.glass_frost = int(math.round(s.glass_frost))

@@ -107,11 +107,12 @@ rect_intersect :: proc(a, b: Rect) -> Rect {
 	return {x0, y0, max(0, x1 - x0), max(0, y1 - y0)}
 }
 
-// The semantic colours the views draw with, taken from the family theme's roles. `track` is the timeline
-// viewport's background: the pane colour, except on fullscreen's glass.
+// The semantic colours the views draw with, taken from the family theme's roles and the accent style
+// (accent_update). `track` is the timeline viewport's background: the pane colour, except on fullscreen's
+// glass. `event_accent` is the theme's own accent, which some event colours mix in whatever the style.
 Palette :: struct {
 	window, surface, surface_raised, text, muted, faint, accent, accent_text, border, selection: [4]f32,
-	success, warning, danger, info, scrim, video_bg, track:                                      [4]f32,
+	success, warning, danger, info, scrim, video_bg, track, event_accent:                        [4]f32,
 }
 
 palette :: proc(a: ^App) -> ^Palette {
@@ -663,8 +664,6 @@ CHIP_PADDING :: 8
 BUTTON_GLYPH :: 14
 @(private = "file")
 BUTTON_GAP :: 6
-@(private = "file")
-FILLED_HOVER_ALPHA :: f32(0.14)
 
 @(private = "file")
 button_text_kind :: proc(kind: Button_Kind) -> Text_Kind {
@@ -722,10 +721,10 @@ segment_pair :: proc(
 	if hit_r.hovered && !selected_right && live {
 		fill(a, right_r, rail_alpha(pal.text, GLASS_CARD_ALPHA), ui.pill_radius(right_r))
 	}
-	fill(a, indicator, pal.accent, ui.pill_radius(indicator))
+	ink_on := accent_surface(a, indicator, ui.pill_radius(indicator), pal.accent, 0, 0)
 
-	ink_l := pal.accent_text if !selected_right else (pal.text if hit_l.hovered else pal.muted)
-	ink_r := pal.accent_text if selected_right else (pal.text if hit_r.hovered else pal.muted)
+	ink_l := ink_on if !selected_right else (pal.text if hit_l.hovered else pal.muted)
+	ink_r := ink_on if selected_right else (pal.text if hit_r.hovered else pal.muted)
 	text(a, left_r, left_label, .Strong if !selected_right else .Body, ink_l, .Center)
 	text(a, right_r, right_label, .Strong if selected_right else .Body, ink_r, .Center)
 	return
@@ -827,7 +826,8 @@ button_surface :: proc(
 		if kind == .Normal {stroke(a, face, t.border, ui.pill_radius(face), 1)}
 	case .Primary, .Hero, .Danger:
 		color := kind == .Danger ? t.error : t.accent
-		face, ink = button_filled(a, r, color, kind == .Hero, h, p, enabled)
+		face = r
+		ink = accent_surface(a, r, ui.pill_radius(r), color, h, p, kind == .Hero, enabled)
 	case .Chip:
 		b := ui.Button {
 			rect     = r,
@@ -839,7 +839,7 @@ button_surface :: proc(
 			disabled = !enabled,
 		}
 		face, ink, _ = ui.button_draw(&a.list, t, b, a.scale, pointer)
-		stroke(a, face, selected ? t.accent : t.border, ui.pill_radius(face), 1)
+		accent_outline(a, face, selected ? t.accent : t.border, ui.pill_radius(face), 1)
 		if selected && enabled {ink = t.text}
 	case .Tab:
 		b := ui.Button {
@@ -854,15 +854,13 @@ button_surface :: proc(
 		if selected {
 			if enabled {ink = t.text}
 			thickness := dp(a, 2)
-			line_h(a, r.x, r.x + r.width, r.y + r.height - thickness, t.accent, thickness)
+			accent_bar(a, {r.x, r.y + r.height - thickness, r.width, thickness}, t.accent)
 		}
 	case .Segment:
 		pill_r := ui.pill_radius(r)
 		if selected {
 			face = r
-			fill(a, r, t.accent, pill_r)
-			ink = t.accent_text
-			if !enabled {ink.a *= ui.DISABLED_ALPHA}
+			ink = accent_surface(a, r, pill_r, t.accent, h, p, enabled = enabled)
 		} else {
 			b := ui.Button {
 				rect     = r,
@@ -876,45 +874,6 @@ button_surface :: proc(
 		}
 	}
 	return
-}
-
-// A button filled with `color`, lightened in place on hover; a Hero also glows.
-@(private = "file")
-button_filled :: proc(
-	a: ^App,
-	r: Rect,
-	color: [4]f32,
-	hero: bool,
-	hover, press: f32,
-	enabled: bool,
-) -> (
-	face: Rect,
-	ink: [4]f32,
-) {
-	t := a.theme
-	radius := ui.pill_radius(r)
-	fill_color := color
-	ink = t.accent_text
-	if !enabled {
-		fill_color.a *= ui.DISABLED_ALPHA
-		ink.a *= ui.DISABLED_ALPHA
-		fill(a, r, fill_color, radius)
-		return r, ink
-	}
-	face = r
-	if hero {
-		halo := color
-		halo.a *= 0.35 + 0.25 * hover
-		glow(a, face, halo, radius, dp(a, 6))
-	}
-	fill(a, face, fill_color, radius)
-	lighten := ink
-	lighten.a *= FILLED_HOVER_ALPHA * hover
-	fill(a, face, lighten, radius)
-	dim := t.pressed
-	dim.a *= press
-	fill(a, face, dim, radius)
-	return face, ink
 }
 
 // Centres a glyph and a label in `face`, eliding the label when the face is too narrow.
@@ -1044,7 +1003,7 @@ slider :: proc(a: ^App, id: Id, r: Rect, value: ^f64, lo, hi, step: f64) -> bool
 	groove := Rect{left, math.round(r.y + (r.height - groove_height) / 2), span, groove_height}
 	fill(a, groove, a.colors.border, ui.pill_radius(groove))
 	done := Rect{groove.x, groove.y, span * share, groove.height}
-	fill(a, done, a.colors.accent, ui.pill_radius(groove))
+	accent_bar(a, done, a.colors.accent, ui.pill_radius(groove))
 	centre := [2]f32{left + span * share, r.y + r.height / 2}
 	knob := Rect{math.round(centre.x - thumb / 2), math.round(centre.y - thumb / 2), thumb, thumb}
 	h, _ := ui_motion(a, id, it.hovered || it.dragging, it.dragging)

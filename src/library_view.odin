@@ -285,7 +285,7 @@ library_progress_draw :: proc(a: ^App, r: Rect) {
 	fill(a, bar, pal.surface_raised, ui.pill_radius(bar))
 	done := bar
 	done.width *= f32(clamp(a.jobs.fraction, 0, 1))
-	if done.width > 0 {fill(a, done, pal.accent, ui.pill_radius(done))}
+	if done.width > 0 {accent_bar(a, done, pal.accent, ui.pill_radius(done))}
 }
 
 // The tracks, newest first. A click on a row picks it as music; Delete asks for a second click.

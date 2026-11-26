@@ -65,9 +65,9 @@ editor_timeline_draw :: proc(a: ^App, r: Rect) {
 	if total > 0 {x += f32(clamp(a.editor.out_secs / total, 0, 1)) * lanes.width}
 	x = math.round(x)
 	glow(a, {x - 1, lanes.y, 2, lanes.height}, pal.accent, 0, dp(a, 4))
-	line_v(a, x, lanes.y, lanes.y + lanes.height, pal.accent, max(1, dp(a, 2)))
+	accent_bar(a, {x, lanes.y, max(1, dp(a, 2)), lanes.height}, pal.accent)
 	handle := Rect{x - dp(a, 5), lanes.y - dp(a, 2), dp(a, 10), dp(a, 6)}
-	fill(a, handle, pal.accent, ui.pill_radius(handle))
+	accent_bar(a, handle, pal.accent, ui.pill_radius(handle))
 	layer_pop(a)
 }
 
@@ -192,7 +192,7 @@ editor_video_lane_draw :: proc(a: ^App, lane: Rect, total: f64) -> bool {
 		// The speed class shows as a strip along the top: accent for fast parts, info for slow ones.
 		strip := body
 		strip.height = dp(a, 3)
-		if part.speed > 1 {fill(a, strip, pal.accent)} else if part.speed < 1 {fill(a, strip, pal.info)}
+		if part.speed > 1 {accent_bar(a, strip, pal.accent)} else if part.speed < 1 {fill(a, strip, pal.info)}
 		if it.hovered {stroke(a, body, pal.border, radius)}
 		if part.id == a.editor.selected {
 			selected_rect, has_selected = body, true
@@ -218,7 +218,7 @@ editor_video_lane_draw :: proc(a: ^App, lane: Rect, total: f64) -> bool {
 		layer_pop(a)
 	}
 	if has_selected {
-		stroke(a, selected_rect, pal.accent, ui.RADIUS_CONTROL * a.scale, max(1, dp(a, 2)))
+		accent_outline(a, selected_rect, pal.accent, ui.RADIUS_CONTROL * a.scale, max(1, dp(a, 2)))
 	}
 	return held
 }

@@ -79,6 +79,7 @@ expect_same_config :: proc(t: ^testing.T, got, want: config.Config) {
 	testing.expect_value(t, got.fullscreen_dock_pinned, want.fullscreen_dock_pinned)
 	expect_names(t, "hidden_event_categories", got.hidden_event_categories[:], want.hidden_event_categories[:])
 	testing.expect_value(t, got.appearance_style, want.appearance_style)
+	testing.expect_value(t, got.glass_accent, want.glass_accent)
 	testing.expect_value(t, got.ambient_brightness, want.ambient_brightness)
 	testing.expect_value(t, got.ambient_softness, want.ambient_softness)
 	testing.expect_value(t, got.glass_frost, want.glass_frost)
@@ -221,6 +222,8 @@ test_save_load_round_trip :: proc(t: ^testing.T) {
 	c.minimize_to_tray = false
 	c.fullscreen_dock_pinned = true
 	append(&c.hidden_event_categories, strings.clone("deaths"), strings.clone("rounds"))
+	delete(c.glass_accent, c.watched_games.allocator)
+	c.glass_accent = strings.clone("aurora")
 
 	message, saved := config.config_save(c, f.paths)
 	if !testing.expectf(t, saved, "save failed: %s", message) {
@@ -360,7 +363,8 @@ test_load_clamps_values :: proc(t: ^testing.T) {
   "auto_stop_delay_secs": 9999,
   "multikill_window_secs": 1,
   "buffer_volume": 250,
-  "editor_volume": 101
+  "editor_volume": 101,
+  "glass_accent": "neon"
 }`
 	if !write_config_file(t, f, text) {
 		return
@@ -376,6 +380,7 @@ test_load_clamps_values :: proc(t: ^testing.T) {
 	testing.expect_value(t, c.multikill_window_secs, 3)
 	testing.expect_value(t, c.buffer_volume, 100)
 	testing.expect_value(t, c.editor_volume, 100)
+	testing.expect_value(t, c.glass_accent, "vibrancy")
 }
 
 @(test)
@@ -584,6 +589,7 @@ test_saved_json_layout :: proc(t: ^testing.T) {
 			`  "fullscreen_dock_pinned": false,`, "\n",
 			`  "hidden_event_categories": [],`, "\n",
 			`  "appearance_style": "glassy",`, "\n",
+			`  "glass_accent": "vibrancy",`, "\n",
 			`  "ambient_brightness": 55,`, "\n",
 			`  "ambient_softness": 100,`, "\n",
 			`  "glass_frost": 35,`, "\n",

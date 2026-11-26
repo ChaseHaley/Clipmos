@@ -263,7 +263,7 @@ right_rail_lists :: proc(a: ^App, r: Rect) {
 	tab_t := slide_step(a, &a.rails.tab_slide, 1 if a.buf.sidebar_tab == .Clips else 0)
 	underline := dp(a, RIGHT_RAIL_TAB_UNDERLINE)
 	bar := Rect{tabs.x + tab_t * half, tabs.y + tabs.height - 1 - underline, half, underline}
-	fill(a, bar, pal.accent, underline / 2)
+	accent_bar(a, bar, pal.accent, underline / 2)
 
 	if a.buf.sidebar_tab == .Events {
 		_ = interact(a, id_of("right_rail.filter"), filter)

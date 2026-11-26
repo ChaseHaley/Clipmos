@@ -311,7 +311,7 @@ left_rail_card :: proc(a: ^App, id: Id, r: Rect, clip: Rect, card: Left_Rail_Car
 		outline = pal.accent
 	}
 	fill(a, r, pal.selection if card.selected else rail_alpha(pal.surface_raised, emphasis), radius)
-	stroke(a, r, rail_alpha(outline, emphasis), radius)
+	accent_outline(a, r, rail_alpha(outline, emphasis), radius)
 	pad_x := dp(a, RAIL_CARD_PAD_X)
 	pad_y := dp(a, RAIL_CARD_PAD_Y)
 	title_r := Rect{r.x + pad_x, r.y + pad_y, r.width - 2 * pad_x - card.title_inset, dp(a, RAIL_LINE_BODY)}
@@ -411,9 +411,9 @@ left_rail_rounds :: proc(a: ^App, session: ^events.Session_Block, area: Rect, cl
 		outline := rail_alpha(tag_color, edge_alpha[tier]) if tier > 0 else outcome_color
 		if active {
 			fill(a, tile, rail_alpha(pal.selection, 0.6), radius)
-			stroke(a, tile, pal.accent, radius, dp(a, 2))
+			accent_outline(a, tile, pal.accent, radius, dp(a, 2))
 		} else {
-			stroke(a, tile, pal.accent if interaction.hovered else outline, radius)
+			accent_outline(a, tile, pal.accent if interaction.hovered else outline, radius)
 		}
 		inner := rect_inset(tile, pad_x, pad_y)
 		if has_playhead && round.start_ms <= playhead && playhead < round.end_ms {

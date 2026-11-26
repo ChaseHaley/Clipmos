@@ -27,6 +27,11 @@ DEFAULT_FRAME_HOLD_SPEED_PCT :: 25
 STYLE_GLASSY :: "glassy"
 STYLE_OPAQUE :: "opaque"
 DEFAULT_APPEARANCE_STYLE :: STYLE_GLASSY
+// The accent style of the Glassy appearance: "vibrancy", selections of saturated frosted glass tinted by the
+// footage behind them, or "aurora", a pink-to-blue gradient. Opaque always draws Aurora.
+GLASS_ACCENT_VIBRANCY :: "vibrancy"
+GLASS_ACCENT_AURORA :: "aurora"
+DEFAULT_GLASS_ACCENT :: GLASS_ACCENT_VIBRANCY
 // The recording quality the Clipmos OBS profile is set up with: "high", "balanced" or "compact"
 // (obs.Recording_Quality).
 QUALITY_HIGH :: "high"
@@ -114,9 +119,10 @@ Config :: struct {
 	// The event categories the timeline and the Events list hide, by events.CATEGORY_NAMES, kept between
 	// runs. Names this build does not know are ignored.
 	hidden_event_categories: [dynamic]string,
-	// Windowed appearance style ("glassy" or "opaque") and glass levels: brightness (0–100%), softness
-	// (0–100%) and frost (10–100%).
+	// Windowed appearance style ("glassy" or "opaque"), Glassy's accent style ("vibrancy" or "aurora") and
+	// glass levels: brightness (0–100%), softness (0–100%) and frost (10–100%).
 	appearance_style:        string,
+	glass_accent:            string,
 	ambient_brightness:      int,
 	ambient_softness:        int,
 	glass_frost:             int,
@@ -155,6 +161,7 @@ config_default :: proc(paths: Paths, allocator := context.allocator) -> Config {
 		fullscreen_dock_pinned = false,
 		hidden_event_categories = make([dynamic]string, allocator),
 		appearance_style = strings.clone(DEFAULT_APPEARANCE_STYLE, allocator),
+		glass_accent = strings.clone(DEFAULT_GLASS_ACCENT, allocator),
 		ambient_brightness = DEFAULT_AMBIENT_BRIGHTNESS,
 		ambient_softness = DEFAULT_AMBIENT_SOFTNESS,
 		glass_frost = DEFAULT_GLASS_FROST,
@@ -226,6 +233,10 @@ config_clamp :: proc(c: ^Config) {
 		delete(c.appearance_style, c.watched_games.allocator)
 		c.appearance_style = strings.clone(DEFAULT_APPEARANCE_STYLE, c.watched_games.allocator)
 	}
+	if c.glass_accent != GLASS_ACCENT_VIBRANCY && c.glass_accent != GLASS_ACCENT_AURORA {
+		delete(c.glass_accent, c.watched_games.allocator)
+		c.glass_accent = strings.clone(DEFAULT_GLASS_ACCENT, c.watched_games.allocator)
+	}
 	switch c.obs_recording_quality {
 	case QUALITY_HIGH, QUALITY_BALANCED, QUALITY_COMPACT:
 	case:
@@ -293,6 +304,7 @@ config_clone :: proc(c: Config, allocator := context.allocator) -> Config {
 	copied.buffer_dir = strings.clone(c.buffer_dir, allocator)
 	copied.clips_dir = strings.clone(c.clips_dir, allocator)
 	copied.appearance_style = strings.clone(c.appearance_style, allocator)
+	copied.glass_accent = strings.clone(c.glass_accent, allocator)
 	copied.obs_recording_quality = strings.clone(c.obs_recording_quality, allocator)
 	copied.watched_games = make([dynamic]string, 0, len(c.watched_games), allocator)
 	for name in c.watched_games {
@@ -315,6 +327,7 @@ config_destroy :: proc(c: ^Config) {
 		delete(c.buffer_dir, allocator)
 		delete(c.clips_dir, allocator)
 		delete(c.appearance_style, allocator)
+		delete(c.glass_accent, allocator)
 		delete(c.obs_recording_quality, allocator)
 		for name in c.watched_games {
 			delete(name, allocator)
@@ -384,6 +397,7 @@ decode :: proc(text: string, c: ^Config, allocator: runtime.Allocator) -> bool {
 	read_bool(object, "fullscreen_dock_pinned", &c.fullscreen_dock_pinned) or_return
 	read_string_list(object, "hidden_event_categories", &c.hidden_event_categories, allocator) or_return
 	read_string(object, "appearance_style", &c.appearance_style, allocator) or_return
+	read_string(object, "glass_accent", &c.glass_accent, allocator) or_return
 	read_int(object, "ambient_brightness", &c.ambient_brightness, COUNT_FIELD_MAX) or_return
 	read_int(object, "ambient_softness", &c.ambient_softness, COUNT_FIELD_MAX) or_return
 	read_int(object, "glass_frost", &c.glass_frost, COUNT_FIELD_MAX) or_return
@@ -532,6 +546,8 @@ encode :: proc(c: Config, allocator: runtime.Allocator) -> string {
 	write_string_list(&b, c.hidden_event_categories[:])
 	write_key(&b, "appearance_style", first = false)
 	write_json_string(&b, c.appearance_style)
+	write_key(&b, "glass_accent", first = false)
+	write_json_string(&b, c.glass_accent)
 	write_key(&b, "ambient_brightness", first = false)
 	strings.write_int(&b, c.ambient_brightness)
 	write_key(&b, "ambient_softness", first = false)
