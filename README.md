@@ -40,10 +40,11 @@ powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\Clipmos\uni
 It removes the installed files, the Start menu shortcut and Start Clipmos with Windows, and keeps your
 settings and recordings.
 
-## Third-party software
+## License
 
-Release packages include mpv and FFmpeg, which are licensed under the GPL. See
-[THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt).
+Clipmos's own code is under the [MIT License](LICENSE). Release packages also include mpv and FFmpeg,
+which are licensed under the GPL, so a release package as a whole is distributed under the GPL version 3;
+see [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt).
 
 ## Building and releasing
 

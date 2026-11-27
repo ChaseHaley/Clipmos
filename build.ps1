@@ -175,8 +175,9 @@ function Build-Package {
     foreach ($file in Get-FfmpegFiles $ffmpeg) {
         Copy-Item -LiteralPath (Join-Path 'build/release' $file.Name) -Destination "$stage/$($file.Name)"
     }
-    # The GPL components above ship with their notices and license texts, and the exact FFmpeg build's
-    # configuration and library list, which the notices refer to.
+    # Clipmos's own MIT license, and the GPL components above with their notices and license texts and the
+    # exact FFmpeg build's configuration and library list, which the notices refer to.
+    Copy-Item -LiteralPath 'LICENSE' -Destination "$stage/LICENSE.txt"
     Copy-Item -LiteralPath 'THIRD_PARTY_NOTICES.txt' -Destination "$stage/THIRD_PARTY_NOTICES.txt"
     Copy-Item -LiteralPath 'licenses' -Destination "$stage/licenses" -Recurse
     Copy-Item -LiteralPath (Join-Path (Split-Path $ffmpeg) 'README.txt') -Destination "$stage/licenses/FFmpeg-build-README.txt"
