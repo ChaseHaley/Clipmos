@@ -84,6 +84,7 @@ expect_same_config :: proc(t: ^testing.T, got, want: config.Config) {
 	testing.expect_value(t, got.ambient_softness, want.ambient_softness)
 	testing.expect_value(t, got.glass_frost, want.glass_frost)
 	testing.expect_value(t, got.cursor_hide_ms, want.cursor_hide_ms)
+	testing.expect_value(t, got.fullscreen_flash_ms, want.fullscreen_flash_ms)
 }
 
 @(private = "file")
@@ -412,6 +413,13 @@ test_clamp_limits :: proc(t: ^testing.T) {
 	c.copy_limit_mb = 20_000
 	config.config_clamp(&c)
 	testing.expect_value(t, c.copy_limit_mb, 10_000)
+	// The fullscreen timeline shows for 1 to 10 seconds.
+	c.fullscreen_flash_ms = 0
+	config.config_clamp(&c)
+	testing.expect_value(t, c.fullscreen_flash_ms, 1000)
+	c.fullscreen_flash_ms = 60_000
+	config.config_clamp(&c)
+	testing.expect_value(t, c.fullscreen_flash_ms, 10_000)
 
 	// Values inside the ranges are kept.
 	c.rolling_minutes = 120
@@ -593,7 +601,8 @@ test_saved_json_layout :: proc(t: ^testing.T) {
 			`  "ambient_brightness": 55,`, "\n",
 			`  "ambient_softness": 100,`, "\n",
 			`  "glass_frost": 35,`, "\n",
-			`  "cursor_hide_ms": 2000`, "\n",
+			`  "cursor_hide_ms": 2000,`, "\n",
+			`  "fullscreen_flash_ms": 3000`, "\n",
 			"}",
 		},
 	)

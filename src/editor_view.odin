@@ -329,7 +329,8 @@ editor_jump_edit :: proc(a: ^App, dir: int) {
 // The Editor's keys. Space plays; S or B splits; Q and E trim to the playhead; Delete, Backspace or X
 // deletes; Ctrl+D duplicates; Ctrl+Z undoes and Ctrl+Y or Ctrl+Shift+Z redoes; the arrows seek a second
 // and, with Ctrl, jump between edit points; Home and End go to either end; "," and "." step a frame; Up and
-// Down set the master volume; + - and 0 zoom; Escape clears the selection.
+// Down set the master volume; + - and 0 zoom; Escape clears the selection. Up, Down and Escape are the
+// quality popup's while it is open.
 @(private = "file")
 editor_keys :: proc(a: ^App) {
 	if text_focused(a) || modal_open(a) {return}
@@ -352,8 +353,11 @@ editor_keys :: proc(a: ^App) {
 	if key_pressed(a, .Arrow_Right, {.Control}) {editor_jump_edit(a, 1)}
 	if key_pressed(a, .Home) {editor_seek(a, 0, true)}
 	if key_pressed(a, .End) {editor_seek(a, montage.total_out_secs(a.montage), true)}
-	if key_pressed(a, .Arrow_Up) {editor_set_master_volume(a, editor_master_volume(a) + EDITOR_MASTER_STEP)}
-	if key_pressed(a, .Arrow_Down) {editor_set_master_volume(a, editor_master_volume(a) - EDITOR_MASTER_STEP)}
+	if !a.export_quality.open {
+		volume := editor_master_volume(a)
+		if key_pressed(a, .Arrow_Up) {editor_set_master_volume(a, volume + EDITOR_MASTER_STEP)}
+		if key_pressed(a, .Arrow_Down) {editor_set_master_volume(a, volume - EDITOR_MASTER_STEP)}
+	}
 	// "," and "." step a frame; with Shift they are "<" and ">", which step the same way.
 	if key_pressed(a, .Comma) || key_pressed(a, .Comma, {.Shift}) {editor_step_frame(a, false)}
 	if key_pressed(a, .Period) || key_pressed(a, .Period, {.Shift}) {editor_step_frame(a, true)}
@@ -364,7 +368,8 @@ editor_keys :: proc(a: ^App) {
 		editor_zoom(a, 1 / TIMELINE_BUTTON_ZOOM, e.out_secs)
 	}
 	if key_pressed(a, .Digit_0) || key_pressed(a, .Numpad_0) {editor_zoom_fit(a)}
-	if !e.menu.open && !e.master_open && key_pressed(a, .Escape) {editor_select(a, 0)}
+	popup := e.menu.open || e.master_open || a.export_quality.open
+	if !popup && key_pressed(a, .Escape) {editor_select(a, 0)}
 }
 
 @(private = "file")
@@ -394,8 +399,8 @@ editor_empty_draw :: proc(a: ^App, r: Rect) {
 	}
 }
 
-// The transport row: back, play/pause, split and the time on the left; the title, Copy, the export quality
-// picker and Export on the right.
+// The transport row: back, play/pause, split and the time on the left; the title, Copy and Export on the
+// right, which open the quality popup.
 @(private = "file")
 editor_transport_draw :: proc(a: ^App, r: Rect) {
 	e := &a.editor
@@ -441,8 +446,7 @@ editor_transport_draw :: proc(a: ^App, r: Rect) {
 		export_label = fmt.tprintf("Export (%s)", editor_fmt_secs(editor_exported_secs(a)))
 	}
 	export_w := button_width(a, export_label, .Download, .Primary)
-	quality_w := export_quality_width(a)
-	rest := gap * 7 + split_w + clock_w + export_w + quality_w + icon + dp(a, 60)
+	rest := gap * 6 + split_w + clock_w + export_w + icon + dp(a, 60)
 	if exporting {rest += icon + gap}
 	folded := row.width - rest < icon + dp(a, 5) + dp(a, EDITOR_MASTER_SLIDER_W) + dp(a, 4)
 	_ = cut_left(&row, dp(a, 4))
@@ -461,16 +465,18 @@ editor_transport_draw :: proc(a: ^App, r: Rect) {
 	}
 	export_rect := cut_right(&row, export_w)
 	busy := jobs_busy(a)
-	if button(a, id_of("editor.export"), export_rect, export_label, .Primary, .Download, enabled = !busy) {
-		jobs_export_editor(a, .Save)
+	export_open := export_quality_showing(a, .Editor, .Save)
+	if button(a, id_of("editor.export"), export_rect, export_label, .Primary, .Download, !busy, export_open) {
+		export_quality_toggle(a, .Editor, .Save)
 	}
-	_ = cut_right(&row, gap)
-	export_quality_button(a, id_of("editor.quality"), cut_right(&row, quality_w), true)
+	export_quality_anchor(a, .Editor, .Save, export_rect)
 	_ = cut_right(&row, gap)
 	copy_rect := cut_right(&row, icon)
-	if icon_button(a, id_of("editor.copy"), copy_rect, .Copy, "Copy to clipboard", !busy) {
-		jobs_export_editor(a, .Copy)
+	copy_open := export_quality_showing(a, .Editor, .Copy)
+	if icon_button(a, id_of("editor.copy"), copy_rect, .Copy, "Copy to clipboard", !busy, selected = copy_open) {
+		export_quality_toggle(a, .Editor, .Copy)
 	}
+	export_quality_anchor(a, .Editor, .Copy, copy_rect)
 	if exporting {
 		bar := Rect{export_rect.x, export_rect.y + export_rect.height - dp(a, 3), export_rect.width, dp(a, 3)}
 		layer_push(a, export_rect)

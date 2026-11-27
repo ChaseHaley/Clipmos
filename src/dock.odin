@@ -7,7 +7,6 @@ package main
 import "core:fmt"
 import "core:math"
 import "cosmos:ui"
-import "clipmos:events"
 import "clipmos:montage"
 import "clipmos:timeline"
 
@@ -39,11 +38,10 @@ dock_content :: proc(a: ^App, r: Rect) {
 
 // mark_in sets the clip start; a start at or past the end clears the end (4.8, E5). Starting a clip with no
 // range at all also ends it DOCK_DEFAULT_CLIP_MS later (at most at the buffer's end), unless that leaves less
-// than the minimum clip length or the user turned automatic clip bounds off.
+// than the minimum clip length or the user turned the automatic clip end off.
 mark_in :: proc(a: ^App, ms: i64) {
 	b := &a.buf
 	fresh := !b.has_in && !b.has_out
-	b.active_round = -1
 	b.in_ms, b.has_in = ms, true
 	if b.has_out && b.out_ms <= ms {
 		b.has_out = false
@@ -57,37 +55,12 @@ mark_in :: proc(a: ^App, ms: i64) {
 	}
 }
 
-// clip_round sets the clip range to `round` and highlights its tile, unless the user turned automatic clip
-// bounds off; reports whether it did.
-clip_round :: proc(a: ^App, round: events.Round_Block) -> bool {
-	if !a.config.auto_clip_bounds {return false}
-	b := &a.buf
-	b.active_round = round.round_num
-	b.in_ms, b.out_ms = round.start_ms, round.end_ms
-	b.has_in, b.has_out = true, true
-	return true
-}
-
-// clip_round_at sets the clip range to the round of any session that `ms` falls in (see clip_round).
-clip_round_at :: proc(a: ^App, ms: i64) {
-	for session in a.sessions {
-		if ms < session.start_ms || ms >= session.end_ms {continue}
-		for round in session.rounds {
-			if round.start_ms <= ms && ms < round.end_ms {
-				_ = clip_round(a, round)
-				return
-			}
-		}
-	}
-}
-
 // DOCK_DEFAULT_CLIP_MS is the length of the range a lone Start clip opens.
 DOCK_DEFAULT_CLIP_MS :: 30_000
 
 // mark_out sets the clip end; an end at or before the start clears the start (4.8, E5).
 mark_out :: proc(a: ^App, ms: i64) {
 	b := &a.buf
-	b.active_round = -1
 	b.out_ms, b.has_out = ms, true
 	if b.has_in && b.in_ms >= ms {
 		b.has_in = false
@@ -95,9 +68,7 @@ mark_out :: proc(a: ^App, ms: i64) {
 }
 
 clear_range :: proc(a: ^App) {
-	b := &a.buf
-	b.active_round = -1
-	b.has_in, b.has_out = false, false
+	a.buf.has_in, a.buf.has_out = false, false
 }
 
 range_valid :: proc(a: ^App) -> bool {
@@ -105,8 +76,8 @@ range_valid :: proc(a: ^App) -> bool {
 	return b.has_in && b.has_out && b.out_ms > b.in_ms
 }
 
-// add_range_to_montage appends the clip range to the Editor as a part labelled by its round or its start
-// clock (spec-buffer-ui 5.1); the range stays set.
+// add_range_to_montage appends the clip range to the Editor as a part labelled by its start clock and length
+// (spec-buffer-ui 5.1); the range stays set. In fullscreen the right rail comes out briefly to show it.
 add_range_to_montage :: proc(a: ^App) {
 	if !range_valid(a) {
 		notify(a, .Info, "Set Start clip and End clip first")
@@ -114,16 +85,12 @@ add_range_to_montage :: proc(a: ^App) {
 	}
 	b := a.buf
 	duration := timeline_duration_text(f64(b.out_ms - b.in_ms) / 1000)
-	label: string
-	if b.active_round >= 0 {
-		label = fmt.tprintf("R%d (%s)", b.active_round, duration)
-	} else {
-		label = fmt.tprintf("%s (%s)", timeline_clock_text(b.in_ms), duration)
-	}
+	label := fmt.tprintf("%s (%s)", timeline_clock_text(b.in_ms), duration)
 	if montage.add_part(&a.montage, b.in_ms, b.out_ms, label) == 0 {
 		return
 	}
 	montage_changed(a)
+	fullscreen_flash(a, .Right)
 	notify(a, .Success, "Added clip to Editor")
 }
 
@@ -222,11 +189,11 @@ dock_status_text :: proc(a: ^App) -> string {
 }
 
 // dock_controls_row (6.1): on the left play/pause, back 5 s, the frame steps, forward 5 s, the volume and the
-// playback speed; in the middle Bookmark, Start clip, End clip, Copy clip, Export Clip and the export quality
-// picker, which act on the clip range alone (the Editor exports its own clips); on the right Add to Editor.
-// The middle group is centred on the row, moving aside only for the left group. When the row is too narrow
-// (the 1120 DIP minimum window) it compacts step by step (Dock_Fold), and whatever still does not fit on the
-// left is left out rather than drawn over the middle.
+// playback speed; in the middle Bookmark, Play clip, Start clip, End clip, Copy clip and Export clip, which
+// act on the clip range alone (the Editor exports its own clips), Copy clip and Export clip through the
+// quality popup; on the right Add to Editor. The middle group is centred on the row, moving aside only for
+// the left group. When the row is too narrow (the 1120 DIP minimum window) it compacts step by step
+// (Dock_Fold), and whatever still does not fit on the left is left out rather than drawn over the middle.
 @(private = "file")
 dock_controls_row :: proc(a: ^App, r: Rect) {
 	row := r
@@ -250,21 +217,20 @@ dock_controls_row :: proc(a: ^App, r: Rect) {
 
 	// The least folded layout that fits.
 	fold: Dock_Fold
-	left_w, middle_w, right_w, quality_w: f32
+	left_w, middle_w, right_w: f32
 	for f in Dock_Fold {
 		fold = f
 		skips := f32(0 if f >= .No_Skips else 2)
 		left_w = (3 + skips) * h + (3 + skips) * gap + h
 		if f < .Volume_Popup {left_w += slider_w}
 		if f < .No_Speed {left_w += gap + dock_speed_width(a)}
-		quality_w = export_quality_width(a)
-		middle_w = 5 * gap + quality_w
+		middle_w = 5 * gap
 		if f >= .Icons {
-			middle_w += 2 * h + button_width(a, export_short, .Scissors, .Hero)
+			middle_w += 3 * h + button_width(a, export_short, .Scissors, .Hero)
 			right_w = h
 		} else {
-			middle_w += button_width(a, "Bookmark", .Bookmark) + button_width(a, "Copy clip", .Copy)
-			middle_w += button_width(a, export_label, .Scissors, .Hero)
+			middle_w += button_width(a, "Bookmark", .Bookmark) + button_width(a, "Play clip", .Play)
+			middle_w += button_width(a, "Copy clip", .Copy) + button_width(a, export_label, .Scissors, .Hero)
 			right_w = button_width(a, "Add to Editor", .Plus, .Primary)
 		}
 		start, end := dock_range_labels(f)
@@ -306,6 +272,20 @@ dock_controls_row :: proc(a: ^App, r: Rect) {
 		}
 	}
 	_ = cut_left(&middle, gap)
+	play_tip := "Play the clip range from its start"
+	play_enabled := has_current && range_valid(a) && !modal
+	if fold >= .Icons {
+		if icon_button(a, id_of("dock.play_clip"), cut_left(&middle, h), .Play, play_tip, play_enabled, .Normal) {
+			viewer_play_clip(a)
+		}
+	} else {
+		play_r := cut_left(&middle, button_width(a, "Play clip", .Play))
+		if button(a, id_of("dock.play_clip"), play_r, "Play clip", .Normal, .Play, play_enabled,
+			   tooltip = play_tip) {
+			viewer_play_clip(a)
+		}
+	}
+	_ = cut_left(&middle, gap)
 	start, end := dock_range_labels(fold)
 	start_tip := "Start clip at the playhead (I)"
 	if button(a, id_of("dock.start_clip"), cut_left(&middle, button_width(a, start)), start,
@@ -321,25 +301,28 @@ dock_controls_row :: proc(a: ^App, r: Rect) {
 	_ = cut_left(&middle, gap)
 	export_enabled := !jobs_busy(a) && range_valid(a) && !modal
 	copy_tip := "Copy the clip to the clipboard (Ctrl+C)"
+	copy_open := export_quality_showing(a, .Clip, .Copy)
+	copy_r: Rect
 	if fold >= .Icons {
-		if icon_button(a, id_of("dock.copy"), cut_left(&middle, h), .Copy, copy_tip, export_enabled) {
-			jobs_export_clip(a, .Copy)
-		}
+		copy_r = cut_left(&middle, h)
+		clicked = icon_button(a, id_of("dock.copy"), copy_r, .Copy, copy_tip, export_enabled, .Normal, copy_open)
 	} else {
-		copy_r := cut_left(&middle, button_width(a, "Copy clip", .Copy))
-		if button(a, id_of("dock.copy"), copy_r, "Copy clip", .Normal, .Copy, export_enabled, tooltip = copy_tip) {
-			jobs_export_clip(a, .Copy)
-		}
+		copy_r = cut_left(&middle, button_width(a, "Copy clip", .Copy))
+		clicked = button(a, id_of("dock.copy"), copy_r, "Copy clip", .Normal, .Copy, export_enabled, copy_open,
+			copy_tip)
 	}
+	if clicked {export_quality_toggle(a, .Clip, .Copy)}
+	export_quality_anchor(a, .Clip, .Copy, copy_r)
 	_ = cut_left(&middle, gap)
 	label := export_short if fold >= .Icons else export_label
 	export_r := cut_left(&middle, button_width(a, label, .Scissors, .Hero))
 	export_tip := "Export the clip (Ctrl+S)"
-	if button(a, id_of("dock.export"), export_r, label, .Hero, .Scissors, export_enabled, tooltip = export_tip) {
-		jobs_export_clip(a, .Save)
+	export_open := export_quality_showing(a, .Clip, .Save)
+	if button(a, id_of("dock.export"), export_r, label, .Hero, .Scissors, export_enabled, export_open,
+		   export_tip) {
+		export_quality_toggle(a, .Clip, .Save)
 	}
-	_ = cut_left(&middle, gap)
-	export_quality_button(a, id_of("dock.quality"), cut_left(&middle, quality_w), !modal)
+	export_quality_anchor(a, .Clip, .Save, export_r)
 }
 
 // How far the dock's controls row is folded to fit, least first; each step keeps the ones before it.

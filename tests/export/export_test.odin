@@ -812,6 +812,30 @@ share_copy_fits_the_size_limit :: proc(t: ^testing.T) {
 	testing.expect_value(t, file_count(t, req.clips_dir), 0)
 }
 
+// The expected size of an export: the footage's at Original, and the bitrate caps' when a compression is
+// smaller.
+@(test)
+estimate_size_follows_compression :: proc(t: ^testing.T) {
+	// A minute recorded at 50 Mbit/s, of which ten seconds are exported.
+	segments := []buffer.Segment{{start_ms = 0, end_ms = 60_000, duration_secs = 60, size = 375_000_000}}
+	req := export.Montage_Request {
+		segments = segments,
+		parts    = []export.Part{{0, 10_000, 1, false, 1}},
+	}
+	near :: proc(got, want: i64) -> bool {return abs(got - want) <= 1}
+	original := export.estimate_size(req, .Original)
+	testing.expectf(t, near(original, 62_500_000), "Original is %d", original)
+	// Smaller is capped at 12000 + 160 kbit/s, Compact at 5000 + 128.
+	smaller := export.estimate_size(req, .Smaller)
+	testing.expectf(t, near(smaller, 15_200_000), "Smaller is %d", smaller)
+	compact := export.estimate_size(req, .Compact)
+	testing.expectf(t, near(compact, 6_410_000), "Compact is %d", compact)
+	// At 2x the part plays half as long.
+	req.parts = []export.Part{{0, 10_000, 2, false, 1}}
+	fast := export.estimate_size(req, .Original)
+	testing.expectf(t, near(fast, 31_250_000), "Original at 2x is %d", fast)
+}
+
 // Whether `flag` is directly followed by `value` somewhere in `argv`.
 @(private = "file")
 has_pair :: proc(argv: []string, flag, value: string) -> bool {

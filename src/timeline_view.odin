@@ -2,8 +2,9 @@ package main
 
 // The Buffer view's timeline (spec-buffer-ui §4): the whole buffer laid end to end with a zoomable, pannable
 // window onto it, ruler labels of buffer-relative media time, session starts, a tint over the current
-// session, the clip selection with its Start/End handles, event markers and the playhead. Clicking or
-// dragging on the track seeks; right-clicking opens the timeline menu.
+// session, the clip selection with its Start/End handles (each shown once set), event markers and the
+// playhead. Clicking or dragging on the track seeks, double-clicking starts a clip there and dragging on
+// from the double click pulls out its end; right-clicking opens the timeline menu.
 
 import "core:fmt"
 import "core:math"
@@ -29,6 +30,8 @@ Timeline_Drag :: enum {
 	Out_Handle,
 	Scrub,
 	Thumb,
+	// The second press of a double click on the track or a marker, held: moving pulls out the clip's end.
+	Mark_End,
 }
 
 // Timeline_View holds the timeline's window onto the track and its pointer state.
@@ -52,6 +55,13 @@ Timeline_View :: struct {
 	move_press_ms: i64,
 	move_in_ms:    i64,
 	move_out_ms:   i64,
+	// For a held double click: where it pressed, whether the pointer has moved since, whether it now drives
+	// the clip's start (after pulling the end back past it), and the marker it pressed on (0 for the bare
+	// track), whose release then does not seek.
+	mark_press_x:  f32,
+	mark_moved:    bool,
+	mark_start:    bool,
+	mark_owner:    Id,
 	// The marker under the pointer last frame; it is drawn enlarged and on top.
 	hover_marker:    Id,
 	// The group pills laid out last frame.
@@ -299,17 +309,19 @@ timeline_draw :: proc(a: ^App, r: Rect) {
 		band_fill := pal.accent
 		band_fill.a = 0.18
 		fill(a, band, band_fill)
-		accent_bar(a, {band.x + dp(a, 1), track.y, dp(a, 2), track.height}, pal.accent)
-		accent_bar(a, {band.x + band.width - dp(a, 1), track.y, dp(a, 2), track.height}, pal.accent)
+	}
+	if x, ok := timeline_bound_x(a, track, true); ok {
+		accent_bar(a, {x + dp(a, 1), track.y, dp(a, 2), track.height}, pal.accent)
+	}
+	if x, ok := timeline_bound_x(a, track, false); ok {
+		accent_bar(a, {x - dp(a, 1), track.y, dp(a, 2), track.height}, pal.accent)
 	}
 	layer_pop(a)
 	if has_track {
 		timeline_draw_markers(a, r, track, modal)
 		timeline_draw_playhead(a, r, track)
 	}
-	if has_band {
-		timeline_draw_handles(a, r, track, band, modal)
-	}
+	timeline_draw_handles(a, r, track, modal)
 	timeline_scrollbar(a, bar, modal)
 }
 
@@ -326,9 +338,10 @@ timeline_x :: proc(a: ^App, track: Rect, sec: f64) -> f32 {
 	return track.x + timeline.view_x(a.timeline.view, a.track.total_secs, track.width, sec)
 }
 
-// timeline_track_input turns presses on the empty track into seeks: a click seeks exactly and clips the
-// round it lands in (clip_round_at), a drag scrubs on keyframes and seeks exactly on release (4.6); a
-// right-click opens the menu at that time (4.8).
+// timeline_track_input turns presses on the empty track into seeks: a click seeks exactly, a drag scrubs on
+// keyframes and seeks exactly on release (4.6); a double click starts a clip there (timeline_mark_press); a
+// right-click opens the menu at that time (4.8). It also runs a held double click's drag, wherever it
+// pressed.
 @(private = "file")
 timeline_track_input :: proc(a: ^App, track: Rect, hit: Interaction, has_track: bool) {
 	tl := &a.timeline
@@ -343,9 +356,16 @@ timeline_track_input :: proc(a: ^App, track: Rect, hit: Interaction, has_track: 
 		if a.now_ms < tl.swallow_until {
 			return
 		}
-		timeline_menu_close(a)
-		tl.drag = .Scrub
-		tl.drag_ms = timeline_time_at(a, track, hit.pos.x)
+		if hit.double_clicked {
+			timeline_mark_press(a, hit.pos.x, 0)
+		} else {
+			timeline_menu_close(a)
+			tl.drag, tl.drag_ms = .Scrub, timeline_time_at(a, track, hit.pos.x)
+		}
+	}
+	if tl.drag == .Mark_End {
+		timeline_mark_end_input(a, track)
+		return
 	}
 	if tl.drag != .Scrub {
 		return
@@ -354,13 +374,67 @@ timeline_track_input :: proc(a: ^App, track: Rect, hit: Interaction, has_track: 
 	if hit.released || .Left not_in a.ui.mouse_down {
 		tl.drag = .None
 		viewer_seek_ms(a, target, true)
-		// A click (not a scrub) also clips the round it landed in, as a round tile does.
-		if abs(hit.pos.x - hit.press_pos.x) <= dp(a, 4) {clip_round_at(a, target)}
 		return
 	}
 	if hit.dragging && target != tl.drag_ms {
 		tl.drag_ms = target
 		viewer_seek_ms(a, target, false)
+	}
+}
+
+// timeline_mark_press starts a clip at window x for a double click on the track or on the marker `owner`
+// (0 for the track) and moves the playhead there; held, timeline_mark_end_input drags out its end.
+@(private = "file")
+timeline_mark_press :: proc(a: ^App, x: f32, owner: Id) {
+	tl := &a.timeline
+	timeline_menu_close(a)
+	mark_in(a, timeline_time_at(a, tl.track, x))
+	viewer_seek_ms(a, a.buf.in_ms, true)
+	tl.drag, tl.drag_ms = .Mark_End, a.buf.in_ms
+	tl.mark_press_x, tl.mark_moved, tl.mark_start, tl.mark_owner = x, false, false, owner
+}
+
+// timeline_mark_end_input runs a held double click. Once the pointer moves the clip's end follows it out from
+// the start the double click set (replacing any end it already had); pulled back past the start it becomes
+// the start, as a dragged handle does (timeline.drag_handle). The viewer scrubs along and seeks exactly on
+// release.
+@(private = "file")
+timeline_mark_end_input :: proc(a: ^App, track: Rect) {
+	tl := &a.timeline
+	b := &a.buf
+	if .Left not_in a.ui.mouse_down {
+		tl.drag = .None
+		if tl.mark_moved {viewer_seek_ms(a, tl.drag_ms, true)}
+		return
+	}
+	x := a.ui.pointer.x
+	target := timeline_time_at(a, track, x)
+	out := b.out_ms
+	if !tl.mark_moved {
+		if abs(x - tl.mark_press_x) <= dp(a, 4) {return}
+		tl.mark_moved, out = true, b.in_ms
+	} else if target == tl.drag_ms {
+		return
+	}
+	start: bool
+	b.in_ms, b.out_ms, start = timeline.drag_handle(tl.mark_start, target, b.in_ms, out)
+	b.has_out, tl.mark_start = true, start
+	tl.drag_ms = target
+	viewer_seek_ms(a, target, false)
+}
+
+// timeline_marker_press runs a marker's presses: a click seeks five seconds before the event at `ms` (E21),
+// and a double click starts a clip under the pointer as on the bare track, its release seeking nowhere.
+@(private = "file")
+timeline_marker_press :: proc(a: ^App, id: Id, hit: Interaction, ms: i64) {
+	tl := &a.timeline
+	if hit.pressed {
+		tl.mark_owner = 0
+		if hit.double_clicked && tl.drag == .None {timeline_mark_press(a, hit.pos.x, id)}
+	}
+	if hit.clicked && tl.mark_owner != id {
+		timeline_menu_close(a)
+		viewer_seek_event(a, ms)
 	}
 }
 
@@ -419,20 +493,28 @@ timeline_draw_session :: proc(a: ^App, track: Rect) {
 	fill(a, {lo, track.y, hi - lo, track.height}, tint)
 }
 
-// timeline_band is the clip selection's rect on the track, when both bounds are set and in order. Bounds in
-// a gap snap to the next segment so the range stays visible (E23).
+// timeline_band is the clip selection's rect on the track, when both bounds are set and in order.
 @(private = "file")
 timeline_band :: proc(a: ^App, track: Rect) -> (band: Rect, ok: bool) {
-	b := a.buf
-	if !b.has_in || !b.has_out || b.out_ms <= b.in_ms || len(a.track.items) == 0 {
-		return {}, false
-	}
-	in_x := timeline_x(a, track, timeline.abs_to_pos_snapped(a.track, b.in_ms))
-	out_x := timeline_x(a, track, timeline.abs_to_pos_snapped(a.track, b.out_ms))
+	in_x := timeline_bound_x(a, track, true) or_return
+	out_x := timeline_bound_x(a, track, false) or_return
 	if out_x <= in_x {
 		return {}, false
 	}
 	return {in_x, track.y, out_x - in_x, track.height}, true
+}
+
+// timeline_bound_x is the window x of the clip's Start (`start`) or End bound, when it is set. A bound in a
+// gap snaps to the next segment so it stays visible (E23).
+@(private = "file")
+timeline_bound_x :: proc(a: ^App, track: Rect, start: bool) -> (x: f32, ok: bool) {
+	b := a.buf
+	set := b.has_in if start else b.has_out
+	if !set || len(a.track.items) == 0 {
+		return
+	}
+	ms := b.in_ms if start else b.out_ms
+	return timeline_x(a, track, timeline.abs_to_pos_snapped(a.track, ms)), true
 }
 
 // Timeline_Marker is one drawn pill: a single event, or a group of nearby events shown by its strongest
@@ -578,12 +660,8 @@ timeline_draw_markers :: proc(a: ^App, clip: Rect, track: Rect, modal: bool) {
 				tl.group_key, tl.group_hover_row = key, -1
 				tl.popover_scroll = {}
 			}
-			if hit.clicked {
-				// Like a single marker: five seconds before the group's first event.
-				timeline_menu_close(a)
-				viewer_seek_event(a, group[0].ms)
-				clip_round_at(a, group[0].ms)
-			}
+			// Like a single marker: five seconds before the group's first event.
+			timeline_marker_press(a, key, hit, group[0].ms)
 		}
 		if key == tl.group_key {
 			open_found = true
@@ -737,19 +815,15 @@ timeline_marker_rect :: proc(a: ^App, x, centre_y: f32, tier: events.Tier, tag: 
 	return {math.round(x - w / 2), math.round(centre_y - h / 2), w, h}
 }
 
-// timeline_marker_input gives a single marker its tooltip `<label> (<clock>)` and seeks five seconds before
-// the event on click (E21); the click does not reach the track.
+// timeline_marker_input gives a single marker its tooltip `<label> (<clock>)` and its presses
+// (timeline_marker_press), which do not reach the track.
 @(private = "file")
 timeline_marker_input :: proc(a: ^App, m: Timeline_Member, id: Id, rect: Rect, hit: Interaction, hover: ^Id) {
 	if hit.hovered {
 		hover^ = id
 		tooltip_set(a, id, rect, fmt.tprintf("%s (%s)", m.label, timeline_clock_text(m.ms)))
 	}
-	if hit.clicked {
-		timeline_menu_close(a)
-		viewer_seek_event(a, m.ms)
-		clip_round_at(a, m.ms)
-	}
+	timeline_marker_press(a, id, hit, m.ms)
 }
 
 // timeline_marker_metrics is a marker's height, horizontal padding and icon size for its tier (4.4).
@@ -851,22 +925,23 @@ PLAYHEAD_TAB_H :: 4
 @(private = "file")
 PLAYHEAD_LINE_ALPHA :: 0.35
 
-// timeline_draw_handles draws and drives the Start/End clip handles at the selection's edges (4.7): a 12 DIP
-// resize zone each, dragging with a live keyframe scrub, an exact seek on release, at least 250 ms apart.
+// timeline_draw_handles draws and drives the Start/End clip handles at the clip's bounds (4.7), each once it
+// is set: a 12 DIP resize zone each, dragging with a live keyframe scrub, an exact seek on release, at least
+// 250 ms apart.
 @(private = "file")
-timeline_draw_handles :: proc(a: ^App, clip: Rect, track: Rect, band: Rect, modal: bool) {
+timeline_draw_handles :: proc(a: ^App, clip: Rect, track: Rect, modal: bool) {
 	tl := &a.timeline
 	pal := palette(a)
 	layer_push(a, clip)
 	defer layer_pop(a)
 	half := dp(a, 6)
-	edges := [2]f32{band.x, band.x + band.width}
+	whole := a.buf.has_in && a.buf.has_out
 	kinds := [2]Timeline_Drag{.In_Handle, .Out_Handle}
 	for kind, i in kinds {
-		x := edges[i]
+		x := timeline_bound_x(a, track, kind == .In_Handle) or_continue
 		zone := Rect{x - half, track.y, 2 * half, track.height}
-		// Alt over a handle moves the whole range, which the move cursor announces.
-		moving := .Alt in a.ui.modifiers || (tl.drag == kind && tl.move_range)
+		// Alt over a handle of a whole range moves the range, which the move cursor announces.
+		moving := (whole && .Alt in a.ui.modifiers) || (tl.drag == kind && tl.move_range)
 		hit := interact(a, id_of("timeline.handle", i), zone, .Resize_All if moving else .Resize_Horizontal)
 		if !modal {
 			timeline_handle_input(a, track, kind, hit)
@@ -882,18 +957,18 @@ timeline_draw_handles :: proc(a: ^App, clip: Rect, track: Rect, band: Rect, moda
 
 // timeline_handle_input drags one handle. A plain drag moves that bound (kept MIN_CLIP_MS from the other);
 // dragged past the other bound it becomes that bound, so Start dragged beyond End turns into End and the old
-// End becomes Start. Alt+drag shifts both bounds by the pointer's travel, keeping the length and staying
-// inside the buffer. Either way the viewer scrubs along with the dragged edge and seeks exactly on release.
+// End becomes Start. A lone bound just follows the pointer. Alt+drag on a whole range shifts both bounds by
+// the pointer's travel, keeping the length and staying inside the buffer. Either way the viewer scrubs along
+// with the dragged edge and seeks exactly on release.
 @(private = "file")
 timeline_handle_input :: proc(a: ^App, track: Rect, kind: Timeline_Drag, hit: Interaction) {
 	tl := &a.timeline
 	b := &a.buf
 	if hit.pressed && tl.drag == .None {
 		timeline_menu_close(a)
-		b.active_round = -1
 		tl.drag = kind
 		tl.drag_ms = b.in_ms if kind == .In_Handle else b.out_ms
-		tl.move_range = .Alt in a.ui.modifiers
+		tl.move_range = .Alt in a.ui.modifiers && b.has_in && b.has_out
 		tl.move_press_ms = timeline_time_at(a, track, hit.pos.x)
 		tl.move_in_ms, tl.move_out_ms = b.in_ms, b.out_ms
 	}
@@ -917,10 +992,15 @@ timeline_handle_input :: proc(a: ^App, track: Rect, kind: Timeline_Drag, hit: In
 		b.in_ms, b.out_ms = tl.move_in_ms + delta, tl.move_out_ms + delta
 		target = b.in_ms if kind == .In_Handle else b.out_ms
 	} else if target != tl.drag_ms {
-		// Handles show only for a whole range, so both bounds are set here.
-		start: bool
-		b.in_ms, b.out_ms, start = timeline.drag_handle(kind == .In_Handle, target, b.in_ms, b.out_ms)
-		tl.drag = .In_Handle if start else .Out_Handle
+		if b.has_in && b.has_out {
+			start: bool
+			b.in_ms, b.out_ms, start = timeline.drag_handle(kind == .In_Handle, target, b.in_ms, b.out_ms)
+			tl.drag = .In_Handle if start else .Out_Handle
+		} else if kind == .In_Handle {
+			b.in_ms = target
+		} else {
+			b.out_ms = target
+		}
 	}
 	if target == tl.drag_ms {
 		return
