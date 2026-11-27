@@ -75,7 +75,7 @@ GLASS_FROST_MAX :: 100
 CURSOR_HIDE_MS_MIN :: 0
 CURSOR_HIDE_MS_MAX :: 2000
 
-// The settings. Field order is the key order of config.json. Every string and both lists are allocated with
+// The settings. Field order is the key order of config.json. Every string and every list are allocated with
 // the allocator watched_games carries, which config_destroy frees them with.
 Config :: struct {
 	obs_host:                string,
@@ -119,6 +119,9 @@ Config :: struct {
 	// The event categories the timeline and the Events list hide, by events.CATEGORY_NAMES, kept between
 	// runs. Names this build does not know are ignored.
 	hidden_event_categories: [dynamic]string,
+	// The event categories H and L pass over, by events.CATEGORY_NAMES, while one they jump to shows in the
+	// event filter (events.jump_hidden). Names this build does not know are ignored.
+	jump_skipped_event_categories: [dynamic]string,
 	// Windowed appearance style ("glassy" or "opaque"), Glassy's accent style ("vibrancy" or "aurora") and
 	// glass levels: brightness (0–100%), softness (0–100%) and frost (10–100%).
 	appearance_style:        string,
@@ -160,6 +163,7 @@ config_default :: proc(paths: Paths, allocator := context.allocator) -> Config {
 		auto_clip_bounds = true,
 		fullscreen_dock_pinned = false,
 		hidden_event_categories = make([dynamic]string, allocator),
+		jump_skipped_event_categories = make([dynamic]string, allocator),
 		appearance_style = strings.clone(DEFAULT_APPEARANCE_STYLE, allocator),
 		glass_accent = strings.clone(DEFAULT_GLASS_ACCENT, allocator),
 		ambient_brightness = DEFAULT_AMBIENT_BRIGHTNESS,
@@ -314,10 +318,15 @@ config_clone :: proc(c: Config, allocator := context.allocator) -> Config {
 	for name in c.hidden_event_categories {
 		append(&copied.hidden_event_categories, strings.clone(name, allocator))
 	}
+	jumps := make([dynamic]string, 0, len(c.jump_skipped_event_categories), allocator)
+	for name in c.jump_skipped_event_categories {
+		append(&jumps, strings.clone(name, allocator))
+	}
+	copied.jump_skipped_event_categories = jumps
 	return copied
 }
 
-// Frees every string of c and both lists, with the allocator watched_games carries, and clears c.
+// Frees every string and list of c, with the allocator watched_games carries, and clears c.
 config_destroy :: proc(c: ^Config) {
 	allocator := c.watched_games.allocator
 	if allocator.procedure != nil {
@@ -337,6 +346,10 @@ config_destroy :: proc(c: ^Config) {
 			delete(name, allocator)
 		}
 		delete(c.hidden_event_categories)
+		for name in c.jump_skipped_event_categories {
+			delete(name, allocator)
+		}
+		delete(c.jump_skipped_event_categories)
 	}
 	c^ = {}
 }
@@ -396,6 +409,8 @@ decode :: proc(text: string, c: ^Config, allocator: runtime.Allocator) -> bool {
 	read_bool(object, "auto_clip_bounds", &c.auto_clip_bounds) or_return
 	read_bool(object, "fullscreen_dock_pinned", &c.fullscreen_dock_pinned) or_return
 	read_string_list(object, "hidden_event_categories", &c.hidden_event_categories, allocator) or_return
+	jumps := &c.jump_skipped_event_categories
+	read_string_list(object, "jump_skipped_event_categories", jumps, allocator) or_return
 	read_string(object, "appearance_style", &c.appearance_style, allocator) or_return
 	read_string(object, "glass_accent", &c.glass_accent, allocator) or_return
 	read_int(object, "ambient_brightness", &c.ambient_brightness, COUNT_FIELD_MAX) or_return
@@ -544,6 +559,8 @@ encode :: proc(c: Config, allocator: runtime.Allocator) -> string {
 	strings.write_string(&b, "true" if c.fullscreen_dock_pinned else "false")
 	write_key(&b, "hidden_event_categories", first = false)
 	write_string_list(&b, c.hidden_event_categories[:])
+	write_key(&b, "jump_skipped_event_categories", first = false)
+	write_string_list(&b, c.jump_skipped_event_categories[:])
 	write_key(&b, "appearance_style", first = false)
 	write_json_string(&b, c.appearance_style)
 	write_key(&b, "glass_accent", first = false)

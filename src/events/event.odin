@@ -242,6 +242,13 @@ filter_match :: proc(k: Kind, hidden: Hidden) -> bool {
 	return ok && c not_in hidden
 }
 
+// The categories H and L pass over: the hidden ones and the ones the jump skips, unless that leaves no
+// category showing, when only the hidden ones, so H and L fall back to every event the filter shows.
+jump_hidden :: proc(hidden, skipped: Hidden) -> Hidden {
+	both := hidden | skipped
+	return hidden if both == HIDE_ALL else both
+}
+
 // A fresh hyphenated lower-case UUID v4, allocated with the given allocator. The bytes come from the
 // system entropy source: uuid.generate_v4 requires a cryptographic generator, and the context's
 // generator need not be one (the test runner installs a non-cryptographic one).

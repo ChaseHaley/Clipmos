@@ -882,9 +882,9 @@ timeline_thumbnail :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	testing.expectf(t, lit > 10, "%s: the viewer went dark under the thumbnail (%d of 49 points lit)", name, lit)
 }
 
-// The settings form takes typing: a click focuses the port field, Ctrl+A selects it, and keys typed before
-// the next frame land in order, a Backspace among them. The form scrolls under the wheel while its Save
-// button stays inside the window; it is scrolled back to the top for the capture.
+// The settings form takes typing: a click focuses the multikill window field, Ctrl+A selects it, and keys
+// typed before the next frame land in order, a Backspace among them. The form scrolls under the wheel while
+// its Save button stays inside the window; it is scrolled back to the top for the capture.
 @(private = "file")
 settings_typing :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	pump(a, 3, nil)
@@ -894,9 +894,9 @@ settings_typing :: proc(t: ^testing.T, a: ^app.App, name: string) {
 		}
 		return
 	}
-	port, found := region(a, "settings.obs_port")
-	if !testing.expectf(t, found, "%s: the port field was not drawn", name) {return}
-	at := [2]i32{i32(port.x + port.width / 2), i32(port.y + port.height / 2)}
+	field, found := region(a, "settings.multikill")
+	if !testing.expectf(t, found, "%s: the multikill window field was not drawn", name) {return}
+	at := [2]i32{i32(field.x + field.width / 2), i32(field.y + field.height / 2)}
 	for pressed in ([2]bool{true, false}) {
 		click := input.Mouse_Button_Event{window = a.window, button = .Left, pressed = pressed, x = at.x, y = at.y}
 		app.app_event(a, click)
@@ -909,11 +909,11 @@ settings_typing :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	}{{.Digit_4, "4"}, {.Digit_4, "4"}, {.Digit_5, "5"}, {.Digit_7, "7"}, {.Backspace, ""}, {.Digit_6, "6"}}
 	for k in keys {app.app_event(a, input.Key_Event{window = a.window, key = k.key, pressed = true, text = k.text})}
 	pump(a, 2, nil)
-	typed := app.field_text(&a.settings.obs_port)
-	testing.expectf(t, typed == "4456", "%s: the port field holds %q after typing 4456", name, typed)
+	typed := app.field_text(&a.settings.multikill_window)
+	testing.expectf(t, typed == "4456", "%s: the multikill window field holds %q after typing 4456", name, typed)
 
 	s := &a.settings.scroll
-	testing.expectf(t, s.content > port.height * 10, "%s: the form is %.0f px tall", name, s.content)
+	testing.expectf(t, s.content > field.height * 10, "%s: the form is %.0f px tall", name, s.content)
 	wheel :: proc(a: ^app.App, at: [2]i32, notches: f32) {
 		app.app_event(a, input.Mouse_Wheel_Event{window = a.window, x = at.x, y = at.y, delta_y = notches})
 		pump(a, 2, nil)
