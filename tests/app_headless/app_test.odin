@@ -189,7 +189,7 @@ run_scenario :: proc(t: ^testing.T, root, media: string, scenario: Scenario) {
 			app.timeline_zoom(a, 6, app.viewer_position_secs(a))
 		case .Buffer_Loaded:
 			windowed_cursor(t, a, name)
-			app.notify(a, .Success, "Selected Round 1")
+			app.notify(a, .Success, "Added clip to Editor")
 		case .Fullscreen:
 			app.app_toggle_fullscreen(a)
 			testing.expectf(t, app.app_fullscreen(a), "%s: fullscreen did not turn on", name)
@@ -573,9 +573,10 @@ double_click_drag :: proc(a: ^app.App, from, to: [2]f32) {
 
 /*
 A double click on the timeline starts a clip there: with automatic clip bounds off the start shows alone
-(captured as <name>_start) and its handle drags; with them on it opens the default end, not the end of the
-round its first click clipped. Dragging on from the double click pulls the end out to the pointer, and back
-past the start it becomes the start.
+(captured as <name>_start) and its handle drags; with them on it opens the default end. A double click on
+an event marker starts the clip under the pointer, not before the event, and leaves the playhead there.
+Dragging on from the double click pulls the end out to the pointer, and back past the start it becomes the
+start.
 */
 @(private = "file")
 clip_marks :: proc(t: ^testing.T, a: ^app.App, name: string) {
@@ -605,7 +606,7 @@ clip_marks :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	testing.expectf(t, b.has_in && !b.has_out && b.in_ms == want, "%s: the lone start went to %v, not %v", name,
 		b.in_ms, want)
 
-	// Inside round 1 (3.5 s to 7 s): a click clips the round, a double click starts the clip instead.
+	// Inside round 1 (3.5 s to 7 s), the clip gets the default end, not the round's.
 	a.config.auto_clip_bounds = true
 	app.clear_range(a)
 	x = track_x(a, base + 4500)
@@ -616,6 +617,18 @@ clip_marks :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	opened := b.has_in && b.in_ms == want && b.has_out && b.out_ms == buffer_end
 	testing.expectf(t, opened, "%s: the double click made %v-%v, want %v to the buffer's end %v", name, b.in_ms,
 		b.out_ms, want, buffer_end)
+
+	// On the ACE marker, a little right of the event's time.
+	app.clear_range(a)
+	x = track_x(a, base + 9500) + 4
+	marker_y := track.y + track.height * 0.56
+	double_click_drag(a, {x, marker_y}, {x, marker_y})
+	b = a.buf
+	want = track_time_at(a, x)
+	at, _ := app.viewer_current_ms(a)
+	on_marker := b.has_in && b.in_ms == want && abs(at - want) <= 5
+	testing.expectf(t, on_marker, "%s: a marker double click started the clip at %v, the playhead at %v, not %v",
+		name, b.in_ms, at, want)
 
 	// Held, the double click's drag pulls the end out to the pointer.
 	app.clear_range(a)
@@ -828,43 +841,33 @@ frame_key_hold :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	testing.expectf(t, app.viewer_playing(a), "%s: tapping Space did not play", name)
 	app.viewer_set_playing(a, false)
 
-	// A click on the track clips the round it lands in; with automatic clip bounds off it only seeks.
+	// A click on the track only seeks: it never sets the clip, though it lands in a round.
 	round: events.Round_Block
 	for session in a.sessions {
 		if len(session.rounds) > 1 {round = session.rounds[1]}
 	}
 	if !testing.expectf(t, round.end_ms > round.start_ms, "%s: no second round", name) {return}
-	click_at :: proc(a: ^app.App, ms: i64) {
-		tl := a.timeline
-		sec := timeline.abs_to_pos_snapped(a.track, ms)
-		x := tl.track.x + timeline.view_x(tl.view, a.track.total_secs, tl.track.width, sec)
-		y := tl.track.y + tl.track.height * 0.15
-		// A second after the last press, so two clicks never make a double click.
-		for pressed in ([2]bool{true, false}) {
-			drag_clock += 1_000_000_000
-			e := input.Mouse_Button_Event {
-				window  = a.window,
-				button  = .Left,
-				pressed = pressed,
-				x       = i32(x),
-				y       = i32(y),
-				time_ns = drag_clock,
-			}
-			app.app_event(a, e)
-			pump(a, 2, nil)
-		}
-	}
-	app.clear_range(a)
+	tl := a.timeline
 	mid := (round.start_ms + round.end_ms) / 2
-	click_at(a, mid)
-	clipped := a.buf.has_in && a.buf.has_out && a.buf.in_ms == round.start_ms && a.buf.out_ms == round.end_ms
-	testing.expectf(t, clipped, "%s: a track click did not clip round %d", name, round.round_num)
+	sec := timeline.abs_to_pos_snapped(a.track, mid)
+	x := tl.track.x + timeline.view_x(tl.view, a.track.total_secs, tl.track.width, sec)
+	y := tl.track.y + tl.track.height * 0.15
 	app.clear_range(a)
-	a.config.auto_clip_bounds = false
-	click_at(a, mid)
+	for pressed in ([2]bool{true, false}) {
+		drag_clock += 1_000_000_000
+		e := input.Mouse_Button_Event {
+			window  = a.window,
+			button  = .Left,
+			pressed = pressed,
+			x       = i32(x),
+			y       = i32(y),
+			time_ns = drag_clock,
+		}
+		app.app_event(a, e)
+		pump(a, 2, nil)
+	}
 	unset := !a.buf.has_in && !a.buf.has_out
-	testing.expectf(t, unset, "%s: a track click set the clip with auto bounds off", name)
-	a.config.auto_clip_bounds = true
+	testing.expectf(t, unset, "%s: a track click set the clip", name)
 }
 
 // Adds a run of ten events within 2.7 s beside the scene's isolated ones, then hovers the biggest marker group

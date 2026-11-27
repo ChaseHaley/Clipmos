@@ -308,7 +308,7 @@ settings_form :: proc(a: ^App, r: Rect, submit: ^bool) {
 	)
 
 	settings_section(a, &f, "Clips & Playback")
-	settings_check(a, &f, "settings.auto_clip", "Auto-set clip range", &s.auto_clip)
+	settings_check(a, &f, "settings.auto_clip", "Auto-set clip end", &s.auto_clip)
 	left, right = settings_columns(a, settings_row(&f, field_h))
 	settings_field(
 		a, "settings.copy_limit", left, "Clipboard limit (MB)", &s.copy_limit, "0–10000", submit, true,

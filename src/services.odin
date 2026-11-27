@@ -335,7 +335,6 @@ services_delete_sessions :: proc(a: ^App, ids: []string) {
 		if (a.buf.has_in && in_range(a.buf.in_ms, start_ms, events_end)) ||
 		   (a.buf.has_out && in_range(a.buf.out_ms, start_ms, events_end)) {
 			a.buf.has_in, a.buf.has_out = false, false
-			a.buf.active_round = -1
 		}
 		count := run[1] - run[0] + 1
 		title := first.title if count == 1 else fmt.tprintf("%d sessions", count)
@@ -594,7 +593,6 @@ services_recorder_message :: proc(a: ^App, m: ^recorder.Message) {
 	case recorder.Cleared:
 		// The recorder already posted the "Cleared buffer" toast; reset what pointed into the old buffer (E18).
 		events.store_clear(&a.event_store)
-		a.buf.active_round = -1
 		a.buf.has_in, a.buf.has_out = false, false
 		a.services.sessions_dirty = true
 	case recorder.Deleted_Range:

@@ -110,8 +110,8 @@ Config :: struct {
 	minimize_to_tray:        bool,
 	// The speed, in percent, that holding the previous/next frame key plays at, backward or forward.
 	frame_hold_speed_pct:    int,
-	// Whether Clipmos sets the clip range itself: to a round clicked in the rounds list or on the timeline,
-	// and a default end after a lone Start clip. Off, only the user's Start/End and handle drags set it.
+	// Whether a Start clip with no range set also sets a default end. Off, only the user's Start/End and
+	// handle drags set the clip range.
 	auto_clip_bounds:        bool,
 	// Whether the Buffer view's dock stays along the bottom in fullscreen instead of hiding until the
 	// pointer comes to it.

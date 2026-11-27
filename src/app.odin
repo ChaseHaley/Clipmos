@@ -147,8 +147,6 @@ Buffer_State :: struct {
 	hidden_events:   events.Hidden,
 	// The sessions marked with Ctrl/Shift+click for deleting several at once, owned ids.
 	marked_sessions: [dynamic]string,
-	// The highlighted round, -1 for none.
-	active_round:    int,
 	in_ms, out_ms:   i64,
 	has_in, has_out: bool,
 }

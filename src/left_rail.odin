@@ -345,13 +345,8 @@ left_rail_rounds :: proc(a: ^App, session: ^events.Session_Block, area: Rect, cl
 			continue
 		}
 		interaction := interact(a, id_of("left_rail.round", int(round.start_ms)), visible)
-		active := a.buf.active_round == round.round_num && a.buf.has_in && a.buf.in_ms == round.start_ms
 		if interaction.clicked {
 			viewer_seek_ms(a, round.start_ms)
-			if clip_round(a, round) {
-				notify(a, .Info, fmt.tprintf("Selected Round %d", round.round_num))
-				active = true
-			}
 		}
 
 		// The 3K, 4K and ACE tiers take the colour of the matching multikill event, increasingly strong; the
@@ -405,12 +400,7 @@ left_rail_rounds :: proc(a: ^App, session: ^events.Session_Block, area: Rect, cl
 			fill(a, tile, rail_alpha(tag_color, fill_alpha[tier]), radius)
 		}
 		outline := rail_alpha(tag_color, edge_alpha[tier]) if tier > 0 else outcome_color
-		if active {
-			fill(a, tile, rail_alpha(pal.selection, 0.6), radius)
-			accent_outline(a, tile, pal.accent, radius, dp(a, 2))
-		} else {
-			accent_outline(a, tile, pal.accent if interaction.hovered else outline, radius)
-		}
+		accent_outline(a, tile, pal.accent if interaction.hovered else outline, radius)
 		inner := rect_inset(tile, pad_x, pad_y)
 		if has_playhead && round.start_ms <= playhead && playhead < round.end_ms {
 			left_rail_play_mark(a, &inner, pal.text)
