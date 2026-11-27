@@ -8,12 +8,15 @@ import "cosmos:ui"
 
 // The Buffer view's fullscreen mode: the window covers its monitor with no frame, the video fills it, and the
 // rails and the dock come back over the video while the pointer is in the area they cover, as islands of
-// frosted glass inset from the screen's edges. The dock can be pinned: it then stays along the bottom and the
-// video fits above it.
+// frosted glass inset from the screen's edges, or briefly to show the effect of a key or button
+// (fullscreen_flash). The dock can be pinned: it then stays along the bottom and the video fits above it.
 
 // How long a panel slides in or out.
 @(private = "file")
 FULLSCREEN_SLIDE :: 150 * time.Millisecond
+// How long fullscreen_flash brings a panel out for.
+@(private = "file")
+FULLSCREEN_FLASH :: time.Second
 // The space around and between the islands in DIPs: the dock's own padding, so every island sits as far
 // from the screen's edges as the dock does.
 @(private = "file")
@@ -29,11 +32,18 @@ Fullscreen_Panel :: enum {
 	Bottom,
 }
 
-// Whether fullscreen is on and, per panel, whether it shows and how far it has slid in (0 hidden, 1 shown).
+/*
+Whether fullscreen is on and, per panel, whether it shows and how far it has slid in (0 hidden, 1 shown).
+A flashed panel shows until `flash_until` while `flashing`; `flash_only` while it is out, or sliding back,
+for nothing but the flash, which leaves the resting cursor hidden.
+*/
 Fullscreen :: struct {
-	on:    bool,
-	shown: [Fullscreen_Panel]bool,
-	slide: [Fullscreen_Panel]ui.Motion,
+	on:          bool,
+	shown:       [Fullscreen_Panel]bool,
+	slide:       [Fullscreen_Panel]ui.Motion,
+	flashing:    [Fullscreen_Panel]bool,
+	flash_until: [Fullscreen_Panel]time.Tick,
+	flash_only:  [Fullscreen_Panel]bool,
 }
 
 // Whether the Buffer view is fullscreen.
@@ -70,20 +80,52 @@ app_toggle_fullscreen :: proc(a: ^App) {
 	a.dirty = true
 }
 
-// Decides, before the frame draws, which panels show: one whose area holds the pointer, one that holds a
-// drag, the timeline menu, a group popover, a focused field or an open modal, and a pinned dock. A panel
-// that is no longer wanted hides at once. Then samples their slides for the frame; a pinned dock is in place
-// from the first frame.
-fullscreen_update :: proc(a: ^App) {
+/*
+Brings `panel` out for FULLSCREEN_FLASH in fullscreen, as after a pause, a volume change or a skip (the
+dock) and Add to Editor (the right rail). The pointer entering the panel's area ends the flash, so the panel
+then goes as soon as the pointer leaves, as usual. A pinned dock has nothing to show.
+*/
+fullscreen_flash :: proc(a: ^App, panel: Fullscreen_Panel) {
+	f := &a.fullscreen
+	if !f.on || (panel == .Bottom && fullscreen_dock_pinned(a)) {return}
+	if !f.shown[panel] {f.flash_only[panel] = true}
+	f.flashing[panel] = true
+	f.flash_until[panel] = time.tick_add(a.ui.now, FULLSCREEN_FLASH)
+	a.dirty = true
+}
+
+// When the earliest running flash ends, so the loop wakes to hide its panel with nothing else to do.
+fullscreen_flash_deadline :: proc(a: ^App) -> (deadline: time.Tick, found: bool) {
 	f := &a.fullscreen
 	if !f.on {return}
 	for panel in Fullscreen_Panel {
-		f.shown[panel] = fullscreen_wanted(a, panel)
+		if !f.flashing[panel] {continue}
+		until := f.flash_until[panel]
+		if !found || time.tick_diff(until, deadline) > 0 {deadline, found = until, true}
+	}
+	return
+}
+
+// Decides, before the frame draws, which panels show: one whose area holds the pointer, one that holds a
+// drag, the timeline menu, a group popover, a focused field or an open modal, a pinned dock, and a flashed
+// one. A panel that is no longer wanted hides at once. Then samples their slides for the frame; a pinned
+// dock is in place from the first frame.
+fullscreen_update :: proc(a: ^App) {
+	f := &a.fullscreen
+	if !f.on {return}
+	u := &a.ui
+	for panel in Fullscreen_Panel {
+		in_area := u.pointer_inside && rect_contains(fullscreen_panel_area(a, panel), u.pointer)
+		if in_area || time.tick_diff(f.flash_until[panel], u.now) >= 0 {f.flashing[panel] = false}
+		wanted := fullscreen_wanted(a, panel)
+		if wanted {f.flash_only[panel] = false}
+		f.shown[panel] = wanted || f.flashing[panel]
 		m := &f.slide[panel]
 		animate := a.ui.animations && !(panel == .Bottom && fullscreen_dock_pinned(a))
 		ui.motion_target(m, f.shown[panel] ? 1 : 0, FULLSCREEN_SLIDE, .Decelerate, animate)
 		_ = ui.motion_update(m, a.ui.frame)
 		if ui.motion_active(m^) {a.ui.animating = true}
+		if !f.shown[panel] && m.value == 0 {f.flash_only[panel] = false}
 	}
 }
 
@@ -105,12 +147,13 @@ fullscreen_wanted :: proc(a: ^App, panel: Fullscreen_Panel) -> bool {
 	return text_focused(a) || modal_open(a)
 }
 
-// Whether a panel other than a pinned dock is out over the video, even partly, which keeps the cursor.
+// Whether a panel other than a pinned dock or a flashed one is out over the video, even partly, which keeps
+// the cursor.
 fullscreen_panel_out :: proc(a: ^App) -> bool {
 	f := &a.fullscreen
 	for panel in Fullscreen_Panel {
 		if panel == .Bottom && fullscreen_dock_pinned(a) {continue}
-		if f.slide[panel].value > 0 {return true}
+		if f.slide[panel].value > 0 && !f.flash_only[panel] {return true}
 	}
 	return false
 }

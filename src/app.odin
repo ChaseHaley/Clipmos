@@ -124,7 +124,7 @@ App :: struct {
 	fullscreen:       Fullscreen,      // fullscreen.odin
 	// The strip naming the event a jump key went to (event_ribbon.odin).
 	event_ribbon:     Event_Ribbon,
-	// The compression Save uses this session, Original each launch, and its picker's popup.
+	// The quality popup of the Copy and Export buttons, and the quality last exported at (Original each launch).
 	export_quality:   Export_Quality,
 	// The empty viewer's setup checklist: its cached disk checks and last layout.
 	setup:            Setup_Checklist,

@@ -63,6 +63,7 @@ Scenario :: enum {
 	Timeline_Thumbnail,
 	Event_Ribbon,
 	Dock_Narrow,
+	Clip_Marks,
 }
 
 @(private = "file")
@@ -83,6 +84,7 @@ SCENARIO_NAMES := [Scenario]string {
 	.Timeline_Thumbnail = "timeline_thumbnail",
 	.Event_Ribbon  = "event_ribbon",
 	.Dock_Narrow   = "dock_narrow",
+	.Clip_Marks    = "clip_marks",
 }
 
 // Every view renders and changes pixels; the captures are left for review.
@@ -164,7 +166,7 @@ run_scenario :: proc(t: ^testing.T, root, media: string, scenario: Scenario) {
 			app.Confirm_Clear_Buffer{},
 		)
 	case .Buffer_Loaded, .Timeline_Menu, .Zoomed, .Fullscreen, .Timeline_Dense, .Session_Zoom, .Event_Filter,
-	     .Frame_Key_Hold, .Timeline_Thumbnail, .Event_Ribbon, .Dock_Narrow:
+	     .Frame_Key_Hold, .Timeline_Thumbnail, .Event_Ribbon, .Dock_Narrow, .Clip_Marks:
 		if !load_scene(t, a, media) {return}
 		// A frame lays the snapshot's segments out on the track, which seeks resolve against.
 		pump(a, 2, nil)
@@ -234,6 +236,15 @@ run_scenario :: proc(t: ^testing.T, root, media: string, scenario: Scenario) {
 			// The smallest window, where the dock's controls row folds the most.
 			min_w, min_h := i32(f32(app.WINDOW_MIN_WIDTH) * a.scale), i32(f32(app.WINDOW_MIN_HEIGHT) * a.scale)
 			app.app_event(a, platform.Resize_Event{window = a.window, width = min_w, height = min_h})
+		case .Clip_Marks:
+			clip_marks(t, a, name)
+			play_clip(t, a, name)
+			// The capture shows the quality popup over the dock, with each quality's expected size.
+			app.export_quality_toggle(a, .Clip, .Save)
+			pump(a, 3, nil)
+			sizes := a.export_quality.sizes
+			testing.expectf(t, app.export_quality_showing(a, .Clip, .Save), "%s: the quality popup closed", name)
+			testing.expectf(t, sizes[.Original] > 0, "%s: the clip's expected sizes are %v", name, sizes)
 		case .Buffer_Empty, .Settings, .Confirm, .Editor, .Editor_Drags:
 		}
 	case .Editor, .Editor_Drags:
@@ -474,17 +485,175 @@ filter_restarts :: proc(t: ^testing.T, root: string) {
 	}
 }
 
-// Export Clip in the Buffer saves the clip range alone, though the Editor holds clips: the Editor exports its
-// own.
+// Ctrl+S in the Buffer opens the quality popup with each quality's expected size, and Enter exports the clip
+// range alone at the highlighted Original, though the Editor holds clips: the Editor exports its own.
 @(private = "file")
 buffer_exports_clip :: proc(t: ^testing.T, a: ^app.App, name: string) {
-	app.jobs_export_clip(a, .Save)
-	testing.expectf(t, a.jobs.kind == .Export_Clip, "%s: the Buffer started a %v export", name, a.jobs.kind)
+	tap(a, .S, {.Control})
+	opened := app.export_quality_showing(a, .Clip, .Save)
+	if !testing.expectf(t, opened, "%s: Ctrl+S did not open the quality popup", name) {return}
+	sizes := a.export_quality.sizes
+	testing.expectf(t, sizes[.Original] > 0, "%s: the clip's expected sizes are %v", name, sizes)
+	tap(a, .Enter)
+	testing.expectf(t, !a.export_quality.open, "%s: Enter left the quality popup open", name)
 	idle :: proc(a: ^app.App) -> bool {return !app.jobs_busy(a)}
 	if !testing.expectf(t, pump(a, 3000, idle), "%s: the export never finished", name) {return}
 	files, _ := os.read_all_directory_by_path(a.config.clips_dir, context.temp_allocator)
 	saved := len(files) == 1 && strings.has_suffix(files[0].name, "_clip.mp4")
 	testing.expectf(t, saved, "%s: the clips folder holds %v", name, files)
+}
+
+// The time on the Buffer timeline under window x, as a press there finds it.
+@(private = "file")
+track_time_at :: proc(a: ^app.App, x: f32) -> i64 {
+	track := a.timeline.track
+	total := a.track.total_secs
+	sec := timeline.view_sec(a.timeline.view, total, track.width, x - track.x)
+	return timeline.pos_to_abs(a.track, clamp(sec, 0, total))
+}
+
+// The window x of absolute time `ms` on the Buffer timeline.
+@(private = "file")
+track_x :: proc(a: ^app.App, ms: i64) -> f32 {
+	track := a.timeline.track
+	sec := timeline.abs_to_pos_snapped(a.track, ms)
+	return math.round(track.x + timeline.view_x(a.timeline.view, a.track.total_secs, track.width, sec))
+}
+
+// Double-clicks at `from` and, unless `to` is `from`, holds the second press and drags it to `to` in eight
+// moves before releasing.
+@(private = "file")
+double_click_drag :: proc(a: ^app.App, from, to: [2]f32) {
+	at :: proc(p: [2]f32) -> [2]i32 {return {i32(math.round(p.x)), i32(math.round(p.y))}}
+	start := at(from)
+	app.app_event(a, input.Mouse_Move_Event{window = a.window, x = start.x, y = start.y})
+	pump(a, 1, nil)
+	// A second after any earlier press, so the first press does not join an earlier click.
+	drag_clock += 1_000_000_000
+	for pressed in ([?]bool{true, false, true}) {
+		drag_clock += 50_000_000
+		button := input.Mouse_Button_Event {
+			window  = a.window,
+			button  = .Left,
+			pressed = pressed,
+			x       = start.x,
+			y       = start.y,
+			time_ns = drag_clock,
+		}
+		app.app_event(a, button)
+		pump(a, 2, nil)
+	}
+	end := start
+	if to != from {
+		for i in 1 ..= 8 {
+			end = at(from + (to - from) * f32(i) / 8)
+			drag_clock += 50_000_000
+			move := input.Mouse_Move_Event {
+				window  = a.window,
+				x       = end.x,
+				y       = end.y,
+				buttons = {.Left},
+				time_ns = drag_clock,
+			}
+			app.app_event(a, move)
+			pump(a, 1, nil)
+		}
+	}
+	drag_clock += 50_000_000
+	release := input.Mouse_Button_Event {
+		window  = a.window,
+		button  = .Left,
+		x       = end.x,
+		y       = end.y,
+		time_ns = drag_clock,
+	}
+	app.app_event(a, release)
+	pump(a, 3, nil)
+}
+
+/*
+A double click on the timeline starts a clip there: with automatic clip bounds off the start shows alone
+(captured as <name>_start) and its handle drags; with them on it opens the default end, not the end of the
+round its first click clipped. Dragging on from the double click pulls the end out to the pointer, and back
+past the start it becomes the start.
+*/
+@(private = "file")
+clip_marks :: proc(t: ^testing.T, a: ^app.App, name: string) {
+	defer a.config.auto_clip_bounds = true
+	segments := app.services_segments(a)
+	base := segments[0].start_ms
+	track := a.timeline.track
+	// Low on the track, under the event markers.
+	y := track.y + track.height - 3
+
+	a.config.auto_clip_bounds = false
+	app.clear_range(a)
+	x := track_x(a, base + 6500)
+	double_click_drag(a, {x, y}, {x, y})
+	b := a.buf
+	want := track_time_at(a, x)
+	lone := b.has_in && !b.has_out && b.in_ms == want
+	testing.expectf(t, lone, "%s: the double click left in %v %v, out %v %v; want in %v", name, b.has_in, b.in_ms,
+		b.has_out, b.out_ms, want)
+	capture(t, a, fmt.tprintf("%s_start", name))
+	moved_x := track_x(a, base + 8000)
+	drag(a, {x, y}, {moved_x, y})
+	// A press right after a handle's release is swallowed.
+	pump(a, 10, nil)
+	b = a.buf
+	want = track_time_at(a, moved_x)
+	testing.expectf(t, b.has_in && !b.has_out && b.in_ms == want, "%s: the lone start went to %v, not %v", name,
+		b.in_ms, want)
+
+	// Inside round 1 (3.5 s to 7 s): a click clips the round, a double click starts the clip instead.
+	a.config.auto_clip_bounds = true
+	app.clear_range(a)
+	x = track_x(a, base + 4500)
+	double_click_drag(a, {x, y}, {x, y})
+	b = a.buf
+	buffer_end := segments[len(segments) - 1].end_ms
+	want = track_time_at(a, x)
+	opened := b.has_in && b.in_ms == want && b.has_out && b.out_ms == buffer_end
+	testing.expectf(t, opened, "%s: the double click made %v-%v, want %v to the buffer's end %v", name, b.in_ms,
+		b.out_ms, want, buffer_end)
+
+	// Held, the double click's drag pulls the end out to the pointer.
+	app.clear_range(a)
+	x = track_x(a, base + 2000)
+	end_x := track_x(a, base + 5000)
+	double_click_drag(a, {x, y}, {end_x, y})
+	b = a.buf
+	want_in, want_out := track_time_at(a, x), track_time_at(a, end_x)
+	pulled := b.has_in && b.has_out && b.in_ms == want_in && b.out_ms == want_out
+	testing.expectf(t, pulled, "%s: the double-click drag made %v-%v, want %v-%v", name, b.in_ms, b.out_ms,
+		want_in, want_out)
+
+	// Back past the start, the pointer drives the start and the double click's time ends the clip.
+	app.clear_range(a)
+	x = track_x(a, base + 6000)
+	back_x := track_x(a, base + 3000)
+	double_click_drag(a, {x, y}, {back_x, y})
+	b = a.buf
+	want_in, want_out = track_time_at(a, back_x), track_time_at(a, x)
+	swapped := b.has_in && b.has_out && b.in_ms == want_in && b.out_ms == want_out
+	testing.expectf(t, swapped, "%s: dragged back, the clip is %v-%v, want %v-%v", name, b.in_ms, b.out_ms,
+		want_in, want_out)
+}
+
+// Play clip plays the clip range from its start and pauses at its end.
+@(private = "file")
+play_clip :: proc(t: ^testing.T, a: ^app.App, name: string) {
+	segments := app.services_segments(a)
+	start := segments[1].start_ms + 500
+	a.buf.in_ms, a.buf.has_in = start, true
+	a.buf.out_ms, a.buf.has_out = start + 1000, true
+	app.viewer_play_clip(a)
+	testing.expectf(t, app.viewer_playing(a), "%s: Play clip did not play", name)
+	paused :: proc(a: ^app.App) -> bool {return !app.viewer_playing(a)}
+	if !testing.expectf(t, pump(a, 600, paused), "%s: the clip played on past its end", name) {return}
+	at, _ := app.viewer_current_ms(a)
+	at_end := at >= a.buf.out_ms && at < a.buf.out_ms + 500
+	testing.expectf(t, at_end, "%s: Play clip paused at %v, not at the clip's end %v", name, at, a.buf.out_ms)
 }
 
 // Windowed, the cursor resting on the video hides after the Hide Cursor delay and comes back when it moves.
@@ -670,13 +839,16 @@ frame_key_hold :: proc(t: ^testing.T, a: ^app.App, name: string) {
 		sec := timeline.abs_to_pos_snapped(a.track, ms)
 		x := tl.track.x + timeline.view_x(tl.view, a.track.total_secs, tl.track.width, sec)
 		y := tl.track.y + tl.track.height * 0.15
+		// A second after the last press, so two clicks never make a double click.
 		for pressed in ([2]bool{true, false}) {
+			drag_clock += 1_000_000_000
 			e := input.Mouse_Button_Event {
 				window  = a.window,
 				button  = .Left,
 				pressed = pressed,
 				x       = i32(x),
 				y       = i32(y),
+				time_ns = drag_clock,
 			}
 			app.app_event(a, e)
 			pump(a, 2, nil)
@@ -799,6 +971,31 @@ fullscreen_panels :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	capture(t, a, fmt.tprintf("%s_dock", name))
 	move(a, w / 2, h / 2)
 	testing.expectf(t, a.fullscreen.shown == {}, "%s: over the video, panels %v", name, a.fullscreen.shown)
+
+	// A volume key brings the dock out for about a second.
+	flashed := time.tick_now()
+	tap(a, .Arrow_Up)
+	shown = a.fullscreen.shown
+	testing.expectf(t, shown == only(.Bottom), "%s: after a volume key, panels %v", name, shown)
+	gone :: proc(a: ^app.App) -> bool {return !a.fullscreen.shown[.Bottom]}
+	testing.expectf(t, pump(a, 300, gone), "%s: the dock a volume key brought out stayed", name)
+	lasted := time.tick_since(flashed)
+	testing.expectf(t, lasted >= 900 * time.Millisecond, "%s: a volume key showed the dock for %v", name, lasted)
+	// The pointer entering the flashed dock ends the flash: the dock stays while it is there, and goes as
+	// soon as it leaves.
+	tap(a, .Arrow_Down)
+	move(a, w / 2, h - 2)
+	pump(a, 120, nil)
+	testing.expectf(t, a.fullscreen.shown[.Bottom], "%s: the dock hid under the pointer", name)
+	move(a, w / 2, h / 2)
+	testing.expectf(t, a.fullscreen.shown == {}, "%s: leaving the dock, panels %v", name, a.fullscreen.shown)
+	// Add to Editor brings the right rail out.
+	app.add_range_to_montage(a)
+	pump(a, 1, nil)
+	shown = a.fullscreen.shown
+	testing.expectf(t, shown == only(.Right), "%s: after Add to Editor, panels %v", name, shown)
+	testing.expectf(t, pump(a, 300, proc(a: ^app.App) -> bool {return a.fullscreen.shown == {}}),
+		"%s: the right rail Add to Editor brought out stayed", name)
 
 	// Over a group pill, then up onto its popover above the dock: the dock stays.
 	// The fullscreen track is wider, so the run is closer together to group.

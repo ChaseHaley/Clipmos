@@ -347,7 +347,8 @@ app_animating :: proc(a: ^App) -> bool {
 }
 
 // Sleeps until an OS event, a worker's wake, the swap chain's room for a wanted frame or the next timer:
-// the tooltip, the caret, the toast, the resting cursor's hide over the video and the heartbeat.
+// the tooltip, the caret, the toast, the resting cursor's hide over the video, a fullscreen flash's end and
+// the heartbeat.
 app_wait :: proc(a: ^App) {
 	waits: host.Frame_Waits
 	drawable := a.width > 0 && a.height > 0 && !a.tray.hidden
@@ -355,6 +356,7 @@ app_wait :: proc(a: ^App) {
 	deadline, found := ui_deadline(a)
 	if t, ok := overlays_deadline(a); ok {deadline, found = host.earliest(deadline, found, t)}
 	if t, ok := viewer_cursor_deadline(a); ok {deadline, found = host.earliest(deadline, found, t)}
+	if t, ok := fullscreen_flash_deadline(a); ok {deadline, found = host.earliest(deadline, found, t)}
 	deadline, found = host.earliest(deadline, found, a.heartbeat)
 	timeout := host.frame_wait_ms(waits, deadline, found, host.clock_now(&a.clock))
 	if host.frame_wait(&a.desktop, &waits, timeout) != .None {log.error("waiting for events failed")}
@@ -375,6 +377,7 @@ app_tick :: proc(a: ^App, wait_frames := false) {
 	if ui_tick(a, now) {a.dirty = true}
 	if overlays_tick(a, now) {a.dirty = true}
 	if t, ok := viewer_cursor_deadline(a); ok && time.tick_diff(t, now) >= 0 {a.dirty = true}
+	if t, ok := fullscreen_flash_deadline(a); ok && time.tick_diff(t, now) >= 0 {a.dirty = true}
 	if time.tick_diff(a.heartbeat, now) >= 0 {
 		a.dirty = true
 		a.heartbeat = time.tick_add(now, HEARTBEAT)

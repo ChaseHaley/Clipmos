@@ -43,8 +43,11 @@ shortcuts_frame :: proc(a: ^App) {
 	// Ctrl+Left and Ctrl+Right, or H and L, jump to the previous and next event.
 	if key_pressed(a, .Arrow_Left, {.Control}) || key_pressed(a, .H) {shortcuts_jump_event(a, -1)}
 	if key_pressed(a, .Arrow_Right, {.Control}) || key_pressed(a, .L) {shortcuts_jump_event(a, 1)}
-	if key_pressed(a, .Arrow_Up) {viewer_set_volume(a, viewer_volume(a) + VOLUME_WHEEL_STEP)}
-	if key_pressed(a, .Arrow_Down) {viewer_set_volume(a, viewer_volume(a) - VOLUME_WHEEL_STEP)}
+	// Up and Down are the quality popup's while it is open.
+	if !a.export_quality.open {
+		if key_pressed(a, .Arrow_Up) {viewer_set_volume(a, viewer_volume(a) + VOLUME_WHEEL_STEP)}
+		if key_pressed(a, .Arrow_Down) {viewer_set_volume(a, viewer_volume(a) - VOLUME_WHEEL_STEP)}
+	}
 	// `,` `.` and `<` `>` (Shift on the same keys) step one frame; held, they play backward or forward slowly.
 	pressed := 0
 	if key_pressed(a, .Comma) || key_pressed(a, .Comma, {.Shift}) {pressed = -1}
@@ -63,8 +66,8 @@ shortcuts_frame :: proc(a: ^App) {
 	if key_pressed(a, .B) {services_add_bookmark(a, shortcuts_bookmark_ms(a))}
 	if key_pressed(a, .X) {clear_range(a)}
 	can_export := !jobs_busy(a) && range_valid(a)
-	if key_pressed(a, .S, {.Control}) && can_export {jobs_export_clip(a, .Save)}
-	if key_pressed(a, .C, {.Control}) && can_export {jobs_export_clip(a, .Copy)}
+	if key_pressed(a, .S, {.Control}) && can_export {export_quality_toggle(a, .Clip, .Save)}
+	if key_pressed(a, .C, {.Control}) && can_export {export_quality_toggle(a, .Clip, .Copy)}
 	zoom_in := key_pressed(a, .Equal) || key_pressed(a, .Equal, {.Shift}) || key_pressed(a, .Numpad_Add)
 	if zoom_in {timeline_zoom(a, TIMELINE_BUTTON_ZOOM, viewer_position_secs(a))}
 	if key_pressed(a, .Minus) || key_pressed(a, .Numpad_Subtract) {
@@ -84,9 +87,12 @@ shortcuts_frame :: proc(a: ^App) {
 	}
 }
 
-// Seeks the buffer `delta_ms` from the playhead.
+// Seeks the buffer `delta_ms` from the playhead; in fullscreen the timeline comes out briefly to show where.
 shortcuts_seek_by :: proc(a: ^App, delta_ms: i64) {
-	if ms, ok := viewer_current_ms(a); ok {viewer_seek_ms(a, ms + delta_ms)}
+	if ms, ok := viewer_current_ms(a); ok {
+		viewer_seek_ms(a, ms + delta_ms)
+		fullscreen_flash(a, .Bottom)
+	}
 }
 
 // Seeks before the next (`dir` 1) or previous (-1) event the timeline shows, counted from

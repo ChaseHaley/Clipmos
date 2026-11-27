@@ -126,6 +126,8 @@ Viewer :: struct {
 	// when it last moved: resting there for config.cursor_hide_ms hides it (viewer_cursor_hidden).
 	hovered:            bool,
 	pointer_moved_at:   time.Tick,
+	// Play clip is playing the clip range: playback pauses at its end. Any seek or play change ends it.
+	playing_clip:       bool,
 }
 
 // A press that plays fast while held: whether it is down and since when, whether it has turned into fast
@@ -275,6 +277,9 @@ viewer_poll :: proc(a: ^App) {
 	if a.now_ms >= v.hold_until_ms && !p.state.seeking && p.state.loaded {
 		v.position_ms = viewer_parts_ms(v.parts[:], p.state.time_pos)
 		v.has_position = true
+	}
+	if v.playing_clip && v.playing && v.has_position && range_valid(a) && v.position_ms >= a.buf.out_ms {
+		viewer_set_playing(a, false)
 	}
 	if _, kept := viewer_parts_secs(desired, v.position_ms); !kept {
 		// The playhead's segment was pruned or deleted: move to where the buffer now continues (E1).
@@ -473,6 +478,7 @@ viewer_seek_ms :: proc(a: ^App, ms: i64, exact := true) {
 		return
 	}
 	timeline_follow(a)
+	v.playing_clip = false
 	target := a.track.items[item].start_ms + i64(math.round(offset * 1000))
 	v.position_ms, v.has_position = target, true
 	v.load_failed = false
@@ -512,8 +518,18 @@ viewer_playing :: proc(a: ^App) -> bool {
 	return a.viewer.playing
 }
 
+// Plays or pauses; in fullscreen a pause brings the timeline out briefly.
 viewer_toggle_play :: proc(a: ^App) {
 	viewer_set_playing(a, !a.viewer.playing)
+	if !a.viewer.playing {fullscreen_flash(a, .Bottom)}
+}
+
+// Plays the clip range from its start, pausing at its end.
+viewer_play_clip :: proc(a: ^App) {
+	if !range_valid(a) {return}
+	viewer_seek_ms(a, a.buf.in_ms)
+	viewer_set_playing(a, true)
+	a.viewer.playing_clip = true
 }
 
 // viewer_set_playing plays or pauses. Playing at the end of a clip preview starts it over; playing at the
@@ -525,6 +541,7 @@ viewer_set_playing :: proc(a: ^App, playing: bool) {
 		return
 	}
 	if playing && !v.playing {timeline_follow(a)}
+	v.playing_clip = false
 	v.playing = playing
 	v.load_failed = false
 	if !v.player_ready || v.source == .None {
@@ -571,8 +588,10 @@ viewer_muted :: proc(a: ^App) -> bool {
 }
 
 // viewer_set_volume sets the buffer playback volume (clamped to 0-100); a level above 0 also unmutes. The
-// config is saved shortly after the last change.
+// config is saved shortly after the last change. In fullscreen the timeline comes out briefly to show the
+// level, also when it is already at the end it was pushed towards.
 viewer_set_volume :: proc(a: ^App, volume: int) {
+	fullscreen_flash(a, .Bottom)
 	level := clamp(volume, 0, 100)
 	if level == a.config.buffer_volume && !(level > 0 && a.config.buffer_muted) {
 		return
@@ -586,6 +605,7 @@ viewer_set_volume :: proc(a: ^App, volume: int) {
 }
 
 viewer_set_muted :: proc(a: ^App, muted: bool) {
+	fullscreen_flash(a, .Bottom)
 	if a.config.buffer_muted == muted {
 		return
 	}

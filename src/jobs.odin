@@ -67,9 +67,9 @@ Jobs :: struct {
 
 /*
 What an export needs from the UI, captured when the user asks for it, so edits made while it waits for
-OBS do not change what is exported. Strings, parts and audio clips (with their paths) are owned. A copy
-goes to the clipboard folder and must fit `limit_bytes` (0 = any size); a save is compressed at
-`compression`.
+OBS do not change what is exported. Strings, parts and audio clips (with their paths) are owned. It is
+compressed at `compression`; a copy goes to the clipboard folder and must fit `limit_bytes` (0 = any
+size).
 */
 Jobs_Plan :: struct {
 	kind:        Job_Kind,
@@ -207,33 +207,28 @@ jobs_poll :: proc(a: ^App) {
 	clear(&j.batch)
 }
 
-// Saves, or copies to the clipboard, the Buffer's clip range (E19), named by the time it is saved.
-jobs_export_clip :: proc(a: ^App, target: Export_Target) {
+// Saves, or copies to the clipboard, the Buffer's clip range (E19) at `compression`, named by the time it is
+// saved.
+jobs_export_clip :: proc(a: ^App, target: Export_Target, compression: export.Compression) {
 	if a.jobs.busy {return}
 	if !range_valid(a) {
 		notify(a, .Info, "Set Start clip & End clip first")
 		return
 	}
-	plan := jobs_plan_make(a, .Export_Clip, target, "")
-	append(&plan.parts, export.Part{start_ms = a.buf.in_ms, end_ms = a.buf.out_ms, speed = 1, volume = 1})
+	plan := jobs_plan_make(a, .Export_Clip, target, "", compression)
+	append(&plan.parts, jobs_clip_part(a))
 	jobs_start(a, plan)
 }
 
-// Saves, or copies to the clipboard, the Editor's clips under its title, with its audio tracks; clips whose
-// footage left the buffer are skipped.
-jobs_export_editor :: proc(a: ^App, target: Export_Target) {
+// Saves, or copies to the clipboard, the Editor's clips under its title at `compression`, with its audio
+// tracks; clips whose footage left the buffer are skipped.
+jobs_export_editor :: proc(a: ^App, target: Export_Target, compression: export.Compression) {
 	if a.jobs.busy {return}
 	if len(a.montage.parts) == 0 {
 		notify(a, .Info, "Add clips to the Editor first")
 		return
 	}
-	segments := services_segments(a)
-	covered := make([]bool, len(a.montage.parts), context.temp_allocator)
-	skipped := 0
-	for part, i in a.montage.parts {
-		covered[i] = montage.part_covered(part, segments)
-		if !covered[i] {skipped += 1}
-	}
+	covered, skipped := jobs_editor_covered(a)
 	if skipped == len(a.montage.parts) {
 		verb := jobs_verb(target)
 		notify(a, .Error, fmt.tprintf("%s failed: the Editor's footage is no longer in the buffer", verb))
@@ -242,28 +237,87 @@ jobs_export_editor :: proc(a: ^App, target: Export_Target) {
 	if skipped > 0 {
 		notify(a, .Info, fmt.tprintf("Skipping %d Editor clip(s): footage pruned", skipped))
 	}
-	plan := jobs_plan_make(a, .Export_Montage, target, a.montage.title)
+	plan := jobs_plan_make(a, .Export_Montage, target, a.montage.title, compression)
 	plan.parts = montage.to_export_parts(a.montage, covered)
 	plan.audio = montage.to_export_audio(a.montage, covered)
 	for &clip in plan.audio {clip.path = strings.clone(clip.path)}
 	jobs_start(a, plan)
 }
 
-// A plan of `kind` for `target`: into the clipboard folder within the copy limit, or into the clips folder
-// at the chosen quality.
+// What an export starts from: the Buffer's clip range or the Editor's clips.
+Export_Source :: enum {
+	Clip,
+	Editor,
+}
+
+// The bytes an export of `source` to `target` is expected to come out at, per compression (estimate_size),
+// within the copy limit for a copy; zeros when there is nothing to export.
+jobs_export_sizes :: proc(
+	a: ^App,
+	source: Export_Source,
+	target: Export_Target,
+) -> (
+	sizes: [export.Compression]i64,
+) {
+	req := export.Montage_Request {
+		segments = services_segments(a),
+	}
+	clip := [1]export.Part{jobs_clip_part(a)}
+	switch source {
+	case .Clip:
+		if !range_valid(a) {return}
+		req.parts = clip[:]
+	case .Editor:
+		covered, _ := jobs_editor_covered(a)
+		req.parts = montage.to_export_parts(a.montage, covered, context.temp_allocator)[:]
+	}
+	limit := jobs_copy_limit(a) if target == .Copy else 0
+	for c in export.Compression {sizes[c] = export.estimate_size(req, c, limit)}
+	return
+}
+
+// The Buffer's clip range as an export part.
 @(private = "file")
-jobs_plan_make :: proc(a: ^App, kind: Job_Kind, target: Export_Target, title: string) -> Jobs_Plan {
+jobs_clip_part :: proc(a: ^App) -> export.Part {
+	return {start_ms = a.buf.in_ms, end_ms = a.buf.out_ms, speed = 1, volume = 1}
+}
+
+// Which of the Editor's clips still have their footage in the buffer, temp-allocated, and how many do not.
+@(private = "file")
+jobs_editor_covered :: proc(a: ^App) -> (covered: []bool, skipped: int) {
+	segments := services_segments(a)
+	covered = make([]bool, len(a.montage.parts), context.temp_allocator)
+	for part, i in a.montage.parts {
+		covered[i] = montage.part_covered(part, segments)
+		if !covered[i] {skipped += 1}
+	}
+	return
+}
+
+// The most bytes a copy for the clipboard may take.
+@(private = "file")
+jobs_copy_limit :: proc(a: ^App) -> i64 {
+	return i64(a.config.copy_limit_mb) * 1_000_000
+}
+
+// A plan of `kind` for `target` at `compression`: into the clipboard folder within the copy limit, or into
+// the clips folder.
+@(private = "file")
+jobs_plan_make :: proc(
+	a: ^App,
+	kind: Job_Kind,
+	target: Export_Target,
+	title: string,
+	compression: export.Compression,
+) -> Jobs_Plan {
 	plan := Jobs_Plan {
-		kind      = kind,
-		target    = target,
-		clips_dir = strings.clone(target == .Copy ? a.paths.clipboard_dir : a.config.clips_dir),
-		title     = strings.clone(title),
+		kind        = kind,
+		target      = target,
+		clips_dir   = strings.clone(target == .Copy ? a.paths.clipboard_dir : a.config.clips_dir),
+		title       = strings.clone(title),
+		compression = compression,
 	}
-	if target == .Copy {
-		plan.limit_bytes = i64(a.config.copy_limit_mb) * 1_000_000
-	} else {
-		plan.compression = a.export_quality.compression
-	}
+	if target == .Copy {plan.limit_bytes = jobs_copy_limit(a)}
 	return plan
 }
 
@@ -550,7 +604,8 @@ jobs_execute :: proc(w: ^Jobs_Worker, request: ^Jobs_Request) -> Jobs_Done {
 				audio     = plan.audio[:],
 			}
 			options := export.Montage_Options {
-				fallback = clip ? "clip" : "montage",
+				compression = plan.compression,
+				fallback    = clip ? "clip" : "montage",
 			}
 			result = export.export_share(req, plan.limit_bytes, options, jobs_progress, w, &w.cancel)
 		case plan.kind == .Export_Clip:

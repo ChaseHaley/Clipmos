@@ -29,12 +29,12 @@ FIT_HEIGHTS :: [3]int{1080, 720, 480}
 
 /*
 Exports `req` for sharing into req.clips_dir, at most `limit_bytes` big (0 = any size); a clip is a
-one-part montage at 1x. `options` are passed on with their bitrates set here. A copy whose footage
-is expected to fit is exported as Save would, lossless when it can be. One that is not expected to,
-or that came out too big, is re-encoded at the average bitrate that fits, and once more lower if the
-encoder overshot. A copy so long that its video bitrate would fall under SHARE_MIN_VIDEO_KBPS is
-refused. Blocks until done; `progress` and `cancel` may be nil. The Result's strings are allocated
-with `allocator`.
+one-part montage at 1x. `options` are passed on with their bitrates set here. A copy expected to fit at
+options.compression (estimate_size) is exported as Save would, lossless when it can be. One that is not
+expected to, or that came out too big, is re-encoded at the average bitrate that fits, and once more
+lower if the encoder overshot. A copy so long that its video bitrate would fall under
+SHARE_MIN_VIDEO_KBPS is refused. Blocks until done; `progress` and `cancel` may be nil. The Result's
+strings are allocated with `allocator`.
 */
 export_share :: proc(
 	req: Montage_Request,
@@ -46,8 +46,8 @@ export_share :: proc(
 	allocator := context.allocator,
 ) -> Result {
 	if limit_bytes <= 0 {return export_montage_with(req, options, progress, user, cancel, allocator)}
-	secs, footage_bytes := share_measure(req)
-	if footage_bytes <= f64(limit_bytes) {
+	secs, _ := share_measure(req)
+	if estimate_size(req, options.compression) <= limit_bytes {
 		r := export_montage_with(req, options, progress, user, cancel, allocator)
 		if !r.ok || r.saved.size <= limit_bytes {return r}
 		share_discard(&r, allocator)
@@ -117,6 +117,23 @@ share_measure :: proc(req: Montage_Request) -> (secs, bytes: f64) {
 		}
 	}
 	return
+}
+
+/*
+The bytes `req` is expected to come out at, exported at `c` and, for a copy, within `limit_bytes` (0 =
+any size). At Original it is the recorded footage's (share_measure): a stream copy, or a re-encode near
+the source's rate. A lower compression stays under its preset's video and audio bitrate caps, so it is
+the footage's or the caps', whichever is less. A copy expected to be larger than its limit is
+re-encoded to fit, coming out near SHARE_HEADROOM of it. Audio clips are not counted.
+*/
+estimate_size :: proc(req: Montage_Request, c: Compression, limit_bytes: i64 = 0) -> i64 {
+	secs, bytes := share_measure(req)
+	if c != .Original {
+		preset := compression_preset(c)
+		bytes = min(bytes, f64(preset.max_kbps + preset.audio_kbps) * 1000 / 8 * secs)
+	}
+	if limit_bytes > 0 && bytes > f64(limit_bytes) {bytes = f64(limit_bytes) * SHARE_HEADROOM}
+	return i64(bytes)
 }
 
 // The video and audio bitrates in kbit/s that make `secs` of output SHARE_HEADROOM of `limit_bytes`.
