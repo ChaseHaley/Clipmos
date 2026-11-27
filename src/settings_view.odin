@@ -6,6 +6,7 @@ import "core:os"
 import "core:strconv"
 import "core:strings"
 import "clipmos:config"
+import "clipmos:events"
 import "clipmos:obs"
 import "clipmos:startup"
 import "cosmos:platform"
@@ -28,6 +29,7 @@ SETTINGS_LABEL_H :: 16
 SETTINGS_LABEL_GAP :: 4
 SETTINGS_CONTROL_H :: 28
 SETTINGS_CHECK_H :: 22
+SETTINGS_CHIP_H :: 24
 SETTINGS_BUTTON_GAP :: 8
 // The Hide Cursor slider's step in seconds.
 SETTINGS_CURSOR_HIDE_STEP :: 0.25
@@ -69,6 +71,8 @@ Settings_View :: struct {
 	cursor_hide:        f64,
 	// How long a key or button brings the fullscreen timeline out for, in seconds.
 	fullscreen_flash:   f64,
+	// The event categories H and L pass over (config.jump_skipped_event_categories).
+	jump_skipped:       events.Hidden,
 	watched_games:      Field,
 	games_menu:       Games_Menu,
 	auto_stop_delay:  Field,
@@ -124,6 +128,7 @@ settings_open :: proc(a: ^App) {
 	s.glass_frost = f64(c.glass_frost)
 	s.cursor_hide = f64(c.cursor_hide_ms) / 1000
 	s.fullscreen_flash = f64(c.fullscreen_flash_ms) / 1000
+	s.jump_skipped = events.hidden_from_names(c.jump_skipped_event_categories[:])
 	field_set(&s.watched_games, strings.join(c.watched_games[:], ", ", context.temp_allocator))
 	field_set(&s.auto_stop_delay, fmt.tprintf("%d", c.auto_stop_delay_secs))
 	field_set(&s.multikill_window, fmt.tprintf("%d", c.multikill_window_secs))
@@ -344,6 +349,7 @@ settings_form :: proc(a: ^App, r: Rect, submit: ^bool) {
 		SETTINGS_FULLSCREEN_FLASH_STEP,
 		fmt.tprintf("%.1f s", s.fullscreen_flash),
 	)
+	settings_jump_field(a, &f)
 
 	settings_section(a, &f, "OBS")
 	settings_check(a, &f, "settings.obs_profile", "Use Clipmos OBS profile", &s.obs_profile)
@@ -441,6 +447,43 @@ SETTINGS_QUALITY_TIPS := [obs.Recording_Quality]string {
 	.High     = "Near-lossless detail for editing; the largest files.",
 	.Balanced = "Good detail with much smaller files.",
 	.Compact  = "The smallest files; fast motion looks softer.",
+}
+
+/*
+The event categories H and L jump to, as chips under their label, each lit unless the jump skips it. A
+skipped category is passed over while a lit one shows in the event filter; with none showing, H and L go
+to every event the filter shows (events.jump_hidden). The chips wrap when the form is too narrow.
+*/
+@(private = "file")
+settings_jump_field :: proc(a: ^App, f: ^Settings_Form) {
+	s := &a.settings
+	pal := palette(a)
+	labels := EVENT_CATEGORY_LABELS
+	gap, chip_h := dp(a, SETTINGS_BUTTON_GAP), dp(a, SETTINGS_CHIP_H)
+	// Laid out first, relative to the chips' top left, so the row is taken at its height.
+	chips: [events.Category]Rect
+	x, y: f32
+	for c in events.Category {
+		w := button_width(a, labels[c], .None, .Chip)
+		if x > 0 && x + w > f.width {x, y = 0, y + chip_h + gap}
+		chips[c] = {x, y, w, chip_h}
+		x += w + gap
+	}
+	label_h := dp(a, SETTINGS_LABEL_H)
+	r := settings_row(f, label_h + dp(a, SETTINGS_LABEL_GAP) + y + chip_h)
+	label_rect := Rect{r.x, r.y, r.width, label_h}
+	text(a, label_rect, "H and L jump to", .Small, pal.muted)
+	text(a, label_rect, "Else any shown event", .Small, pal.muted, .Right)
+	top := r.y + label_h + dp(a, SETTINGS_LABEL_GAP)
+	for c in events.Category {
+		chip := chips[c]
+		chip.x += r.x
+		chip.y += top
+		if button(a, id_of("settings.jump", int(c)), chip, labels[c], .Chip, selected = c not_in s.jump_skipped) {
+			s.jump_skipped ~= {c}
+			a.dirty = true
+		}
+	}
 }
 
 // Draws the Clipmos profile's recording quality as segment buttons under their label, which notes that Set
@@ -700,6 +743,11 @@ settings_save :: proc(a: ^App) {
 	c.glass_frost = int(math.round(s.glass_frost))
 	c.cursor_hide_ms = int(math.round(s.cursor_hide * 1000))
 	c.fullscreen_flash_ms = int(math.round(s.fullscreen_flash * 1000))
+	c.jump_skipped_event_categories = make([dynamic]string, context.temp_allocator)
+	category_names := events.CATEGORY_NAMES
+	for category in s.jump_skipped {
+		append(&c.jump_skipped_event_categories, category_names[category])
+	}
 	c.watched_games = make([dynamic]string, context.temp_allocator)
 	for name in strings.split(field_text(&s.watched_games), ",", context.temp_allocator) {
 		trimmed := strings.trim_space(name)

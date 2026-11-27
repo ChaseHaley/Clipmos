@@ -78,6 +78,8 @@ expect_same_config :: proc(t: ^testing.T, got, want: config.Config) {
 	testing.expect_value(t, got.auto_clip_bounds, want.auto_clip_bounds)
 	testing.expect_value(t, got.fullscreen_dock_pinned, want.fullscreen_dock_pinned)
 	expect_names(t, "hidden_event_categories", got.hidden_event_categories[:], want.hidden_event_categories[:])
+	jumps, want_jumps := got.jump_skipped_event_categories[:], want.jump_skipped_event_categories[:]
+	expect_names(t, "jump_skipped_event_categories", jumps, want_jumps)
 	testing.expect_value(t, got.appearance_style, want.appearance_style)
 	testing.expect_value(t, got.glass_accent, want.glass_accent)
 	testing.expect_value(t, got.ambient_brightness, want.ambient_brightness)
@@ -223,6 +225,7 @@ test_save_load_round_trip :: proc(t: ^testing.T) {
 	c.minimize_to_tray = false
 	c.fullscreen_dock_pinned = true
 	append(&c.hidden_event_categories, strings.clone("deaths"), strings.clone("rounds"))
+	append(&c.jump_skipped_event_categories, strings.clone("deaths"), strings.clone("bomb"))
 	delete(c.glass_accent, c.watched_games.allocator)
 	c.glass_accent = strings.clone("aurora")
 
@@ -596,6 +599,7 @@ test_saved_json_layout :: proc(t: ^testing.T) {
 			`  "auto_clip_bounds": true,`, "\n",
 			`  "fullscreen_dock_pinned": false,`, "\n",
 			`  "hidden_event_categories": [],`, "\n",
+			`  "jump_skipped_event_categories": [],`, "\n",
 			`  "appearance_style": "glassy",`, "\n",
 			`  "glass_accent": "vibrancy",`, "\n",
 			`  "ambient_brightness": 55,`, "\n",

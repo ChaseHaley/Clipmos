@@ -1,5 +1,7 @@
 package main
 
+import "clipmos:events"
+
 // How far the arrow keys (and the dock's skip buttons) seek, in milliseconds, without and with Shift.
 SEEK_STEP_MS :: 5000
 @(private = "file")
@@ -96,18 +98,21 @@ shortcuts_seek_by :: proc(a: ^App, delta_ms: i64) {
 }
 
 // Seeks before the next (`dir` 1) or previous (-1) event the timeline shows, counted from
-// viewer_event_anchor_ms, so repeated presses step through the events one by one.
+// viewer_event_anchor_ms, so repeated presses step through the events one by one. Categories the jump
+// skips in Settings are passed over while one it keeps shows (events.jump_hidden).
 @(private = "file")
 shortcuts_jump_event :: proc(a: ^App, dir: int) {
 	from, ok := viewer_event_anchor_ms(a)
 	if !ok {return}
 	items := a.track.items
 	first_ms, last_ms := items[0].start_ms, items[len(items) - 1].end_ms
+	skipped := events.hidden_from_names(a.config.jump_skipped_event_categories[:])
+	passed := events.jump_hidden(a.buf.hidden_events, skipped)
 	best: i64
 	found := false
 	for e in services_scoped_events(a) {
 		t := e.timestamp_ms
-		if e.kind == .Session_Change || t < first_ms || t > last_ms {continue}
+		if !events.filter_match(e.kind, passed) || t < first_ms || t > last_ms {continue}
 		ahead := t > from if dir > 0 else t < from
 		closer := !found || (t < best if dir > 0 else t > best)
 		if ahead && closer {best, found = t, true}

@@ -302,6 +302,22 @@ filters_tags_and_tiers :: proc(t: ^testing.T) {
 	testing.expect_value(t, events.kind_tier(.Smoke_Kill), events.Tier.Normal)
 }
 
+// H and L go to the shown categories the jump keeps, and to every shown one when it keeps none of them.
+@(test)
+jump_keeps_shown_categories_or_falls_back :: proc(t: ^testing.T) {
+	// The timeline shows kills, multikills, deaths and rounds; H and L keep kills and multikills.
+	hidden := events.Hidden{.Highlights, .Bomb, .Bookmarks}
+	skipped := events.HIDE_ALL &~ {.Kills, .Multikills}
+	testing.expect_value(t, events.jump_hidden(hidden, skipped), skipped)
+	// Kills alone shown of the kept ones: only kills.
+	testing.expect_value(t, events.jump_hidden(hidden | {.Multikills}, skipped), events.HIDE_ALL &~ {.Kills})
+	// Neither shown: every shown category, deaths and rounds.
+	no_kills := hidden | {.Kills, .Multikills}
+	testing.expect_value(t, events.jump_hidden(no_kills, skipped), no_kills)
+	// Nothing skipped: the filter alone.
+	testing.expect_value(t, events.jump_hidden(hidden, {}), hidden)
+}
+
 @(test)
 sessions_competitive_match_rounds_and_best_tags :: proc(t: ^testing.T) {
 	m, c := "de_mirage", "competitive"
