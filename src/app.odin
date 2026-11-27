@@ -106,6 +106,8 @@ App :: struct {
 	waveforms:        Waveform_Service,
 	services:         Services,
 	obs_setup:        Obs_Setup,
+	// The updater Update in the Clipmos menu runs (update.odin).
+	update:           App_Update,
 	// The wall clock at the start of the frame, in Unix milliseconds.
 	now_ms:           i64,
 	// UI.

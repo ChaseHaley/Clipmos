@@ -47,6 +47,7 @@ Topbar :: struct {
 
 @(private = "file")
 Topbar_Menu_Item :: enum {
+	Update,
 	Restart,
 	Quit,
 }
@@ -368,8 +369,9 @@ topbar_icon_draw :: proc(a: ^App, r: Rect) {
 }
 
 /*
-Draws the open app menu under the brand button: Restart, which quits and starts the installed Clipmos
-again, and Quit. A click chooses and closes; a press outside it (other than on the button, which toggles),
+Draws the open app menu under the brand button: Update, which installs the latest release while Clipmos runs
+(update.odin) and reads Updating… until it finishes; Restart, which quits and starts the installed Clipmos
+again; and Quit. A click chooses and closes; a press outside it (other than on the button, which toggles),
 Escape, a modal or the topbar going away closes it.
 */
 topbar_menu_draw :: proc(a: ^App) {
@@ -383,6 +385,7 @@ topbar_menu_draw :: proc(a: ^App) {
 	}
 	pal := palette(a)
 	labels := [Topbar_Menu_Item]string {
+		.Update  = update_running(a) ? "Updating…" : "Update",
 		.Restart = "Restart",
 		.Quit    = "Quit",
 	}
@@ -408,6 +411,8 @@ topbar_menu_draw :: proc(a: ^App) {
 		if hit.clicked {
 			tb.menu_open = false
 			switch item {
+			case .Update:
+				update_start(a)
 			case .Restart:
 				host.restart(&a.run)
 			case .Quit:

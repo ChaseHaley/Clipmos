@@ -284,6 +284,7 @@ app_destroy :: proc(a: ^App) {
 	if a.started {
 		services_destroy(a)
 		jobs_destroy(a)
+		update_destroy(a)
 		waveform_destroy(a)
 		editor_destroy(a)
 		settings_destroy(a)
@@ -383,6 +384,7 @@ app_tick :: proc(a: ^App, wait_frames := false) {
 	}
 	services_poll(a)
 	jobs_poll(a)
+	update_poll(a)
 	waveform_poll(a)
 	viewer_poll(a)
 	thumbnail_poll(a)

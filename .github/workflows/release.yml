@@ -1,0 +1,110 @@
+# Builds the Clipmos package on a GitHub-hosted runner from the pushed source. Every push gets an unsigned
+# package to download from the run; a v* tag, pushed by tools/release.ps1, also publishes it as a release.
+name: Release
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-2025
+    # Clipmos builds against the Cosmos checkout beside it, ../Cosmos.
+    defaults:
+      run:
+        working-directory: Clipmos
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: Clipmos
+          # build.ps1 names a tagged package after its tag, so the tags must be fetched.
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Clipmos has no Cosmos pin. A release tag's message names the Cosmos commit tools/release.ps1 checked
+      # it against; any other push builds against Cosmos main as it is now. The tag is fetched again as
+      # itself, so its message is there even if the checkout stored it as a lightweight tag.
+      - name: Find the Cosmos commit
+        id: cosmos
+        shell: pwsh
+        run: |
+          $ref = 'main'
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            git fetch --quiet --force --no-tags origin "refs/tags/${env:GITHUB_REF_NAME}:refs/tags/${env:GITHUB_REF_NAME}"
+            if ($LASTEXITCODE -ne 0) { throw "Cannot fetch the tag $env:GITHUB_REF_NAME." }
+            $message = @(git tag --list --format='%(contents)' $env:GITHUB_REF_NAME)
+            $ref = @($message | ForEach-Object { if ($_ -match '^Cosmos ([0-9a-f]{40})$') { $Matches[1] } })
+            if ($ref.Count -ne 1) { throw "The tag $env:GITHUB_REF_NAME names no Cosmos commit; tag releases with tools/release.ps1." }
+            $ref = $ref[0]
+          }
+          "ref=$ref" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ChaseHaley/Cosmos
+          ref: ${{ steps.cosmos.outputs.ref }}
+          path: Cosmos
+          persist-credentials: false
+
+      - name: Install Odin
+        shell: pwsh
+        run: ./tools/toolchain.ps1 -Destination "$env:RUNNER_TEMP/toolchain" -GitHubPath
+
+      - name: Package
+        shell: pwsh
+        # build.ps1 runs in its own process: in this one its last native command, such as an untagged
+        # git tag --points-at, would leave a nonzero $LASTEXITCODE that fails the step after a good build.
+        run: |
+          pwsh -NoProfile -File ./build.ps1 package
+          if ($LASTEXITCODE -ne 0) { throw 'build.ps1 package failed.' }
+          $archive = @(Get-ChildItem build -Filter 'Clipmos-*-windows-x64.zip')
+          if ($archive.Count -ne 1) { throw "Expected one package in build/, found $($archive.Count)." }
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $archive[0].Name -ne "Clipmos-$env:GITHUB_REF_NAME-windows-x64.zip") {
+            throw "The package $($archive[0].Name) does not carry the tag $env:GITHUB_REF_NAME."
+          }
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package
+          path: |
+            Clipmos/build/Clipmos-*-windows-x64.zip
+            Clipmos/build/Clipmos-*-windows-x64.zip.sha256
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The notes list commits since the previous tag.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package
+          path: dist
+
+      - name: Publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          $archive = "dist/Clipmos-$env:TAG-windows-x64.zip"
+          ./tools/release-notes.ps1 $env:TAG $archive dist/notes.md
+          # The web installer, releases/latest/download/install.ps1, is this copy pinned to this archive.
+          ./tools/release-installer.ps1 $env:TAG $archive dist/install.ps1
+          # Versions with a suffix, such as v1.0.0-beta.1, are prereleases.
+          $prerelease = @(if ($env:TAG -match '-') { '--prerelease' })
+          gh release create $env:TAG $archive "$archive.sha256" dist/install.ps1 --verify-tag `
+            --title "Clipmos $env:TAG" --notes-file dist/notes.md @prerelease

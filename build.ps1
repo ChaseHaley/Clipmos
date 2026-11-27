@@ -153,7 +153,9 @@ function Build-App([string] $Output = 'build/clipmos.exe', [switch] $AsRelease) 
     if ($outDir) { New-Item -ItemType Directory -Force $outDir | Out-Null }
     $opt = $Release -or $AsRelease
     [string[]] $mode = if ($opt) { @('-o:speed', '-subsystem:windows') } else { @('-debug', '-subsystem:console') }
-    Invoke-Odin build src "-out:$Output" @mode @flags @resource
+    # Update in the app's menu tells tools/update.ps1 which release runs. Literal single quotes keep the
+    # version a string in Odin, empty for a build that is not a release.
+    Invoke-Odin build src "-out:$Output" @mode @flags @resource "-define:CLIPMOS_VERSION='$version'"
     $dll = Install-Libmpv $PSScriptRoot
     $ffmpeg = Install-Ffmpeg $PSScriptRoot
     Copy-IfNewer (@(Get-Item -LiteralPath $dll) + (Get-FfmpegFiles $ffmpeg)) $outDir
@@ -173,14 +175,17 @@ function Build-Package {
     foreach ($file in Get-FfmpegFiles $ffmpeg) {
         Copy-Item -LiteralPath (Join-Path 'build/release' $file.Name) -Destination "$stage/$($file.Name)"
     }
-    # The GPL components above ship with their notices and license texts, and the exact FFmpeg build's
-    # configuration and library list, which the notices refer to.
+    # Clipmos's own MIT license, and the GPL components above with their notices and license texts and the
+    # exact FFmpeg build's configuration and library list, which the notices refer to.
+    Copy-Item -LiteralPath 'LICENSE' -Destination "$stage/LICENSE.txt"
     Copy-Item -LiteralPath 'THIRD_PARTY_NOTICES.txt' -Destination "$stage/THIRD_PARTY_NOTICES.txt"
     Copy-Item -LiteralPath 'licenses' -Destination "$stage/licenses" -Recurse
     Copy-Item -LiteralPath (Join-Path (Split-Path $ffmpeg) 'README.txt') -Destination "$stage/licenses/FFmpeg-build-README.txt"
     Copy-Item -LiteralPath 'tools/install.ps1' -Destination "$stage/install.ps1"
     Copy-Item -LiteralPath 'tools/Install Clipmos.cmd' -Destination "$stage/Install Clipmos.cmd"
     Copy-Item -LiteralPath 'tools/uninstall.ps1' -Destination "$stage/uninstall.ps1"
+    # Installed beside clipmos.exe, where Update in the app's menu runs it.
+    Copy-Item -LiteralPath 'tools/update.ps1' -Destination "$stage/update.ps1"
     [IO.File]::WriteAllText((Join-Path $PWD "$stage/build.txt"), "$buildId`r`n")
     # install.ps1 installs exactly what this list names, so the stage above is the one file list. The two
     # installer entry points stay in the package and are not installed.

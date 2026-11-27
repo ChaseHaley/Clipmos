@@ -4,7 +4,8 @@ Clipmos third-party notices
 Clipmos release packages include the third-party programs and libraries described below. Several of them
 are licensed under the GNU General Public License (GPL), and as built they are GPL version 3 or later, so a
 Clipmos release package as a whole is distributed under the terms of the GNU General Public License,
-version 3. Each component keeps its own copyright and license.
+version 3. Each component keeps its own copyright and license; Clipmos's own code is under the MIT License, in
+LICENSE.txt beside this file.
 
 License texts, in the licenses folder beside this file:
 

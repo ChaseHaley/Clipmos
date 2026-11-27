@@ -13,8 +13,9 @@ import "cosmos:render"
 import app "../../src"
 
 // Clipmos on the headless platform and WARP, on temporary folders without the recorder or the GSI server: the
-// brand button opens the app menu, Escape and a second click close it, and its Restart and Quit end the loop
-// as a restart and a quit. The open menu is captured to build/test/captures/topbar_menu.png for review.
+// brand button opens the app menu, Escape and a second click close it, its Update says a test build is not
+// installed and starts nothing, and its Restart and Quit end the loop as a restart and a quit. The open menu
+// is captured to build/test/captures/topbar_menu.png for review.
 
 @(private = "file")
 CAPTURES :: "build/test/captures"
@@ -56,17 +57,23 @@ run_menu :: proc(t: ^testing.T, root: string) {
 	key(a, .Escape)
 	testing.expect(t, !a.topbar.menu_open, "Escape did not close the menu")
 
-	// The rows sit under the brand: Restart, then Quit.
+	// The rows sit under the brand: Update, Restart, then Quit. A test build has no update.ps1 beside it.
 	pad, row_h := app.dp(a, 5), app.dp(a, 26)
 	first_row := brand.y + brand.height + app.dp(a, 4) + pad + row_h / 2
 	click(a, brand_at)
 	click(a, {brand.x + brand.width / 2, first_row})
+	testing.expect_value(t, a.overlays.toast_text, "Only an installed Clipmos updates itself")
+	testing.expect(t, a.update.run == nil, "Update started an updater in a build that is not installed")
+	testing.expect_value(t, a.run, host.Run.Running)
+
+	click(a, brand_at)
+	click(a, {brand.x + brand.width / 2, first_row + row_h})
 	testing.expect_value(t, a.run, host.Run.Restart)
 	testing.expect(t, !a.topbar.menu_open, "Restart left the menu open")
 
 	a.run = .Running
 	click(a, brand_at)
-	click(a, {brand.x + brand.width / 2, first_row + row_h})
+	click(a, {brand.x + brand.width / 2, first_row + 2 * row_h})
 	testing.expect_value(t, a.run, host.Run.Quit)
 }
 

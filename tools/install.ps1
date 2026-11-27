@@ -1,21 +1,28 @@
 # Installs or updates Clipmos for the current user at %LOCALAPPDATA%\Programs\Clipmos and creates a
-# Start menu shortcut that stays valid across versions (so you can pin it once).
-#
-# Run from an extracted release ZIP or from build/package/Clipmos (or via ./build.ps1 install). In an
-# extracted ZIP, double-clicking "Install Clipmos.cmd" runs this script without changing the execution policy.
+# Start menu shortcut that stays valid across versions (so you can pin it once). It installs from either of
+# two places:
+#   - an extracted release ZIP or build/package/Clipmos (./build.ps1 install): run this file, or double-click
+#     "Install Clipmos.cmd", which runs it without changing the execution policy;
+#   - the web: irm https://github.com/ChaseHaley/Clipmos/releases/latest/download/install.ps1 | iex
+#     The copy attached to each release names that release's ZIP and SHA-256 (tools/release-installer.ps1
+#     fills them in); it downloads the ZIP, refuses it unless the hash matches, and installs from it. That
+#     copy downloads however it runs: piped into iex, as a file, or from update.ps1 (Update in Clipmos's menu).
 # A running Clipmos keeps running the files it started with; restarting it starts the new ones.
+# Everything after the parameters runs inside one script block, so a download cut short fails to parse
+# rather than running part of the installer.
 [CmdletBinding()]
 param(
     # Override the install folder (defaults to %LOCALAPPDATA%\Programs\Clipmos).
     [string] $Destination = (Join-Path $env:LOCALAPPDATA 'Programs\Clipmos'),
 
-    # Override the Start menu shortcut path (defaults to the current user's Start menu Programs folder).
+    # Override the Start menu shortcut path (defaults to the current user's Start menu Programs folder); an
+    # empty path leaves the Start menu alone, as an update does.
     [string] $ShortcutPath = (Join-Path ([Environment]::GetFolderPath('Programs')) 'Clipmos.lnk')
 )
 
 & {
     $ErrorActionPreference = 'Stop'
-    # Reserved for future GitHub Release web installs (same pattern as AIODev).
+    # tools/release-installer.ps1 replaces these two lines in the copy it attaches to a release.
     $releaseArchiveUrl = ''
     $releaseSha256 = ''
 
