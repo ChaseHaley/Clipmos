@@ -153,7 +153,9 @@ function Build-App([string] $Output = 'build/clipmos.exe', [switch] $AsRelease) 
     if ($outDir) { New-Item -ItemType Directory -Force $outDir | Out-Null }
     $opt = $Release -or $AsRelease
     [string[]] $mode = if ($opt) { @('-o:speed', '-subsystem:windows') } else { @('-debug', '-subsystem:console') }
-    Invoke-Odin build src "-out:$Output" @mode @flags @resource
+    # Update in the app's menu tells tools/update.ps1 which release runs. Literal single quotes keep the
+    # version a string in Odin, empty for a build that is not a release.
+    Invoke-Odin build src "-out:$Output" @mode @flags @resource "-define:CLIPMOS_VERSION='$version'"
     $dll = Install-Libmpv $PSScriptRoot
     $ffmpeg = Install-Ffmpeg $PSScriptRoot
     Copy-IfNewer (@(Get-Item -LiteralPath $dll) + (Get-FfmpegFiles $ffmpeg)) $outDir
@@ -181,6 +183,8 @@ function Build-Package {
     Copy-Item -LiteralPath 'tools/install.ps1' -Destination "$stage/install.ps1"
     Copy-Item -LiteralPath 'tools/Install Clipmos.cmd' -Destination "$stage/Install Clipmos.cmd"
     Copy-Item -LiteralPath 'tools/uninstall.ps1' -Destination "$stage/uninstall.ps1"
+    # Installed beside clipmos.exe, where Update in the app's menu runs it.
+    Copy-Item -LiteralPath 'tools/update.ps1' -Destination "$stage/update.ps1"
     [IO.File]::WriteAllText((Join-Path $PWD "$stage/build.txt"), "$buildId`r`n")
     # install.ps1 installs exactly what this list names, so the stage above is the one file list. The two
     # installer entry points stay in the package and are not installed.

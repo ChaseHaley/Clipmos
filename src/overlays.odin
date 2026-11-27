@@ -22,10 +22,14 @@ Confirm_Delete_Sessions :: struct {
 	ids: []string,
 }
 
+// The confirmation that restarts Clipmos into the build an update installed (update.odin).
+Confirm_Restart :: struct {}
+
 // What a confirmed dialog does.
 Confirm_Action :: union {
 	Confirm_Clear_Buffer,
 	Confirm_Delete_Sessions,
+	Confirm_Restart,
 }
 
 // How long a toast shows.
@@ -80,8 +84,9 @@ notify :: proc(a: ^App, kind: Notice_Kind, text: string) {
 	a.dirty = true
 }
 
-// Asks before `action` runs: `message` above Cancel and a destructive `confirm_label` button. Copies the two
-// strings; takes ownership of the strings inside `action`. A question still open is dropped.
+// Asks before `action` runs: `message` above Cancel and the `confirm_label` button, destructive unless the
+// action is a restart. Copies the two strings; takes ownership of the strings inside `action`. A question
+// still open is dropped.
 confirm_open :: proc(a: ^App, message: string, confirm_label: string, action: Confirm_Action) {
 	confirm_release(a)
 	o := &a.overlays
@@ -138,8 +143,8 @@ CONFIRM_WIDTH :: 440
 @(private = "file")
 CONFIRM_BUTTON_GAP :: 8
 
-// The modal question over a scrim: its message, Cancel and the destructive confirm button. Escape cancels;
-// Enter confirms. The scrim takes the pointer from everything under it.
+// The modal question over a scrim: its message, Cancel and the confirm button. Escape cancels; Enter
+// confirms. The scrim takes the pointer from everything under it.
 @(private = "file")
 confirm_draw :: proc(a: ^App) {
 	o := &a.overlays
@@ -165,12 +170,15 @@ confirm_draw :: proc(a: ^App) {
 	body := Rect{panel.x + padding, panel.y + padding, body_width, body_height}
 	_ = text_wrap(a, body, o.confirm_text, .Body, a.colors.text)
 	row := Rect{panel.x + padding, panel.y + height - padding - button_height, body_width, button_height}
-	confirm_width := button_width(a, o.confirm_label, .None, .Danger)
+	// Restarting into an update deletes nothing, so it is the primary action; the other questions delete.
+	_, restart := o.confirm.(Confirm_Restart)
+	kind := Button_Kind.Primary if restart else .Danger
+	confirm_width := button_width(a, o.confirm_label, .None, kind)
 	confirm_rect := cut_right(&row, confirm_width)
 	_ = cut_right(&row, dp(a, CONFIRM_BUTTON_GAP))
 	cancel_rect := cut_right(&row, button_width(a, "Cancel"))
 	cancel := button(a, id_of("confirm.cancel"), cancel_rect, "Cancel")
-	accept := button(a, id_of("confirm.accept"), confirm_rect, o.confirm_label, .Danger)
+	accept := button(a, id_of("confirm.accept"), confirm_rect, o.confirm_label, kind)
 	if key_pressed(a, .Escape) {cancel = true}
 	if key_pressed(a, .Enter) || key_pressed(a, .Numpad_Enter) {accept = true}
 	switch {
@@ -190,6 +198,8 @@ confirm_run :: proc(a: ^App) {
 		services_clear_buffer(a)
 	case Confirm_Delete_Sessions:
 		services_delete_sessions(a, v.ids)
+	case Confirm_Restart:
+		host.restart(&a.run)
 	}
 	confirm_release(a)
 }
