@@ -14,9 +14,6 @@ import "cosmos:ui"
 // How long a panel slides in or out.
 @(private = "file")
 FULLSCREEN_SLIDE :: 150 * time.Millisecond
-// How long fullscreen_flash brings a panel out for.
-@(private = "file")
-FULLSCREEN_FLASH :: time.Second
 // The space around and between the islands in DIPs: the dock's own padding, so every island sits as far
 // from the screen's edges as the dock does.
 @(private = "file")
@@ -81,16 +78,18 @@ app_toggle_fullscreen :: proc(a: ^App) {
 }
 
 /*
-Brings `panel` out for FULLSCREEN_FLASH in fullscreen, as after a pause, a volume change or a skip (the
-dock) and Add to Editor (the right rail). The pointer entering the panel's area ends the flash, so the panel
-then goes as soon as the pointer leaves, as usual. A pinned dock has nothing to show.
+Brings `panel` out in fullscreen for the Settings' fullscreen timeline duration, as after play or pause, a
+volume change or a skip (the dock) and Add to Editor (the right rail). The pointer entering the panel's area
+ends the flash, so the panel then goes as soon as the pointer leaves, as usual. A pinned dock has nothing
+to show.
 */
 fullscreen_flash :: proc(a: ^App, panel: Fullscreen_Panel) {
 	f := &a.fullscreen
 	if !f.on || (panel == .Bottom && fullscreen_dock_pinned(a)) {return}
 	if !f.shown[panel] {f.flash_only[panel] = true}
 	f.flashing[panel] = true
-	f.flash_until[panel] = time.tick_add(a.ui.now, FULLSCREEN_FLASH)
+	duration := time.Duration(a.config.fullscreen_flash_ms) * time.Millisecond
+	f.flash_until[panel] = time.tick_add(a.ui.now, duration)
 	a.dirty = true
 }
 

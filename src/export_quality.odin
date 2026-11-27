@@ -2,8 +2,8 @@ package main
 
 // The quality popup the Copy and Export buttons of the dock and the Editor open: the export package's
 // compressions, each with what it does and the size the export is expected to come out at; choosing one
-// starts the export at it. The last choice is highlighted when the popup next opens; every launch starts at
-// Original (lossless).
+// starts the export at it. For a copy, a quality expected to exceed the clipboard limit is disabled. The last
+// choice is highlighted when the popup next opens; every launch starts at Original (lossless).
 
 import "core:fmt"
 import "core:math"
@@ -15,7 +15,8 @@ The popup: open for an export of `source` to `target`, above `anchor`, the butto
 reports itself every frame it draws (`seen`); a button no longer drawn closes the popup, except on the
 frame it opened (`fresh`), when a shortcut may open it before a hidden fullscreen dock draws its button.
 `highlight` is the row the pointer or the arrow keys are on, `sizes` the estimates taken when it opened,
-and `compression` the quality last exported at.
+`limit` the most a copy may take (0 for any size, and for a save), and `compression` the quality last
+exported at.
 */
 Export_Quality :: struct {
 	compression: export.Compression,
@@ -24,6 +25,7 @@ Export_Quality :: struct {
 	target:      Export_Target,
 	highlight:   export.Compression,
 	sizes:       [export.Compression]i64,
+	limit:       i64,
 	anchor:      Rect,
 	seen:        bool,
 	fresh:       bool,
@@ -39,8 +41,10 @@ export_quality_toggle :: proc(a: ^App, source: Export_Source, target: Export_Tar
 	timeline_menu_close(a)
 	a.topbar.menu_open = false
 	q.open, q.source, q.target = true, source, target
+	q.sizes = jobs_export_sizes(a, source)
+	q.limit = jobs_copy_limit(a) if target == .Copy else 0
 	q.highlight = q.compression
-	q.sizes = jobs_export_sizes(a, source, target)
+	if !export_quality_allowed(q^, q.highlight) {export_quality_step(q, 1)}
 	q.fresh = true
 	a.dirty = true
 }
@@ -60,8 +64,9 @@ export_quality_anchor :: proc(a: ^App, source: Export_Source, target: Export_Tar
 /*
 Draws the open popup over everything, above its button (below it when there is no room above): every
 compression with what it does and the expected size. A click or Enter exports at the highlighted one and
-closes; Up and Down move the highlight. A press outside it (other than on the button, which toggles),
-Escape, a modal or the button going away closes it.
+closes; Up and Down move the highlight over the allowed ones. A quality too large to copy is greyed out,
+and its tooltip says so. A press outside it (other than on the button, which toggles), Escape, a modal or
+the button going away closes it.
 */
 export_quality_popup_draw :: proc(a: ^App) {
 	q := &a.export_quality
@@ -77,12 +82,10 @@ export_quality_popup_draw :: proc(a: ^App) {
 		a.dirty = true
 		return
 	}
-	if key_pressed(a, .Arrow_Up) {q.highlight = export.Compression(max(int(q.highlight) - 1, 0))}
-	if key_pressed(a, .Arrow_Down) {
-		q.highlight = export.Compression(min(int(q.highlight) + 1, len(export.Compression) - 1))
-	}
+	if key_pressed(a, .Arrow_Up) {export_quality_step(q, -1)}
+	if key_pressed(a, .Arrow_Down) {export_quality_step(q, 1)}
 	if key_pressed(a, .Enter) || key_pressed(a, .Numpad_Enter) {
-		export_quality_choose(a, q.highlight)
+		if export_quality_allowed(q^, q.highlight) {export_quality_choose(a, q.highlight)}
 		return
 	}
 	pal := palette(a)
@@ -107,16 +110,24 @@ export_quality_popup_draw :: proc(a: ^App) {
 	body := rect_inset(panel, pad, pad)
 	for c in export.Compression {
 		row := cut_top(&body, row_h)
-		hit := interact(a, id_of("export_quality.item", int(c)), row, .Hand)
-		if hit.hovered {q.highlight = c}
-		if c == q.highlight {
+		allowed := export_quality_allowed(q^, c)
+		id := id_of("export_quality.item", int(c))
+		hit := interact(a, id, row, .Hand if allowed else .Arrow)
+		if hit.hovered && allowed {q.highlight = c}
+		if hit.hovered && !allowed {
+			tooltip_set(a, id, row, fmt.tprintf("The clip is too large to copy (clipboard limit: %d MB)",
+				q.limit / 1_000_000))
+		}
+		if c == q.highlight && allowed {
 			fill(a, row, pal.selection, ui.pill_radius(row))
 		}
+		ink := pal.text if allowed else pal.muted
+		hint_ink := pal.muted if allowed else rail_alpha(pal.muted, 0.6)
 		content := rect_inset(row, inset, 0)
-		text(a, cut_left(&content, name_w + gap), export_quality_label(c), .Body, pal.text)
-		text(a, cut_right(&content, size_w), export_quality_size(q.sizes[c]), .Small, pal.text, .Right)
-		text(a, content, export_quality_hint(c), .Small, pal.muted)
-		if hit.clicked {
+		text(a, cut_left(&content, name_w + gap), export_quality_label(c), .Body, ink)
+		text(a, cut_right(&content, size_w), export_quality_size(q.sizes[c]), .Small, ink, .Right)
+		text(a, content, export_quality_hint(c), .Small, hint_ink)
+		if hit.clicked && allowed {
 			export_quality_choose(a, c)
 			return
 		}
@@ -137,6 +148,24 @@ export_quality_choose :: proc(a: ^App, c: export.Compression) {
 		jobs_export_clip(a, q.target, c)
 	case .Editor:
 		jobs_export_editor(a, q.target, c)
+	}
+}
+
+// Whether the popup offers `c`: anything for a save, and for a copy a quality expected to fit the limit.
+@(private = "file")
+export_quality_allowed :: proc(q: Export_Quality, c: export.Compression) -> bool {
+	return q.limit <= 0 || q.sizes[c] <= q.limit
+}
+
+// Moves the highlight `dir` rows (-1 up, 1 down) to the next allowed quality; it stays when there is none.
+@(private = "file")
+export_quality_step :: proc(q: ^Export_Quality, dir: int) {
+	for i := int(q.highlight) + dir; i >= 0 && i < len(export.Compression); i += dir {
+		c := export.Compression(i)
+		if export_quality_allowed(q^, c) {
+			q.highlight = c
+			return
+		}
 	}
 }
 

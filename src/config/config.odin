@@ -43,6 +43,8 @@ DEFAULT_AMBIENT_SOFTNESS :: 100
 DEFAULT_GLASS_FROST :: 35
 // How long the pointer rests over the Buffer view's video before it hides, in milliseconds; 0 never hides it.
 DEFAULT_CURSOR_HIDE_MS :: 2000
+// How long a pause, a volume change, a skip or Add to Editor brings a fullscreen panel out for, in ms.
+DEFAULT_FULLSCREEN_FLASH_MS :: 3000
 // The game watched when the list is left empty.
 DEFAULT_WATCHED_GAME :: "cs2.exe"
 
@@ -74,6 +76,8 @@ GLASS_FROST_MIN :: 10
 GLASS_FROST_MAX :: 100
 CURSOR_HIDE_MS_MIN :: 0
 CURSOR_HIDE_MS_MAX :: 2000
+FULLSCREEN_FLASH_MS_MIN :: 1000
+FULLSCREEN_FLASH_MS_MAX :: 10_000
 
 // The settings. Field order is the key order of config.json. Every string and both lists are allocated with
 // the allocator watched_games carries, which config_destroy frees them with.
@@ -129,6 +133,9 @@ Config :: struct {
 	// How long the pointer rests over the Buffer view's video, windowed or fullscreen, before it hides, in
 	// milliseconds; 0 never hides it.
 	cursor_hide_ms:          int,
+	// How long a pause, a volume change, a skip or Add to Editor brings the fullscreen timeline (or, for Add to
+	// Editor, the right rail) out for, in milliseconds.
+	fullscreen_flash_ms:     int,
 }
 
 // The default settings; the buffer and clips folders sit under paths.videos_root.
@@ -166,6 +173,7 @@ config_default :: proc(paths: Paths, allocator := context.allocator) -> Config {
 		ambient_softness = DEFAULT_AMBIENT_SOFTNESS,
 		glass_frost = DEFAULT_GLASS_FROST,
 		cursor_hide_ms = DEFAULT_CURSOR_HIDE_MS,
+		fullscreen_flash_ms = DEFAULT_FULLSCREEN_FLASH_MS,
 	}
 	append(&c.watched_games, strings.clone(DEFAULT_WATCHED_GAME, allocator))
 	return c
@@ -229,6 +237,7 @@ config_clamp :: proc(c: ^Config) {
 	c.ambient_softness = clamp(c.ambient_softness, AMBIENT_SOFTNESS_MIN, AMBIENT_SOFTNESS_MAX)
 	c.glass_frost = clamp(c.glass_frost, GLASS_FROST_MIN, GLASS_FROST_MAX)
 	c.cursor_hide_ms = clamp(c.cursor_hide_ms, CURSOR_HIDE_MS_MIN, CURSOR_HIDE_MS_MAX)
+	c.fullscreen_flash_ms = clamp(c.fullscreen_flash_ms, FULLSCREEN_FLASH_MS_MIN, FULLSCREEN_FLASH_MS_MAX)
 	if c.appearance_style != STYLE_GLASSY && c.appearance_style != STYLE_OPAQUE {
 		delete(c.appearance_style, c.watched_games.allocator)
 		c.appearance_style = strings.clone(DEFAULT_APPEARANCE_STYLE, c.watched_games.allocator)
@@ -402,6 +411,7 @@ decode :: proc(text: string, c: ^Config, allocator: runtime.Allocator) -> bool {
 	read_int(object, "ambient_softness", &c.ambient_softness, COUNT_FIELD_MAX) or_return
 	read_int(object, "glass_frost", &c.glass_frost, COUNT_FIELD_MAX) or_return
 	read_int(object, "cursor_hide_ms", &c.cursor_hide_ms, COUNT_FIELD_MAX) or_return
+	read_int(object, "fullscreen_flash_ms", &c.fullscreen_flash_ms, COUNT_FIELD_MAX) or_return
 	return true
 }
 
@@ -556,6 +566,8 @@ encode :: proc(c: Config, allocator: runtime.Allocator) -> string {
 	strings.write_int(&b, c.glass_frost)
 	write_key(&b, "cursor_hide_ms", first = false)
 	strings.write_int(&b, c.cursor_hide_ms)
+	write_key(&b, "fullscreen_flash_ms", first = false)
+	strings.write_int(&b, c.fullscreen_flash_ms)
 	strings.write_string(&b, "\n}")
 	return strings.to_string(b)
 }

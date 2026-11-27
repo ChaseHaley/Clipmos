@@ -31,6 +31,8 @@ SETTINGS_CHECK_H :: 22
 SETTINGS_BUTTON_GAP :: 8
 // The Hide Cursor slider's step in seconds.
 SETTINGS_CURSOR_HIDE_STEP :: 0.25
+// The fullscreen timeline duration slider's step in seconds.
+SETTINGS_FULLSCREEN_FLASH_STEP :: 0.5
 
 // Which path field a running file dialog fills.
 Settings_Pick_Target :: enum {
@@ -65,6 +67,8 @@ Settings_View :: struct {
 	glass_frost:        f64,
 	// Hide Cursor Over Video, in seconds.
 	cursor_hide:        f64,
+	// How long a key or button brings the fullscreen timeline out for, in seconds.
+	fullscreen_flash:   f64,
 	watched_games:      Field,
 	games_menu:       Games_Menu,
 	auto_stop_delay:  Field,
@@ -119,6 +123,7 @@ settings_open :: proc(a: ^App) {
 	s.ambient_softness = f64(c.ambient_softness)
 	s.glass_frost = f64(c.glass_frost)
 	s.cursor_hide = f64(c.cursor_hide_ms) / 1000
+	s.fullscreen_flash = f64(c.fullscreen_flash_ms) / 1000
 	field_set(&s.watched_games, strings.join(c.watched_games[:], ", ", context.temp_allocator))
 	field_set(&s.auto_stop_delay, fmt.tprintf("%d", c.auto_stop_delay_secs))
 	field_set(&s.multikill_window, fmt.tprintf("%d", c.multikill_window_secs))
@@ -327,6 +332,17 @@ settings_form :: proc(a: ^App, r: Rect, submit: ^bool) {
 		f64(config.CURSOR_HIDE_MS_MAX) / 1000,
 		SETTINGS_CURSOR_HIDE_STEP,
 		hide,
+	)
+	settings_slider(
+		a,
+		"settings.fullscreen_flash",
+		settings_row(&f, field_h),
+		"Show fullscreen timeline for",
+		&s.fullscreen_flash,
+		f64(config.FULLSCREEN_FLASH_MS_MIN) / 1000,
+		f64(config.FULLSCREEN_FLASH_MS_MAX) / 1000,
+		SETTINGS_FULLSCREEN_FLASH_STEP,
+		fmt.tprintf("%.1f s", s.fullscreen_flash),
 	)
 
 	settings_section(a, &f, "OBS")
@@ -683,6 +699,7 @@ settings_save :: proc(a: ^App) {
 	c.ambient_softness = int(math.round(s.ambient_softness))
 	c.glass_frost = int(math.round(s.glass_frost))
 	c.cursor_hide_ms = int(math.round(s.cursor_hide * 1000))
+	c.fullscreen_flash_ms = int(math.round(s.fullscreen_flash * 1000))
 	c.watched_games = make([dynamic]string, context.temp_allocator)
 	for name in strings.split(field_text(&s.watched_games), ",", context.temp_allocator) {
 		trimmed := strings.trim_space(name)

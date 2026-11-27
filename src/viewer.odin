@@ -518,10 +518,10 @@ viewer_playing :: proc(a: ^App) -> bool {
 	return a.viewer.playing
 }
 
-// Plays or pauses; in fullscreen a pause brings the timeline out briefly.
+// Plays or pauses; in fullscreen the timeline comes out briefly.
 viewer_toggle_play :: proc(a: ^App) {
 	viewer_set_playing(a, !a.viewer.playing)
-	if !a.viewer.playing {fullscreen_flash(a, .Bottom)}
+	fullscreen_flash(a, .Bottom)
 }
 
 // Plays the clip range from its start, pausing at its end.

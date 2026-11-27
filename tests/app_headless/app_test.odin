@@ -239,6 +239,7 @@ run_scenario :: proc(t: ^testing.T, root, media: string, scenario: Scenario) {
 		case .Clip_Marks:
 			clip_marks(t, a, name)
 			play_clip(t, a, name)
+			copy_too_large(t, a, name)
 			// The capture shows the quality popup over the dock, with each quality's expected size.
 			app.export_quality_toggle(a, .Clip, .Save)
 			pump(a, 3, nil)
@@ -975,7 +976,10 @@ fullscreen_panels :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	move(a, w / 2, h / 2)
 	testing.expectf(t, a.fullscreen.shown == {}, "%s: over the video, panels %v", name, a.fullscreen.shown)
 
-	// A volume key brings the dock out for about a second.
+	// A volume key brings the dock out for the Settings' duration, here its 1 s minimum rather than the 3 s
+	// default.
+	defer a.config.fullscreen_flash_ms = config.DEFAULT_FULLSCREEN_FLASH_MS
+	a.config.fullscreen_flash_ms = config.FULLSCREEN_FLASH_MS_MIN
 	flashed := time.tick_now()
 	tap(a, .Arrow_Up)
 	shown = a.fullscreen.shown
@@ -983,7 +987,8 @@ fullscreen_panels :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	gone :: proc(a: ^app.App) -> bool {return !a.fullscreen.shown[.Bottom]}
 	testing.expectf(t, pump(a, 300, gone), "%s: the dock a volume key brought out stayed", name)
 	lasted := time.tick_since(flashed)
-	testing.expectf(t, lasted >= 900 * time.Millisecond, "%s: a volume key showed the dock for %v", name, lasted)
+	in_time := lasted >= 900 * time.Millisecond && lasted < 2500 * time.Millisecond
+	testing.expectf(t, in_time, "%s: a volume key showed the dock for %v, not 1 s", name, lasted)
 	// The pointer entering the flashed dock ends the flash: the dock stays while it is there, and goes as
 	// soon as it leaves.
 	tap(a, .Arrow_Down)
@@ -1082,9 +1087,9 @@ timeline_thumbnail :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	testing.expectf(t, lit > 10, "%s: the viewer went dark under the thumbnail (%d of 49 points lit)", name, lit)
 }
 
-// The settings form takes typing: a click focuses the port field, Ctrl+A selects it, and keys typed before
-// the next frame land in order, a Backspace among them. The form scrolls under the wheel while its Save
-// button stays inside the window; it is scrolled back to the top for the capture.
+// The settings form takes typing: a click focuses the clipboard limit field, Ctrl+A selects it, and keys
+// typed before the next frame land in order, a Backspace among them. The form scrolls under the wheel while
+// its Save button stays inside the window; it is scrolled back to the top for the capture.
 @(private = "file")
 settings_typing :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	pump(a, 3, nil)
@@ -1094,9 +1099,9 @@ settings_typing :: proc(t: ^testing.T, a: ^app.App, name: string) {
 		}
 		return
 	}
-	port, found := region(a, "settings.obs_port")
-	if !testing.expectf(t, found, "%s: the port field was not drawn", name) {return}
-	at := [2]i32{i32(port.x + port.width / 2), i32(port.y + port.height / 2)}
+	limit, found := region(a, "settings.copy_limit")
+	if !testing.expectf(t, found, "%s: the clipboard limit field was not drawn", name) {return}
+	at := [2]i32{i32(limit.x + limit.width / 2), i32(limit.y + limit.height / 2)}
 	for pressed in ([2]bool{true, false}) {
 		click := input.Mouse_Button_Event{window = a.window, button = .Left, pressed = pressed, x = at.x, y = at.y}
 		app.app_event(a, click)
@@ -1109,11 +1114,11 @@ settings_typing :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	}{{.Digit_4, "4"}, {.Digit_4, "4"}, {.Digit_5, "5"}, {.Digit_7, "7"}, {.Backspace, ""}, {.Digit_6, "6"}}
 	for k in keys {app.app_event(a, input.Key_Event{window = a.window, key = k.key, pressed = true, text = k.text})}
 	pump(a, 2, nil)
-	typed := app.field_text(&a.settings.obs_port)
-	testing.expectf(t, typed == "4456", "%s: the port field holds %q after typing 4456", name, typed)
+	typed := app.field_text(&a.settings.copy_limit)
+	testing.expectf(t, typed == "4456", "%s: the clipboard limit field holds %q after typing 4456", name, typed)
 
 	s := &a.settings.scroll
-	testing.expectf(t, s.content > port.height * 10, "%s: the form is %.0f px tall", name, s.content)
+	testing.expectf(t, s.content > limit.height * 10, "%s: the form is %.0f px tall", name, s.content)
 	wheel :: proc(a: ^app.App, at: [2]i32, notches: f32) {
 		app.app_event(a, input.Mouse_Wheel_Event{window = a.window, x = at.x, y = at.y, delta_y = notches})
 		pump(a, 2, nil)
@@ -1297,4 +1302,25 @@ set_times :: proc(t: ^testing.T, path: string, created_ms, modified_ms: i64) -> 
 	defer w.CloseHandle(handle)
 	creation, last_write := file_time(created_ms), file_time(modified_ms)
 	return testing.expectf(t, bool(SetFileTime(handle, &creation, nil, &last_write)), "could not time %s", path)
+}
+
+// In the Copy popup a quality expected over the clipboard limit is greyed out (captured as <name>_copy): Enter
+// on it copies nothing, and Down skips to the next quality that fits. The test footage is far under any limit,
+// so the sizes and the limit are set by hand; nothing is copied, so the clipboard is left alone.
+@(private = "file")
+copy_too_large :: proc(t: ^testing.T, a: ^app.App, name: string) {
+	app.export_quality_toggle(a, .Clip, .Copy)
+	q := &a.export_quality
+	q.sizes = {.Original = 900_000_000, .Smaller = 600_000_000, .Compact = 200_000_000}
+	q.limit = 500_000_000
+	q.highlight = .Original
+	pump(a, 3, nil)
+	tap(a, .Enter)
+	refused := q.open && !app.jobs_busy(a)
+	testing.expectf(t, refused, "%s: Enter on a quality too large to copy started a %v job", name, a.jobs.kind)
+	tap(a, .Arrow_Down)
+	testing.expectf(t, q.highlight == .Compact, "%s: Down went to %v, not the Compact that fits", name, q.highlight)
+	capture(t, a, fmt.tprintf("%s_copy", name))
+	tap(a, .Escape)
+	testing.expectf(t, !q.open, "%s: Escape left the Copy popup open", name)
 }

@@ -250,15 +250,9 @@ Export_Source :: enum {
 	Editor,
 }
 
-// The bytes an export of `source` to `target` is expected to come out at, per compression (estimate_size),
-// within the copy limit for a copy; zeros when there is nothing to export.
-jobs_export_sizes :: proc(
-	a: ^App,
-	source: Export_Source,
-	target: Export_Target,
-) -> (
-	sizes: [export.Compression]i64,
-) {
+// The bytes an export of `source` is expected to come out at, per compression (estimate_size); zeros when
+// there is nothing to export.
+jobs_export_sizes :: proc(a: ^App, source: Export_Source) -> (sizes: [export.Compression]i64) {
 	req := export.Montage_Request {
 		segments = services_segments(a),
 	}
@@ -271,8 +265,7 @@ jobs_export_sizes :: proc(
 		covered, _ := jobs_editor_covered(a)
 		req.parts = montage.to_export_parts(a.montage, covered, context.temp_allocator)[:]
 	}
-	limit := jobs_copy_limit(a) if target == .Copy else 0
-	for c in export.Compression {sizes[c] = export.estimate_size(req, c, limit)}
+	for c in export.Compression {sizes[c] = export.estimate_size(req, c)}
 	return
 }
 
@@ -294,8 +287,7 @@ jobs_editor_covered :: proc(a: ^App) -> (covered: []bool, skipped: int) {
 	return
 }
 
-// The most bytes a copy for the clipboard may take.
-@(private = "file")
+// The most bytes a copy for the clipboard may take; 0 for any size.
 jobs_copy_limit :: proc(a: ^App) -> i64 {
 	return i64(a.config.copy_limit_mb) * 1_000_000
 }
