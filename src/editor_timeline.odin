@@ -1222,7 +1222,7 @@ editor_head_draw :: proc(a: ^App, row: Editor_Row) -> bool {
 		tooltip_set(a, name_id, name_r, "Double-click to rename")
 		if name_it.double_clicked {
 			tl.rename = target
-			bound_field_focus(a, id_of("editor.track_name"))
+			focus_set(a, id_of("editor.track_name"))
 		}
 	}
 	slider_r := inner

@@ -91,7 +91,7 @@ obs_setup_poll :: proc(a: ^App) {
 	_ = host.inbox_take(&setup.results, &results)
 	for &result in results {
 		saved := !result.connect || obs_setup_save(a, result)
-		if saved {notify(a, result.ok ? Notice_Kind.Success : Notice_Kind.Error, result.message)}
+		if saved {notify(a, result.ok ? Toast_Kind.Success : Toast_Kind.Error, result.message)}
 		obs_setup_result_destroy(&result)
 	}
 	if setup.thread != nil {

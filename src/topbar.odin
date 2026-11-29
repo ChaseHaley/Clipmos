@@ -103,7 +103,7 @@ topbar_draw :: proc(a: ^App, r: Rect) {
 	obs_dot := Dot.Ok if connected else Dot.Muted
 	if recording {obs_dot = .Danger}
 	obs_label := "OBS"
-	obs_w := pill_width(a, obs_label, obs_dot)
+	obs_w := pill_width(a, obs_label)
 	record_label, record_glyph, record_kind := "Record", Glyph.Record, Button_Kind.Primary
 	if recording {
 		record_label = fmt.tprintf("Stop %s", snapshot.obs.record_timecode)
@@ -125,13 +125,11 @@ topbar_draw :: proc(a: ^App, r: Rect) {
 	case gsi_fresh:
 		gsi_label, gsi_dot = "CS2", .Ok
 	}
-	gsi_dot_size := dp(a, 6)
-	gsi_gap := dp(a, 6)
 	gsi_pad := dp(a, 4)
 	gsi_w: f32
 	right_w := pad_x + h + right_gap + h + pad_x
 	if gsi_label != "" {
-		gsi_w = gsi_pad + gsi_dot_size + gsi_gap + math.ceil(text_width(a, gsi_label, .Small)) + gsi_pad
+		gsi_w = gsi_pad + dot_label_width(a, gsi_label) + gsi_pad
 		right_w += gsi_w + right_gap
 	}
 
@@ -222,7 +220,7 @@ topbar_draw :: proc(a: ^App, r: Rect) {
 		enabled = a.services.recorder_running,
 		tooltip = obs_tip,
 	)
-	topbar_dot_label(a, obs_face, obs_label, obs_dot, obs_ink)
+	dot_label(a, obs_face, obs_label, obs_dot, obs_ink)
 	if obs_clicked {
 		services_connect_toggle(a)
 	}
@@ -237,12 +235,7 @@ topbar_draw :: proc(a: ^App, r: Rect) {
 	if gsi_label != "" {
 		gsi_r := Rect{x, y, gsi_w, h}
 		if status.bind_error != "" {tooltip_set(a, id_of("topbar.gsi"), gsi_r, status.bind_error)}
-		dot_y := math.round(gsi_r.y + (gsi_r.height - gsi_dot_size) / 2)
-		dot_r := Rect{math.round(gsi_r.x + gsi_pad), dot_y, gsi_dot_size, gsi_dot_size}
-		fill(a, dot_r, dot_color(a, gsi_dot), ui.pill_radius(dot_r))
-		label_x := dot_r.x + gsi_dot_size + gsi_gap
-		label_r := Rect{label_x, gsi_r.y, max(0, gsi_r.x + gsi_r.width - label_x), gsi_r.height}
-		text(a, label_r, gsi_label, .Small, pal.muted)
+		dot_label(a, rect_inset(gsi_r, gsi_pad, 0), gsi_label, gsi_dot, pal.muted)
 		x += gsi_w + right_gap
 	}
 
@@ -380,17 +373,3 @@ topbar_menu_draw :: proc(a: ^App) {
 // The brand menu's narrowest width, in DIPs.
 @(private = "file")
 TOPBAR_MENU_MIN_WIDTH :: 120
-
-// Draws a status dot and label centred inside `face`.
-@(private = "file")
-topbar_dot_label :: proc(a: ^App, face: Rect, label: string, dot: Dot, ink: [4]f32) {
-	dot_size := dp(a, 6)
-	gap := dp(a, 6)
-	label_w := text_width(a, label, .Small)
-	total := dot_size + gap + label_w
-	x := face.x + max(dp(a, 8), (face.width - total) / 2)
-	mark := Rect{math.round(x), math.round(face.y + (face.height - dot_size) / 2), dot_size, dot_size}
-	fill(a, mark, dot_color(a, dot), ui.pill_radius(mark))
-	text_x := math.round(x + dot_size + gap)
-	text(a, {text_x, face.y, max(0, face.x + face.width - text_x), face.height}, label, .Small, ink)
-}

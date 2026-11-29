@@ -9,6 +9,7 @@ import "core:math"
 import "core:strings"
 import "core:time"
 import "core:unicode/utf8"
+import "cosmos:font"
 import "cosmos:host"
 import "cosmos:input"
 import "cosmos:platform"
@@ -36,6 +37,9 @@ TOOLTIP_BYTES :: 256
 // The modifiers shortcuts compare; the side and lock flags are left out.
 @(private = "file")
 SHORTCUT_MODIFIERS :: input.Modifiers{.Shift, .Control, .Alt, .Super}
+// The monospaced families timecodes prefer, in order.
+@(private = "file")
+MONO_FAMILIES :: [?]string{"Cascadia Mono", "Consolas", "Courier New"}
 
 // The FNV-1a hash of `label` followed by the eight bytes of `index`, for rows that share a label.
 id_of :: proc(label: string, index: int = 0) -> Id {
@@ -142,7 +146,7 @@ Palette :: struct {
 }
 
 palette :: proc(a: ^App) -> ^Palette {
-	return &a.colors
+	return &a.look.colors
 }
 
 // Maps the theme's roles onto the palette: the rails sit on the pane colour, dialogs on the surface colour;
@@ -254,7 +258,7 @@ ui_styles_rebuild :: proc(a: ^App) {
 	s[.Strong] = ui.text_styled(&a.text, .Strong)
 	s[.Caption] = s[.Strong]
 	s[.Title] = ui.text_styled(&a.text, .Title)
-	s[.Mono] = ui.text_mono(&a.text, a.mono_family)
+	s[.Mono] = ui.text_mono(&a.text, a.ui.mono_family)
 }
 
 // One line of `s` in `r`, centred vertically, aligned horizontally and elided where it does not fit.
@@ -419,6 +423,8 @@ Ui :: struct {
 	clip_depth:     int,
 	cursor:         platform.Cursor_Shape,
 	styles:         [Text_Kind]ui.Text,
+	// The family Mono text sets timecodes in: the body family when no monospaced font is installed.
+	mono_family:    font.Family,
 	motions:        map[Id]Ui_Motion,
 	frame:          ui.Frame_Time,
 	now:            time.Tick,
@@ -438,6 +444,13 @@ ui_init :: proc(a: ^App) {
 	strings.builder_init(&u.typed)
 	strings.builder_init(&u.key_text)
 	u.pointer = {-1, -1}
+	u.mono_family = a.text.family
+	for name in MONO_FAMILIES {
+		if family, err := font.family_load(a.fonts, name); err == .None {
+			u.mono_family = family
+			break
+		}
+	}
 	ui_styles_rebuild(a)
 }
 
@@ -580,6 +593,12 @@ ui_tick :: proc(a: ^App, now: time.Tick) -> bool {
 // Restarts the pointer's rest, as its moving does, so whatever hides while it rests shows again.
 pointer_wake :: proc(a: ^App) {
 	a.ui.pointer_moved = host.clock_now(&a.clock)
+}
+
+// Hides the pointer this frame over the control just registered; one registered later and hovered shows its
+// own cursor again.
+cursor_hide :: proc(a: ^App) {
+	a.ui.cursor = .Hidden
 }
 
 // Opens modal surface `id` over everything open: from now on only it takes input, while it builds between
@@ -880,13 +899,11 @@ segment_pair :: proc(
 	selected_right: bool,
 	left_id, right_id: Id,
 	left_label, right_label: string,
-	bordered := false,
 ) -> (
 	clicked_left, clicked_right: bool,
 ) {
 	pal := palette(a)
 	fill(a, group, pal.glass_track, ui.pill_radius(group))
-	if bordered {stroke(a, group, pal.border, ui.pill_radius(group), 1)}
 
 	hit_l := interact(a, left_id, left_r, .Hand)
 	hit_r := interact(a, right_id, right_r, .Hand)
@@ -991,7 +1008,7 @@ button_surface :: proc(
 	face: Rect,
 	ink: [4]f32,
 ) {
-	t := a.theme
+	t := a.look.theme
 	// Every button hovers as the window controls do: a flat wash of ink, without lift, seat or rim light.
 	t.hover = color_alpha(t.text, HOVER_FILL_ALPHA)
 	pointer := a.ui.pointer
@@ -1091,24 +1108,24 @@ button_content :: proc(a: ^App, face: Rect, label: string, glyph: Glyph, kind: T
 	}
 }
 
-// The status dot of a pill.
+// The status a dot shows beside its label.
 Dot :: enum {
-	None,
 	Ok,
 	Warning,
 	Danger,
 	Muted,
 }
 
+// A status dot's size and its gap to the label, in DIPs.
 @(private = "file")
-PILL_DOT :: 6
+DOT_SIZE :: 6
 @(private = "file")
-PILL_GLYPH :: 12
+DOT_GAP :: 6
 
+@(private = "file")
 dot_color :: proc(a: ^App, dot: Dot) -> [4]f32 {
 	pal := palette(a)
 	switch dot {
-	case .None:
 	case .Ok:
 		return pal.success
 	case .Warning:
@@ -1121,42 +1138,42 @@ dot_color :: proc(a: ^App, dot: Dot) -> [4]f32 {
 	return {}
 }
 
-// The width a pill needs for its dot, glyph and label.
-pill_width :: proc(a: ^App, label: string, dot: Dot = .None, glyph: Glyph = .None) -> f32 {
-	w := 2 * BUTTON_PADDING * a.scale + text_width(a, label, .Small)
-	if dot != .None {w += (PILL_DOT + BUTTON_GAP) * a.scale}
-	if glyph != .None {w += (PILL_GLYPH + BUTTON_GAP) * a.scale}
-	return math.ceil(w)
+// The width a status dot and its label take side by side, in whole pixels.
+dot_label_width :: proc(a: ^App, label: string) -> f32 {
+	return dp(a, DOT_SIZE) + dp(a, DOT_GAP) + math.ceil(text_width(a, label, .Small))
 }
 
-// An inert status pill: a rounded capsule with an optional status dot or glyph and a label.
-pill :: proc(a: ^App, r: Rect, label: string, dot: Dot = .None, tooltip := "", glyph: Glyph = .None) {
+// A status dot and its label in `ink`, centred in `r`; from its left edge, the label elided, when `r` is too
+// narrow.
+dot_label :: proc(a: ^App, r: Rect, label: string, dot: Dot, ink: [4]f32) {
+	size := dp(a, DOT_SIZE)
+	x := math.round(r.x + max(0, (r.width - dot_label_width(a, label)) / 2))
+	mark := Rect{x, math.round(r.y + (r.height - size) / 2), size, size}
+	fill(a, mark, dot_color(a, dot), ui.pill_radius(mark))
+	text_x := x + size + dp(a, DOT_GAP)
+	text(a, {text_x, r.y, max(0, r.x + r.width - text_x), r.height}, label, .Small, ink)
+}
+
+// The width a pill or a button needs to show a status dot and `label`.
+pill_width :: proc(a: ^App, label: string) -> f32 {
+	return 2 * dp(a, BUTTON_PADDING) + dot_label_width(a, label)
+}
+
+// An inert status pill: a rounded capsule with a status dot and a label, and the tooltip of control `id`.
+pill :: proc(a: ^App, id: Id, r: Rect, label: string, dot: Dot, tooltip: string) {
 	pal := palette(a)
-	if tooltip != "" {tooltip_set(a, id_of("pill", int(r.x) * 65536 + int(r.y)), r, tooltip)}
+	tooltip_set(a, id, r, tooltip)
 	fill(a, r, pal.card, ui.pill_radius(r))
 	stroke(a, r, pal.border, ui.pill_radius(r), 1)
-	x := r.x + BUTTON_PADDING * a.scale
-	if dot != .None {
-		size := PILL_DOT * a.scale
-		mark := Rect{math.round(x), math.round(r.y + (r.height - size) / 2), size, size}
-		fill(a, mark, dot_color(a, dot), ui.pill_radius(mark))
-		x += size + BUTTON_GAP * a.scale
-	}
-	if glyph != .None {
-		size := PILL_GLYPH * a.scale
-		glyph_draw(a, glyph, {math.round(x), r.y, size, r.height}, pal.muted)
-		x += size + BUTTON_GAP * a.scale
-	}
-	right := r.x + r.width - BUTTON_PADDING * a.scale
-	text(a, {math.round(x), r.y, max(0, right - x), r.height}, label, .Small, pal.text)
+	dot_label(a, rect_inset(r, dp(a, BUTTON_PADDING), 0), label, dot, pal.text)
 }
 
 // A checkbox with its label; true when the click changed `value`.
 checkbox :: proc(a: ^App, id: Id, r: Rect, label: string, value: ^bool) -> bool {
 	it := interact(a, id, r)
 	box := ui.checkbox_rect(r.x, r.y, r.height, a.scale)
-	if it.hovered {glow(a, box, a.theme.hover, ui.RADIUS_CONTROL * a.scale, dp(a, 2))}
-	ui.checkbox_draw(&a.list, box, value^, a.theme, a.scale)
+	if it.hovered {glow(a, box, a.look.theme.hover, ui.RADIUS_CONTROL * a.scale, dp(a, 2))}
+	ui.checkbox_draw(&a.list, box, value^, a.look.theme, a.scale)
 	x := box.x + box.width + ui.SPACE_2 * a.scale
 	text(a, {x, r.y, max(0, r.x + r.width - x), r.height}, label, .Body, palette(a).text)
 	if !it.clicked {return false}
@@ -1277,8 +1294,8 @@ text_field :: proc(
 		masked = field_masked(&f.edit)
 		box.field = &masked
 	}
-	ui.box_draw(&a.list, r, a.theme, focused, a.scale)
-	t := a.theme
+	ui.box_draw(&a.list, r, a.look.theme, focused, a.scale)
+	t := a.look.theme
 	if !host.blink_visible(u.blink) {t.caret.a = 0}
 	_ = ui.field_box_draw(box, &a.list, t, ui.field_box_baseline(box), focused, placeholder)
 	if password {f.edit.caret = masked.caret}
@@ -1368,6 +1385,11 @@ field_hit :: proc(box: ui.Field_Box, f: ^Field, password: bool, x: f32) -> int {
 	return len(value)
 }
 
+// Gives text field `id` the keys, as a click on it would.
+focus_set :: proc(a: ^App, id: Id) {
+	a.ui.focus = id
+}
+
 focus_clear :: proc(a: ^App) {
 	a.ui.focus = 0
 }
@@ -1425,7 +1447,7 @@ scroll_end :: proc(a: ^App, id: Id, s: ^Scroll, r: Rect, content_height: f32, wh
 		state := ui.scrollbar_state(it.hovered, s.drag)
 		extent.offset = int(s.offset)
 		shown, visible := ui.scrollbar_layout(r, extent, state, a.scale)
-		if visible {ui.scrollbar_draw(&a.list, a.theme, shown, state)}
+		if visible {ui.scrollbar_draw(&a.list, a.look.theme, shown, state)}
 	} else {
 		s.drag = {}
 	}

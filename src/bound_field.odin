@@ -44,11 +44,6 @@ bound_field :: proc(
 	return
 }
 
-// Gives the field with `id` the keys, as a click on it would.
-bound_field_focus :: proc(a: ^App, id: Id) {
-	a.ui.focus = id
-}
-
 bound_field_destroy :: proc(b: ^Bound_Field) {
 	field_destroy(&b.field)
 	b^ = {}

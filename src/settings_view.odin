@@ -495,7 +495,7 @@ settings_pair_field :: proc(
 	group := Rect{r.x, r.y, left_w + right_w + pad * 3, r.height}
 	left_r := Rect{group.x + pad, group.y + pad, left_w, group.height - pad * 2}
 	right_r := Rect{left_r.x + left_w + pad, group.y + pad, right_w, group.height - pad * 2}
-	return segment_pair(
+	pick_left, pick_right = segment_pair(
 		a,
 		group,
 		left_r,
@@ -506,8 +506,9 @@ settings_pair_field :: proc(
 		ids[1],
 		options[0],
 		options[1],
-		bordered = true,
 	)
+	stroke(a, group, palette(a).border, ui.pill_radius(group), 1)
+	return
 }
 
 // Draws a label with its live readout (a percentage unless `readout` is given) above a slider over the

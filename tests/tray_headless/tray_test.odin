@@ -147,15 +147,22 @@ run_tray_off :: proc(t: ^testing.T, root: string) {
 	testing.expect(t, app.tray_drawable(a), "the window is hidden in a tray that is off")
 	testing.expect_value(t, a.width, 0)
 
-	// Turning the tray on adds the icon on the next turn; turning it off removes it.
-	a.config.minimize_to_tray = true
-	pump(a, 1)
+	// Applying the setting on adds the icon; applying it off removes it.
+	set_tray(t, a, true)
 	testing.expect(t, a.desktop.record.tray_shown, "turning the tray on added no icon")
-	a.config.minimize_to_tray = false
-	pump(a, 1)
+	set_tray(t, a, false)
 	testing.expect(t, !a.desktop.record.tray_shown, "turning the tray off left the icon")
 
 	// Closing quits, as before the tray existed.
 	app.app_event(a, platform.Close_Request_Event{a.window})
 	testing.expect(t, !host.running(a.run), "closing with the tray off did not quit")
+}
+
+// Applies the config with minimize_to_tray set to `on`, as Settings does.
+@(private = "file")
+set_tray :: proc(t: ^testing.T, a: ^app.App, on: bool) {
+	c := config.config_clone(a.config, context.temp_allocator)
+	c.minimize_to_tray = on
+	message, ok := app.services_apply_config(a, c)
+	testing.expectf(t, ok, "applying the config failed: %s", message)
 }

@@ -261,6 +261,7 @@ services_apply_config :: proc(a: ^App, c: config.Config) -> (message: string, ok
 	}
 	if s.gsi_started {gsi.server_set_window(&s.gsi_server, a.config.multikill_window_secs)}
 	services_refresh_clips(a)
+	tray_sync(a)
 	settings_config_changed(a, &old)
 	config.config_destroy(&old)
 	return "", true

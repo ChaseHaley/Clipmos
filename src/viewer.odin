@@ -387,6 +387,7 @@ viewer_draw :: proc(a: ^App, slot: Rect) {
 		// badge registers later, so its clicks stay its own.
 		hit := interact(a, id_of("viewer.video"), box)
 		v.hovered = hit.hovered
+		if viewer_cursor_hidden(a) {cursor_hide(a)}
 		if viewer_fast_hold(a, &v.click_hold, hit.pressed, hit.dragging || hit.pressed) {
 			viewer_toggle_play(a)
 		}

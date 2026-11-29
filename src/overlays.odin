@@ -8,7 +8,7 @@ import "cosmos:host"
 import "cosmos:ui"
 
 // What a toast reports; Success and Error carry a status dot.
-Notice_Kind :: enum {
+Toast_Kind :: enum {
 	Info,
 	Success,
 	Error,
@@ -30,7 +30,7 @@ CONFIRM_MODAL :: Id(0x636f_6e66_6972_6d00)
 Overlays :: struct {
 	// The toast while `toast_text` is not empty.
 	toast_text:          string,
-	toast_kind:          Notice_Kind,
+	toast_kind:          Toast_Kind,
 	toast_until:         time.Tick,
 	// The question asking while `confirm` is not 0, and the last one answered until its caller takes the
 	// answer. `asked` counts the questions, so each has an id of its own.
@@ -53,7 +53,7 @@ overlays_destroy :: proc(a: ^App) {
 
 // Shows `text` as the toast, replacing any other, for its full time again even when it repeats the shown
 // message. The text is copied.
-notify :: proc(a: ^App, kind: Notice_Kind, text: string) {
+notify :: proc(a: ^App, kind: Toast_Kind, text: string) {
 	// Every toast is on record. Error toasts log as warnings: they report what the user was told, and the
 	// failures behind them log their own errors where they happen.
 	if kind == .Error {log.warnf("toast (error): %s", text)} else {log.infof("toast: %s", text)}

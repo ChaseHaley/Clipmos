@@ -1,6 +1,7 @@
 package main
 
 import "core:math"
+import "clipmos:config"
 import "cosmos:render"
 import "cosmos:theme"
 import "cosmos:ui"
@@ -18,17 +19,27 @@ Each style sets the accent, selection, focus and text-selection colours of the t
 view and Cosmos widget follows it; event colours keep the theme's accent in Palette.event_accent.
 */
 
+// The theme and palette the views draw with, built by accent_update for the accent style and the solid or
+// glass surfaces showing; `built` once they have been.
+Look :: struct {
+	theme:  ui.Theme,
+	colors: Palette,
+	accent: config.Glass_Accent,
+	opaque: bool,
+	built:  bool,
+}
+
 // Brings the theme and palette to the accent style and the surfaces showing now (appearance); cheap when
 // neither has changed.
 accent_update :: proc(a: ^App) {
-	look := appearance(a)
-	style := look.accent
-	if a.theme_set && style == a.accent && look.opaque == a.opaque {return}
-	a.accent, a.opaque, a.theme_set = style, look.opaque, true
+	shown := appearance(a)
+	l := &a.look
+	if l.built && shown.accent == l.accent && shown.opaque == l.opaque {return}
+	l.accent, l.opaque, l.built = shown.accent, shown.opaque, true
 	// No lift and no rim light: Clipmos hovers with a flat fill, as its window controls do.
 	t := ui.theme_from(theme.default(), 0, 0)
 	event_accent := t.accent
-	switch style {
+	switch shown.accent {
 	case .Aurora:
 		from, to := accent_aurora(t.accent, t.info)
 		t.accent = color_mix(from, to, 0.5)
@@ -41,9 +52,9 @@ accent_update :: proc(a: ^App) {
 	}
 	t.focus = color_alpha(t.accent, 0.5)
 	t.text_selection_text = nil
-	a.theme = t
-	a.colors = palette_from(t, look.opaque)
-	a.colors.event_accent = event_accent
+	l.theme = t
+	l.colors = palette_from(t, shown.opaque)
+	l.colors.event_accent = event_accent
 }
 
 // Aurora's ends, drawn from the theme's accent: toward the palette's pink, and toward its info blue.
@@ -78,7 +89,7 @@ accent_surface :: proc(
 		return pal.text
 	}
 	fade := f32(1 if enabled else ui.DISABLED_ALPHA)
-	switch a.accent {
+	switch a.look.accent {
 	case .Aurora:
 		if tinted {
 			fill(a, r, color_alpha(color, fade), radius)
@@ -101,15 +112,15 @@ accent_surface :: proc(
 		ink.a *= ui.DISABLED_ALPHA
 		return
 	}
-	if hover > 0 && a.accent == .Aurora {fill(a, r, {1, 1, 1, 0.12 * hover}, radius)}
-	if press > 0 {fill(a, r, color_alpha(a.theme.pressed, press), radius)}
+	if hover > 0 && a.look.accent == .Aurora {fill(a, r, {1, 1, 1, 0.12 * hover}, radius)}
+	if press > 0 {fill(a, r, color_alpha(a.look.theme.pressed, press), radius)}
 	return
 }
 
 // Fills a bar, line or handle in `color`; Aurora runs its gradient along an accent one's long side.
 accent_bar :: proc(a: ^App, r: Rect, color: [4]f32, radius: f32 = 0) {
 	pal := palette(a)
-	if a.accent != .Aurora || color.rgb != pal.accent.rgb {
+	if a.look.accent != .Aurora || color.rgb != pal.accent.rgb {
 		fill(a, r, color, radius)
 		return
 	}
@@ -120,7 +131,7 @@ accent_bar :: proc(a: ^App, r: Rect, color: [4]f32, radius: f32 = 0) {
 // Outlines `r` in `color`; Aurora runs its gradient across an accent outline from left to right, in slices.
 accent_outline :: proc(a: ^App, r: Rect, color: [4]f32, radius: f32 = 0, width: f32 = 1) {
 	pal := palette(a)
-	if a.accent != .Aurora || color.rgb != pal.accent.rgb {
+	if a.look.accent != .Aurora || color.rgb != pal.accent.rgb {
 		stroke(a, r, color, radius, width)
 		return
 	}

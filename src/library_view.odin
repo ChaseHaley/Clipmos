@@ -96,7 +96,7 @@ makes the tools resolve again and starts the import it was for.
 */
 library_job_done :: proc(a: ^App, done: Jobs_Done) {
 	lib := &a.editor.library
-	failure := Notice_Kind.Info if done.cancelled else Notice_Kind.Error
+	failure := Toast_Kind.Info if done.cancelled else Toast_Kind.Error
 	#partial switch done.kind {
 	case .Youtube_Import:
 		if !done.ok {
