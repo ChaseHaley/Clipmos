@@ -126,9 +126,16 @@ waveform_destroy :: proc(a: ^App) {
 	s^ = {}
 }
 
+// An audio file whose duration its analysis just found; `path` is frame scratch.
+Waveform_Duration :: struct {
+	path: string,
+	secs: f64,
+}
+
 // Takes the worker's results into the caches, redrawing when any arrived, and now and then drops the
-// footage of segments that left the buffer.
-waveform_poll :: proc(a: ^App) {
+// footage of segments that left the buffer. Returns the audio files whose durations became known, in the
+// temp allocator.
+waveform_poll :: proc(a: ^App) -> []Waveform_Duration {
 	s := &a.waveforms
 	now := services_now_ms(a)
 	if now - s.pruned_ms >= WAVEFORM_PRUNE_MS {
@@ -136,31 +143,27 @@ waveform_poll :: proc(a: ^App) {
 		waveform_prune(s, services_segments(a))
 	}
 	w := s.worker
-	if w == nil || !host.inbox_pending(&w.inbox) {return}
+	if w == nil || !host.inbox_pending(&w.inbox) {return nil}
 	_ = host.inbox_take(&w.inbox, &s.batch)
 	a.dirty = true
+	learned := make([dynamic]Waveform_Duration, 0, len(s.batch), context.temp_allocator)
 	for &result in s.batch {
-		waveform_apply(s, &result, now)
+		if waveform_apply(s, &result, now) {
+			path := strings.clone(result.request.path, context.temp_allocator)
+			append(&learned, Waveform_Duration{path = path, secs = result.secs})
+		}
 		waveform_result_destroy(&result)
 	}
 	clear(&s.batch)
+	return learned[:]
 }
 
 /*
 Fills out[i] with the loudest peak (0..1, linear full scale) of column i, the columns splitting
 [from_secs, to_secs) of the audio file at `path` evenly: 0 outside the file, -1 everywhere until it is
-analysed, and 0 everywhere when it cannot be. Asks for the file's analysis on first use. `file_secs` is
-the file's duration once known.
+analysed, and 0 everywhere when it cannot be. Asks for the file's analysis on first use.
 */
-waveform_file_columns :: proc(
-	a: ^App,
-	path: string,
-	from_secs, to_secs: f64,
-	out: []f32,
-) -> (
-	file_secs: f64,
-	known: bool,
-) {
+waveform_file_columns :: proc(a: ^App, path: string, from_secs, to_secs: f64, out: []f32) {
 	file := waveform_file(&a.waveforms, path)
 	switch file.state {
 	case .Pending:
@@ -169,9 +172,7 @@ waveform_file_columns :: proc(
 		slice.fill(out, 0)
 	case .Ready:
 		waveform.file_columns(out, from_secs, to_secs, file.peaks)
-		return file.secs, true
 	}
-	return 0, false
 }
 
 /*
@@ -256,30 +257,32 @@ waveform_submit_runs :: proc(s: ^Waveform_Service, path: string, active: bool) {
 }
 
 /*
-Stores one result. A whole file's buckets move into its peaks. A footage run is final once OBS no longer
-writes its segment; a failed run of a finished segment counts as silence, since decoding it again would
-fail again, while one of the segment OBS is writing is tried again later.
+Stores one result; true when it made a whole file's duration known. A whole file's buckets move into its
+peaks. A footage run is final once OBS no longer writes its segment; a failed run of a finished segment
+counts as silence, since decoding it again would fail again, while one of the segment OBS is writing is
+tried again later.
 */
 @(private = "file")
-waveform_apply :: proc(s: ^Waveform_Service, result: ^Waveform_Result, now_ms: i64) {
+waveform_apply :: proc(s: ^Waveform_Service, result: ^Waveform_Result, now_ms: i64) -> (learned: bool) {
 	request := result.request
 	if !request.footage {
 		file, ok := &s.files[request.path]
-		if !ok {return}
+		if !ok {return false}
 		switch result.status {
 		case .Ok:
 			file.peaks = waveform.peaks_make(result.buckets)
 			result.buckets = nil
 			file.secs = result.secs
 			file.state = .Ready
+			return true
 		case .Failed:
 			file.state = .Failed
 		case .Cancelled:
 		}
-		return
+		return false
 	}
 	f, ok := s.footage[request.path]
-	if !ok {return}
+	if !ok {return false}
 	switch {
 	case result.status == .Ok:
 		waveform.footage_store(f, request.run, result.buckets, !request.active, now_ms)
@@ -288,6 +291,7 @@ waveform_apply :: proc(s: ^Waveform_Service, result: ^Waveform_Result, now_ms: i
 	case:
 		waveform.footage_fail(f, request.run, now_ms)
 	}
+	return false
 }
 
 // Drops the chunk caches of segment files no longer among `segments`; results still on their way for

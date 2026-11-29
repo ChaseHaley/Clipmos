@@ -332,7 +332,6 @@ editor_drags :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	song := montage.Audio_Source{path = segments[0].path, filename = "segment_1.mp4", serve_name = "s1"}
 	track := montage.add_track(&a.montage)
 	_ = montage.add_audio_clip(&a.montage, track, song, 0.5, 0, 1, 0)
-	app.montage_changed(a)
 	pump(a, 5, nil)
 	tl := &a.editor.timeline
 	lanes := tl.lanes
@@ -424,7 +423,6 @@ editor_tracks :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	montage.set_audio_fades(&a.montage, clip, 1, 1.5)
 	hits := montage.add_track(&a.montage)
 	_ = montage.add_audio_clip(&a.montage, hits, source, 2, 1, 1.2, 0)
-	app.montage_changed(a)
 	app.editor_select(a, clip)
 	analysed :: proc(a: ^app.App) -> bool {
 		secs, ok := app.waveform_file_secs(a, tracks_music)
@@ -1253,7 +1251,6 @@ load_scene :: proc(t: ^testing.T, a: ^app.App, media: string) -> bool {
 	a.buf.out_ms, a.buf.has_out = base + 7000, true
 	_ = montage.add_part(&a.montage, base + 1000, base + 3000, "Round 1")
 	_ = montage.add_part(&a.montage, base + 5000, base + 8000, "3K")
-	app.montage_changed(a)
 	return true
 }
 

@@ -79,7 +79,6 @@ right_rail_montage :: proc(a: ^App, r: Rect) {
 		_ = cut_right(&inner, dp(a, RAIL_GAP))
 		if button(a, id_of("right_rail.montage_clear"), clear_r, "Clear", .Ghost) {
 			montage.clear_parts(&a.montage)
-			montage_changed(a)
 		}
 	}
 	text(a, inner, fmt.tprintf("Editor Clips (%d)", count), .Caption, pal.muted)
@@ -166,10 +165,8 @@ right_rail_queue :: proc(a: ^App, body: Rect) {
 	switch change in edit {
 	case Right_Rail_Remove:
 		_ = montage.remove_part(&a.montage, change.id)
-		montage_changed(a)
 	case Right_Rail_Move:
 		_ = montage.move_part(&a.montage, change.id, change.delta)
-		montage_changed(a)
 	}
 }
 

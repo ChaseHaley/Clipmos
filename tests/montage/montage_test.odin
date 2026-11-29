@@ -49,7 +49,7 @@ new_montage_has_the_defaults :: proc(t: ^testing.T) {
 	testing.expect_value(t, m.clip_volume, 1.0)
 	testing.expect(t, !m.clip_muted)
 	testing.expect_value(t, len(m.tracks), 0)
-	testing.expect(t, !m.changed)
+	testing.expect_value(t, m.revision, 0)
 	testing.expect_value(t, montage.total_out_secs(m), 0.0)
 	index, _ := montage.locate_out(m, 1)
 	testing.expect_value(t, index, -1)
@@ -66,7 +66,7 @@ part_edits_follow_the_prototype :: proc(t: ^testing.T) {
 	b := montage.add_part(&m, 10_000, 12_000, "B")
 	c := montage.add_part(&m, 20_000, 23_000, "C")
 	testing.expect(t, a != 0 && b != 0 && c != 0 && a != b && b != c && a != c, "ids must be unique and nonzero")
-	testing.expect(t, m.changed)
+	testing.expect(t, m.revision > 0, "adding parts moves the revision on")
 	testing.expect_value(t, montage.add_part(&m, 5_000, 5_000, "empty"), 0)
 	testing.expect_value(t, m.parts[0].speed, 1.0)
 	testing.expect_value(t, m.parts[0].volume, 1.0)
@@ -112,10 +112,6 @@ part_edits_follow_the_prototype :: proc(t: ^testing.T) {
 	testing.expect_value(t, m.parts[2].speed, 0.1)
 	montage.set_speed(&m, a, 1.35)
 	testing.expect_value(t, m.parts[2].speed, 1.35)
-	for speed in montage.SPEEDS {
-		montage.set_speed(&m, a, speed)
-		testing.expect_value(t, m.parts[2].speed, speed)
-	}
 
 	montage.set_muted(&m, a, true)
 	testing.expect(t, m.parts[2].muted)
@@ -125,14 +121,15 @@ part_edits_follow_the_prototype :: proc(t: ^testing.T) {
 	montage.set_label(&m, a, "Ace")
 	expect_labels(t, m, {"C", "B (copy)", "Ace"})
 
-	m.changed = false
+	before := m.revision
 	montage.set_label(&m, a, "Ace")
 	montage.set_muted(&m, a, false)
-	testing.expect(t, !m.changed, "edits that change nothing do not mark the montage changed")
+	montage.set_speed(&m, a, m.parts[2].speed)
+	testing.expect_value(t, m.revision, before)
 
 	montage.clear_parts(&m)
 	testing.expect_value(t, len(m.parts), 0)
-	testing.expect(t, m.changed)
+	testing.expect(t, m.revision != before)
 }
 
 @(test)
@@ -193,7 +190,7 @@ split_at_refuses_slices_near_part_edges :: proc(t: ^testing.T) {
 	montage.add_part(&m, 100_000, 102_000, "One")
 	fast := montage.add_part(&m, 200_000, 210_000, "Two")
 	montage.set_speed(&m, fast, 2)
-	m.changed = false
+	before := m.revision
 
 	testing.expect(t, !montage.split_at(&m, 0.01), "10 ms into the first part")
 	testing.expect(t, !montage.split_at(&m, 1.99), "10 ms before the first part ends")
@@ -201,7 +198,7 @@ split_at_refuses_slices_near_part_edges :: proc(t: ^testing.T) {
 	testing.expect(t, !montage.split_at(&m, 2.005), "10 ms into the second part")
 	testing.expect(t, !montage.split_at(&m, 7), "at the very end")
 	testing.expect_value(t, len(m.parts), 2)
-	testing.expect(t, !m.changed)
+	testing.expect_value(t, m.revision, before)
 	// 0.01 s of output at 2x is exactly the 20 ms minimum.
 	testing.expect(t, montage.split_at(&m, 2.01))
 	testing.expect_value(t, m.parts[1].end_ms, 200_020)
@@ -228,10 +225,12 @@ trim_respects_the_limits_and_minimum_length :: proc(t: ^testing.T) {
 	id := montage.add_part(&m, 10_000, 20_000, "P")
 	part := &m.parts[0]
 
-	montage.trim(&m, id, .Start, -1_000, 9_500, 30_000)
+	testing.expect(t, montage.trim(&m, id, .Start, -1_000, 9_500, 30_000))
 	testing.expect_value(t, part.start_ms, 9_500)
-	montage.trim(&m, id, .Start, -1_000, 9_500, 30_000)
+	before := m.revision
+	testing.expect(t, !montage.trim(&m, id, .Start, -1_000, 9_500, 30_000), "a trim against the limit is no edit")
 	testing.expect_value(t, part.start_ms, 9_500)
+	testing.expect_value(t, m.revision, before)
 	montage.trim(&m, id, .Start, 1_000, 9_500, 30_000)
 	testing.expect_value(t, part.start_ms, 10_500)
 	montage.trim(&m, id, .Start, 100_000, 9_500, 30_000)
@@ -430,10 +429,9 @@ montage_json_round_trips_tracks_and_clips :: proc(t: ^testing.T) {
 	montage.set_audio_fades(&saved, clip, 0.5, 1)
 	_ = montage.add_track(&saved)
 
-	if !testing.expect(t, montage.montage_save(&saved, path), "save failed") {
+	if !testing.expect(t, montage.montage_save(saved, path), "save failed") {
 		return
 	}
-	testing.expect(t, !saved.changed)
 	temp_path := strings.concatenate({path, ".tmp"}, context.temp_allocator)
 	testing.expect(t, !os.exists(temp_path), "the temporary file must be gone")
 
@@ -441,7 +439,7 @@ montage_json_round_trips_tracks_and_clips :: proc(t: ^testing.T) {
 	montage.montage_init(&loaded)
 	defer montage.montage_destroy(&loaded)
 	montage.montage_load(&loaded, path)
-	testing.expect(t, !loaded.changed)
+	testing.expect_value(t, loaded.revision, 0)
 	testing.expect_value(t, loaded.title, saved.title)
 	testing.expect_value(t, loaded.clip_volume, 1.25)
 	testing.expect(t, loaded.clip_muted)

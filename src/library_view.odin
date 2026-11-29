@@ -116,15 +116,25 @@ library_poll :: proc(a: ^App) {
 }
 
 // Lays `item` on the timeline at the playhead, on the first audio track with room there or a new one, and
-// selects the new clip. It plays to the montage's end, or as long as the file when that is shorter.
+// selects the new clip.
 library_use :: proc(a: ^App, item: audiolib.Item) {
-	at := a.editor.out_secs
+	library_add_clip(a, item, a.editor.out_secs, 0)
+}
+
+// Lays `item` on the timeline at output time `at` and selects the new clip: on the track with id `track`,
+// at the free place nearest `at`, or with `track` 0 on the first track with room at `at`, or a new one. It
+// plays to the montage's end, or as long as the file when that is shorter.
+library_add_clip :: proc(a: ^App, item: audiolib.Item, at: f64, track: u64) {
 	file_secs, _ := waveform_file_secs(a, item.path)
 	source := montage.Audio_Source{path = item.path, filename = item.filename, serve_name = item.serve_name}
-	id := montage.place_audio_clip(&a.montage, source, at, editor_audio_length(a, at, file_secs), file_secs)
-	if id == 0 {return}
-	editor_select(a, id)
-	montage_changed(a)
+	length := editor_audio_length(a, at, file_secs)
+	id: u64
+	if track == 0 {
+		id = montage.place_audio_clip(&a.montage, source, at, length, file_secs)
+	} else {
+		id = montage.add_audio_clip(&a.montage, track, source, at, 0, length, file_secs)
+	}
+	if id != 0 {editor_select(a, id)}
 }
 
 // Draws the panel into `r`: the header, the import controls and the track list.
@@ -377,10 +387,7 @@ library_delete :: proc(a: ^App, index: int) {
 		return
 	}
 	notify(a, .Success, fmt.tprintf("Removed from library: %s", item.filename))
-	if montage.uses_audio_source(a.montage, item.serve_name) {
-		montage.remove_audio_source(&a.montage, item.serve_name)
-		montage_changed(a)
-	}
+	montage.remove_audio_source(&a.montage, item.serve_name)
 	library_refresh(a)
 }
 

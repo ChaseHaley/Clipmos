@@ -38,7 +38,6 @@ TRACK_VOLUME_MAX :: 1.5
 // Trimming never leaves an audio clip shorter than this, and a split leaves at least this on both sides.
 MIN_AUDIO_SECS :: 0.1
 
-// Returns where the clip ends in output time.
 audio_clip_end :: proc(c: Audio_Clip) -> f64 {
 	return c.at_secs + c.length_secs
 }
@@ -81,7 +80,6 @@ audio_clip_after :: proc(track: Audio_Track, t: f64) -> (index: int, ok: bool) {
 	return -1, false
 }
 
-// Returns the index of the track with the given id.
 find_track :: proc(m: Montage, id: u64) -> (index: int, ok: bool) {
 	for track, i in m.tracks {
 		if track.id == id {
@@ -129,7 +127,7 @@ add_track :: proc(m: ^Montage) -> u64 {
 		clips  = make([dynamic]Audio_Clip, allocator),
 	}
 	append(&m.tracks, track)
-	m.changed = true
+	m.revision += 1
 	return track.id
 }
 
@@ -141,7 +139,7 @@ remove_track :: proc(m: ^Montage, id: u64) -> bool {
 	}
 	track_free(&m.tracks[index], m.parts.allocator)
 	ordered_remove(&m.tracks, index)
-	m.changed = true
+	m.revision += 1
 	return true
 }
 
@@ -159,7 +157,7 @@ move_track :: proc(m: ^Montage, id: u64, delta: int) -> bool {
 	track := m.tracks[index]
 	ordered_remove(&m.tracks, index)
 	inject_at(&m.tracks, target, track)
-	m.changed = true
+	m.revision += 1
 	return true
 }
 
@@ -167,7 +165,7 @@ set_track_muted :: proc(m: ^Montage, id: u64, muted: bool) {
 	index, ok := find_track(m^, id)
 	if ok && m.tracks[index].muted != muted {
 		m.tracks[index].muted = muted
-		m.changed = true
+		m.revision += 1
 	}
 }
 
@@ -180,7 +178,7 @@ set_track_volume :: proc(m: ^Montage, id: u64, volume: f64) {
 	clamped := clamp_finite(volume, 0, TRACK_VOLUME_MAX, m.tracks[index].volume)
 	if m.tracks[index].volume != clamped {
 		m.tracks[index].volume = clamped
-		m.changed = true
+		m.revision += 1
 	}
 }
 
@@ -193,7 +191,7 @@ set_track_name :: proc(m: ^Montage, id: u64, name: string) {
 	}
 	delete(m.tracks[index].name, m.parts.allocator)
 	m.tracks[index].name = strings.clone(trimmed, m.parts.allocator)
-	m.changed = true
+	m.revision += 1
 }
 
 // Returns the start nearest to `at` (never below 0) at which a clip `length` long fits on the track
@@ -261,7 +259,7 @@ add_audio_clip :: proc(
 	track := &m.tracks[index]
 	c.at_secs = audio_free_at(track^, 0, max(at, 0), playable)
 	track_insert(track, c)
-	m.changed = true
+	m.revision += 1
 	return c.id
 }
 
@@ -301,7 +299,7 @@ move_audio_clip :: proc(m: ^Montage, id: u64, track_id: u64, at: f64) -> bool {
 	ordered_remove(&m.tracks[ti].clips, ci)
 	c.at_secs = free_at
 	track_insert(&m.tracks[target], c)
-	m.changed = true
+	m.revision += 1
 	return true
 }
 
@@ -353,7 +351,7 @@ trim_audio_clip :: proc(m: ^Montage, id: u64, edge: Edge, to: f64) {
 		c.length_secs = moved - c.at_secs
 	}
 	fades_fit(c)
-	m.changed = true
+	m.revision += 1
 }
 
 // Splits the audio clip with the given id at output time t into two clips playing the same audio: the
@@ -381,7 +379,7 @@ split_audio_clip :: proc(m: ^Montage, id: u64, t: f64) -> u64 {
 	fades_fit(left)
 	fades_fit(&right)
 	inject_at(&track.clips, ci + 1, right)
-	m.changed = true
+	m.revision += 1
 	return right.id
 }
 
@@ -393,7 +391,7 @@ remove_audio_clip :: proc(m: ^Montage, id: u64) -> bool {
 	}
 	source_free(&m.tracks[ti].clips[ci].source, m.parts.allocator)
 	ordered_remove(&m.tracks[ti].clips, ci)
-	m.changed = true
+	m.revision += 1
 	return true
 }
 
@@ -410,7 +408,7 @@ duplicate_audio_clip :: proc(m: ^Montage, id: u64) -> u64 {
 	c.source = source_clone(c.source, m.parts.allocator)
 	c.at_secs = audio_free_at(track^, 0, audio_clip_end(c), c.length_secs)
 	track_insert(track, c)
-	m.changed = true
+	m.revision += 1
 	return c.id
 }
 
@@ -424,7 +422,7 @@ set_audio_clip_volume :: proc(m: ^Montage, id: u64, volume: f64) {
 	clamped := clamp_finite(volume, 0, AUDIO_VOLUME_MAX, c.volume)
 	if c.volume != clamped {
 		c.volume = clamped
-		m.changed = true
+		m.revision += 1
 	}
 }
 
@@ -441,7 +439,7 @@ set_audio_fades :: proc(m: ^Montage, id: u64, fade_in, fade_out: f64) {
 	c.fade_out_secs = clamp_finite(fade_out, 0, c.length_secs, c.fade_out_secs)
 	fades_fit(c)
 	if c.fade_in_secs != before_in || c.fade_out_secs != before_out {
-		m.changed = true
+		m.revision += 1
 	}
 }
 
@@ -462,7 +460,7 @@ set_audio_file_secs :: proc(m: ^Montage, path: string, secs: f64) {
 			}
 			c.length_secs = min(c.length_secs, secs - c.in_secs)
 			fades_fit(&c)
-			m.changed = true
+			m.revision += 1
 		}
 	}
 }
@@ -488,7 +486,7 @@ remove_audio_source :: proc(m: ^Montage, serve_name: string) {
 			}
 			source_free(&track.clips[i].source, m.parts.allocator)
 			ordered_remove(&track.clips, i)
-			m.changed = true
+			m.revision += 1
 		}
 	}
 }

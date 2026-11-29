@@ -89,7 +89,6 @@ add_range_to_montage :: proc(a: ^App) {
 	if montage.add_part(&a.montage, b.in_ms, b.out_ms, label) == 0 {
 		return
 	}
-	montage_changed(a)
 	fullscreen_flash(a, .Right)
 	notify(a, .Success, "Added clip to Editor")
 }

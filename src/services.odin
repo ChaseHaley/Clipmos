@@ -36,7 +36,10 @@ Services :: struct {
 	gsi_batch:        [dynamic]gsi.Message,
 	events_pending:   bool,
 	events_save_at:   i64,
-	montage_pending:  bool,
+	// The montage revision montage.json holds, the revision services_poll last saw, and when the montage
+	// will have been quiet long enough to write.
+	montage_saved:    u64,
+	montage_seen:     u64,
 	montage_save_at:  i64,
 	// config.json edits that need no recorder command (the Buffer view's volume), written when quiet.
 	config_pending:   bool,
@@ -122,7 +125,7 @@ services_destroy :: proc(a: ^App) {
 	host.inbox_destroy(&s.install.results, services_install_result_destroy)
 	obs_setup_destroy(a)
 	if a.event_store.changed {_ = events.store_save(&a.event_store)}
-	if a.montage.changed {_ = montage.montage_save(&a.montage, a.paths.montage_file)}
+	if a.montage.revision != s.montage_saved {_ = montage.montage_save(a.montage, a.paths.montage_file)}
 	if s.config_pending {_, _ = config.config_save(a.config, a.paths)}
 
 	for &m in s.recorder_batch {recorder.message_destroy(&m)}
@@ -194,13 +197,16 @@ services_poll :: proc(a: ^App) {
 			notify(a, .Error, "Could not save events.json")
 		}
 	}
-	if a.montage.changed && !s.montage_pending {
-		s.montage_pending = true
+	if a.montage.revision != s.montage_seen {
+		s.montage_seen = a.montage.revision
 		s.montage_save_at = now + SERVICES_SAVE_DEBOUNCE_MS
 	}
-	if s.montage_pending && now >= s.montage_save_at {
-		s.montage_pending = false
-		if !montage.montage_save(&a.montage, a.paths.montage_file) {
+	if a.montage.revision != s.montage_saved && now >= s.montage_save_at {
+		if montage.montage_save(a.montage, a.paths.montage_file) {
+			s.montage_saved = a.montage.revision
+		} else {
+			// Tried again after the next edit, and at exit.
+			s.montage_save_at = max(i64)
 			notify(a, .Error, "Could not save montage.json")
 		}
 	}
@@ -210,19 +216,6 @@ services_poll :: proc(a: ^App) {
 			notify(a, .Error, fmt.tprintf("Failed to save settings: %s", message))
 		}
 	}
-}
-
-// Called after every montage edit: the edit joins the undo history, and montage.json is written once edits
-// stop for a second.
-montage_changed :: proc(a: ^App) {
-	a.history.pending = true
-	montage_save_soon(a)
-}
-
-// Writes montage.json once the montage has not changed for a second.
-montage_save_soon :: proc(a: ^App) {
-	a.services.montage_pending = true
-	a.services.montage_save_at = services_now_ms(a) + SERVICES_SAVE_DEBOUNCE_MS
 }
 
 // Called after a config field that only the UI uses changes (the Buffer view's volume and mute, the event

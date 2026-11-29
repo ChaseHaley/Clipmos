@@ -46,8 +46,9 @@ Montage :: struct {
 	clip_muted:  bool,
 	// The audio tracks, top to bottom.
 	tracks:      [dynamic]Audio_Track,
-	// Set by every edit and cleared by a successful montage_save, so the UI knows when to persist.
-	changed:     bool,
+	// Moves on with every edit that changes something, and never back, so saving and the undo history can
+	// tell a real edit from a no-op by comparing it with the revision they last saw.
+	revision:    u64,
 }
 
 // Which end of a part or audio clip a trim moves.
@@ -55,9 +56,6 @@ Edge :: enum {
 	Start,
 	End,
 }
-
-// The quick speed chips of the Buffer view's montage queue.
-SPEEDS :: [?]f64{0.5, 1, 2, 4, 8}
 
 // Every part's speed is kept in this range, and preview and export clamp to it as well.
 SPEED_MIN :: 0.1
@@ -127,7 +125,6 @@ part_speed :: proc(p: Part) -> f64 {
 	return clamp(p.speed, SPEED_MIN, SPEED_MAX)
 }
 
-// Returns the index of the part with the given id.
 find_part :: proc(m: Montage, id: u64) -> (index: int, ok: bool) {
 	for part, i in m.parts {
 		if part.id == id {
@@ -152,7 +149,7 @@ add_part :: proc(m: ^Montage, start_ms, end_ms: i64, label: string) -> u64 {
 		volume   = 1,
 	}
 	append(&m.parts, part)
-	m.changed = true
+	m.revision += 1
 	return part.id
 }
 
@@ -164,7 +161,7 @@ remove_part :: proc(m: ^Montage, id: u64) -> bool {
 	}
 	delete(m.parts[index].label, m.parts.allocator)
 	ordered_remove(&m.parts, index)
-	m.changed = true
+	m.revision += 1
 	return true
 }
 
@@ -177,7 +174,7 @@ clear_parts :: proc(m: ^Montage) {
 		delete(part.label, m.parts.allocator)
 	}
 	clear(&m.parts)
-	m.changed = true
+	m.revision += 1
 }
 
 // Moves the part with the given id delta places (negative = earlier), stopping at either end of the list.
@@ -204,7 +201,7 @@ move_part_to :: proc(m: ^Montage, id: u64, target: int) -> bool {
 	part := m.parts[index]
 	ordered_remove(&m.parts, index)
 	inject_at(&m.parts, to, part)
-	m.changed = true
+	m.revision += 1
 	return true
 }
 
@@ -219,7 +216,7 @@ duplicate_part :: proc(m: ^Montage, id: u64) -> u64 {
 	duplicate.id = take_id(m)
 	duplicate.label = strings.concatenate({duplicate.label, " (copy)"}, m.parts.allocator)
 	inject_at(&m.parts, index + 1, duplicate)
-	m.changed = true
+	m.revision += 1
 	return duplicate.id
 }
 
@@ -232,7 +229,7 @@ set_speed :: proc(m: ^Montage, id: u64, speed: f64) {
 	clamped := clamp(speed, SPEED_MIN, SPEED_MAX)
 	if m.parts[index].speed != clamped {
 		m.parts[index].speed = clamped
-		m.changed = true
+		m.revision += 1
 	}
 }
 
@@ -240,7 +237,7 @@ set_muted :: proc(m: ^Montage, id: u64, muted: bool) {
 	index, ok := find_part(m^, id)
 	if ok && m.parts[index].muted != muted {
 		m.parts[index].muted = muted
-		m.changed = true
+		m.revision += 1
 	}
 }
 
@@ -253,7 +250,7 @@ set_part_volume :: proc(m: ^Montage, id: u64, volume: f64) {
 	clamped := clamp_finite(volume, 0, PART_VOLUME_MAX, m.parts[index].volume)
 	if m.parts[index].volume != clamped {
 		m.parts[index].volume = clamped
-		m.changed = true
+		m.revision += 1
 	}
 }
 
@@ -265,7 +262,7 @@ set_label :: proc(m: ^Montage, id: u64, label: string) {
 	}
 	delete(m.parts[index].label, m.parts.allocator)
 	m.parts[index].label = strings.clone(label, m.parts.allocator)
-	m.changed = true
+	m.revision += 1
 }
 
 // Splits the part under the output-time playhead out_sec into two parts that together cover exactly the
@@ -293,18 +290,18 @@ split_at :: proc(m: ^Montage, out_sec: f64) -> bool {
 	delete(part.label, allocator)
 	m.parts[index] = left
 	inject_at(&m.parts, index + 1, right)
-	m.changed = true
+	m.revision += 1
 	return true
 }
 
 // Moves one edge of a part by delta_ms, keeping it inside [min_ms, max_ms] (the caller's footage limits)
 // and the part at least MIN_PART_MS long. An edge never moves against the direction of delta_ms, so a part
 // already outside the limits is not dragged further by a clamp. Nothing changes when the limits leave no
-// room for the edge.
-trim :: proc(m: ^Montage, id: u64, edge: Edge, delta_ms: i64, min_ms, max_ms: i64) {
+// room for the edge. Returns whether the edge moved.
+trim :: proc(m: ^Montage, id: u64, edge: Edge, delta_ms: i64, min_ms, max_ms: i64) -> bool {
 	index, ok := find_part(m^, id)
 	if !ok || delta_ms == 0 {
-		return
+		return false
 	}
 	part := &m.parts[index]
 	old, lo, hi: i64
@@ -315,11 +312,11 @@ trim :: proc(m: ^Montage, id: u64, edge: Edge, delta_ms: i64, min_ms, max_ms: i6
 		old, lo, hi = part.end_ms, part.start_ms + MIN_PART_MS, max_ms
 	}
 	if lo > hi {
-		return
+		return false
 	}
 	moved := clamp(old + delta_ms, lo, hi)
 	if (delta_ms > 0 && moved <= old) || (delta_ms < 0 && moved >= old) {
-		return
+		return false
 	}
 	switch edge {
 	case .Start:
@@ -327,7 +324,8 @@ trim :: proc(m: ^Montage, id: u64, edge: Edge, delta_ms: i64, min_ms, max_ms: i6
 	case .End:
 		part.end_ms = moved
 	}
-	m.changed = true
+	m.revision += 1
+	return true
 }
 
 // Replaces the title with a copy of title.
@@ -337,7 +335,7 @@ set_title :: proc(m: ^Montage, title: string) {
 	}
 	delete(m.title, m.parts.allocator)
 	m.title = strings.clone(title, m.parts.allocator)
-	m.changed = true
+	m.revision += 1
 }
 
 // Sets the Clip Audio volume, clamped to [0, CLIP_VOLUME_MAX].
@@ -345,7 +343,7 @@ set_clip_volume :: proc(m: ^Montage, volume: f64) {
 	clamped := clamp_finite(volume, 0, CLIP_VOLUME_MAX, m.clip_volume)
 	if clamped != m.clip_volume {
 		m.clip_volume = clamped
-		m.changed = true
+		m.revision += 1
 	}
 }
 
@@ -353,7 +351,7 @@ set_clip_volume :: proc(m: ^Montage, volume: f64) {
 set_clip_muted :: proc(m: ^Montage, muted: bool) {
 	if m.clip_muted != muted {
 		m.clip_muted = muted
-		m.changed = true
+		m.revision += 1
 	}
 }
 

@@ -4,9 +4,6 @@ import "core:math"
 import "cosmos:ui"
 import "clipmos:montage"
 
-// How long a fade the menu adds is, at most half the clip.
-EDITOR_FADE_SECS :: 1.0
-
 // What the Editor's right-click menu acts on.
 Editor_Menu_Kind :: enum {
 	Part,
@@ -22,24 +19,6 @@ Editor_Menu :: struct {
 	id:          u64,
 	pos:         [2]f32,
 	just_opened: bool,
-}
-
-@(private = "file")
-Editor_Menu_Item :: enum {
-	Split,
-	Duplicate,
-	Mute,
-	Unmute,
-	Fade_In,
-	Fade_Out,
-	Remove_Fade_In,
-	Remove_Fade_Out,
-	Reset_Speed,
-	Reset_Volume,
-	Move_Up,
-	Move_Down,
-	Delete,
-	Delete_Track,
 }
 
 editor_menu_open :: proc(a: ^App, pos: [2]f32, kind: Editor_Menu_Kind, id: u64) {
@@ -68,10 +47,10 @@ editor_menu_draw :: proc(a: ^App) {
 	pad, gap, row_h := dp(a, 5), dp(a, 2), dp(a, 26)
 	icon := dp(a, 16)
 	width := dp(a, 180)
-	for item in items {
-		label, _, keys := editor_menu_item_text(item)
-		w := pad * 2 + dp(a, 10) + icon + dp(a, 8) + text_width(a, label, .Body) + dp(a, 24) +
-			text_width(a, keys, .Small) + dp(a, 10)
+	for action in items {
+		info := editor_actions[action]
+		w := pad * 2 + dp(a, 10) + icon + dp(a, 8) + text_width(a, info.label, .Body) + dp(a, 24) +
+			text_width(a, info.shortcut, .Small) + dp(a, 10)
 		width = max(width, w)
 	}
 	height := pad * 2 + f32(len(items)) * (row_h + gap) - gap
@@ -85,24 +64,25 @@ editor_menu_draw :: proc(a: ^App) {
 	_ = interact(a, id_of("editor_menu.panel"), panel)
 	body := rect_inset(panel, pad, pad)
 	chosen := -1
-	for item, i in items {
+	for action, i in items {
 		row := cut_top(&body, row_h)
 		if i < len(items) - 1 {_ = cut_top(&body, gap)}
-		hit := interact(a, id_of("editor_menu.item", int(item)), row, .Hand)
+		hit := interact(a, id_of("editor_menu.item", int(action)), row, .Hand)
 		if hit.hovered {fill(a, row, pal.selection, ui.pill_radius(row))}
-		label, glyph, keys := editor_menu_item_text(item)
+		info := editor_actions[action]
 		content := rect_inset(row, dp(a, 10), 0)
-		color := pal.danger if item == .Delete || item == .Delete_Track else pal.muted
-		glyph_draw(a, glyph, {content.x, math.round(row.y + (row.height - icon) / 2), icon, icon}, color)
+		color := pal.danger if action == .Delete || action == .Delete_Track else pal.muted
+		glyph_draw(a, info.glyph, {content.x, math.round(row.y + (row.height - icon) / 2), icon, icon}, color)
 		_ = cut_left(&content, icon + dp(a, 8))
+		keys := info.shortcut
 		if keys != "" {text(a, cut_right(&content, text_width(a, keys, .Small)), keys, .Small, pal.faint, .Right)}
-		text(a, content, label, .Body, pal.text)
-		if hit.clicked {chosen = int(item)}
+		text(a, content, info.label, .Body, pal.text)
+		if hit.clicked {chosen = int(action)}
 	}
 	if chosen >= 0 {
-		target, kind := menu.id, menu.kind
+		target := menu.id
 		editor_menu_close(a)
-		editor_menu_run(a, Editor_Menu_Item(chosen), kind, target)
+		editor_act(a, Editor_Action(chosen), target)
 		return
 	}
 	outside := a.ui.mouse_pressed != {} && !rect_contains(panel, a.ui.pointer)
@@ -110,117 +90,35 @@ editor_menu_draw :: proc(a: ^App) {
 	menu.just_opened = false
 }
 
-// The items for the menu's target, in the temp allocator; false when the target is gone.
+// The actions for the menu's target, in the temp allocator; false when the target is gone.
 @(private = "file")
-editor_menu_items :: proc(a: ^App) -> (items: []Editor_Menu_Item, ok: bool) {
+editor_menu_items :: proc(a: ^App) -> (items: []Editor_Action, ok: bool) {
 	menu := &a.editor.menu
 	m := &a.montage
-	list := make([dynamic]Editor_Menu_Item, 0, len(Editor_Menu_Item), context.temp_allocator)
+	list := make([dynamic]Editor_Action, 0, len(Editor_Action), context.temp_allocator)
 	switch menu.kind {
 	case .Part:
 		index := montage.find_part(m^, menu.id) or_return
 		part := m.parts[index]
-		append(&list, Editor_Menu_Item.Split, Editor_Menu_Item.Duplicate)
-		append(&list, Editor_Menu_Item.Unmute if part.muted else Editor_Menu_Item.Mute)
-		if part.speed != 1 {append(&list, Editor_Menu_Item.Reset_Speed)}
-		if part.volume != 1 {append(&list, Editor_Menu_Item.Reset_Volume)}
-		append(&list, Editor_Menu_Item.Delete)
+		append(&list, Editor_Action.Split, Editor_Action.Duplicate)
+		append(&list, Editor_Action.Unmute if part.muted else Editor_Action.Mute)
+		if part.speed != 1 {append(&list, Editor_Action.Reset_Speed)}
+		if part.volume != 1 {append(&list, Editor_Action.Reset_Volume)}
+		append(&list, Editor_Action.Delete)
 	case .Audio:
 		ti, ci := montage.find_audio_clip(m^, menu.id) or_return
 		c := m.tracks[ti].clips[ci]
-		append(&list, Editor_Menu_Item.Split, Editor_Menu_Item.Duplicate)
-		append(&list, Editor_Menu_Item.Remove_Fade_In if c.fade_in_secs > 0 else Editor_Menu_Item.Fade_In)
-		append(&list, Editor_Menu_Item.Remove_Fade_Out if c.fade_out_secs > 0 else Editor_Menu_Item.Fade_Out)
-		if c.volume != 1 {append(&list, Editor_Menu_Item.Reset_Volume)}
-		append(&list, Editor_Menu_Item.Delete)
+		append(&list, Editor_Action.Split, Editor_Action.Duplicate)
+		append(&list, Editor_Action.Remove_Fade_In if c.fade_in_secs > 0 else Editor_Action.Fade_In)
+		append(&list, Editor_Action.Remove_Fade_Out if c.fade_out_secs > 0 else Editor_Action.Fade_Out)
+		if c.volume != 1 {append(&list, Editor_Action.Reset_Volume)}
+		append(&list, Editor_Action.Delete)
 	case .Track:
 		index := montage.find_track(m^, menu.id) or_return
-		if index > 0 {append(&list, Editor_Menu_Item.Move_Up)}
-		if index < len(m.tracks) - 1 {append(&list, Editor_Menu_Item.Move_Down)}
-		append(&list, Editor_Menu_Item.Unmute if m.tracks[index].muted else Editor_Menu_Item.Mute)
-		append(&list, Editor_Menu_Item.Delete_Track)
+		if index > 0 {append(&list, Editor_Action.Move_Up)}
+		if index < len(m.tracks) - 1 {append(&list, Editor_Action.Move_Down)}
+		append(&list, Editor_Action.Unmute if m.tracks[index].muted else Editor_Action.Mute)
+		append(&list, Editor_Action.Delete_Track)
 	}
 	return list[:], true
-}
-
-@(private = "file")
-editor_menu_item_text :: proc(item: Editor_Menu_Item) -> (label: string, glyph: Glyph, keys: string) {
-	switch item {
-	case .Split:
-		return "Split at playhead", .Split, "S"
-	case .Duplicate:
-		return "Duplicate", .Copy, "Ctrl+D"
-	case .Mute:
-		return "Mute", .Mute, ""
-	case .Unmute:
-		return "Unmute", .Volume, ""
-	case .Fade_In:
-		return "Fade in", .Up, ""
-	case .Fade_Out:
-		return "Fade out", .Down, ""
-	case .Remove_Fade_In:
-		return "Remove fade in", .Close, ""
-	case .Remove_Fade_Out:
-		return "Remove fade out", .Close, ""
-	case .Reset_Speed:
-		return "Reset speed", .Refresh, ""
-	case .Reset_Volume:
-		return "Reset volume", .Refresh, ""
-	case .Move_Up:
-		return "Move up", .Up, ""
-	case .Move_Down:
-		return "Move down", .Down, ""
-	case .Delete:
-		return "Delete", .Trash, "Del"
-	case .Delete_Track:
-		return "Delete track", .Trash, ""
-	}
-	return "", .None, ""
-}
-
-// Runs a chosen item on the part, audio clip or track with id `id`; the menu is already closed.
-@(private = "file")
-editor_menu_run :: proc(a: ^App, item: Editor_Menu_Item, kind: Editor_Menu_Kind, id: u64) {
-	m := &a.montage
-	switch item {
-	case .Split:
-		editor_split_clip(a, id)
-	case .Duplicate:
-		editor_select(a, id)
-		editor_duplicate_selected(a)
-	case .Mute, .Unmute:
-		muted := item == .Mute
-		if kind == .Track {montage.set_track_muted(m, id, muted)} else {montage.set_muted(m, id, muted)}
-		montage_changed(a)
-	case .Fade_In, .Fade_Out, .Remove_Fade_In, .Remove_Fade_Out:
-		ti, ci, ok := montage.find_audio_clip(m^, id)
-		if !ok {return}
-		c := m.tracks[ti].clips[ci]
-		fade_in, fade_out := c.fade_in_secs, c.fade_out_secs
-		#partial switch item {
-		case .Fade_In:
-			fade_in = min(EDITOR_FADE_SECS, c.length_secs / 2)
-		case .Fade_Out:
-			fade_out = min(EDITOR_FADE_SECS, c.length_secs / 2)
-		case .Remove_Fade_In:
-			fade_in = 0
-		case .Remove_Fade_Out:
-			fade_out = 0
-		}
-		montage.set_audio_fades(m, id, fade_in, fade_out)
-		montage_changed(a)
-	case .Reset_Speed:
-		montage.set_speed(m, id, 1)
-		montage_changed(a)
-	case .Reset_Volume:
-		if kind == .Part {montage.set_part_volume(m, id, 1)} else {montage.set_audio_clip_volume(m, id, 1)}
-		montage_changed(a)
-	case .Move_Up, .Move_Down:
-		if montage.move_track(m, id, -1 if item == .Move_Up else 1) {montage_changed(a)}
-	case .Delete:
-		editor_select(a, id)
-		editor_delete_selected(a)
-	case .Delete_Track:
-		editor_track_delete(a, id)
-	}
 }

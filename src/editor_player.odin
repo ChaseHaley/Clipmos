@@ -272,7 +272,7 @@ editor_prerolled :: proc(a: ^App, part: int) -> bool {
 // applies the part settings and keeps the audio tracks' players in step. Also runs the library's own polling.
 editor_poll :: proc(a: ^App) {
 	library_poll(a)
-	editor_selection_fix(a)
+	editor_sync(a)
 	ep := &a.editor.player
 	for &s in ep.slots {
 		if s.ok {mpv.player_poll(&s.player)}

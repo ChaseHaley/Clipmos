@@ -11,7 +11,7 @@ import "clipmos:fsx"
 @(private = "file")
 FILE_VERSION :: 2
 
-// The shape of montage.json: every Montage field except the changed flag.
+// The shape of montage.json: every Montage field except the revision.
 @(private = "file")
 File :: struct {
 	version:     int,
@@ -156,10 +156,9 @@ non_negative :: proc(v: f64) -> f64 {
 	return v if v > 0 else 0
 }
 
-// Writes the montage to path with fsx.write_atomic, which creates the directory if needed, and clears
-// m.changed on success.
+// Writes the montage to path with fsx.write_atomic, which creates the directory if needed.
 @(require_results)
-montage_save :: proc(m: ^Montage, path: string) -> bool {
+montage_save :: proc(m: Montage, path: string) -> bool {
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	file := File {
 		version     = FILE_VERSION,
@@ -174,9 +173,6 @@ montage_save :: proc(m: ^Montage, path: string) -> bool {
 	if marshal_err != nil {
 		return false
 	}
-	if ok, _ := fsx.write_atomic(path, data); !ok {
-		return false
-	}
-	m.changed = false
-	return true
+	ok, _ := fsx.write_atomic(path, data)
+	return ok
 }

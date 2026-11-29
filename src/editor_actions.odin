@@ -1,0 +1,246 @@
+package main
+
+import "core:fmt"
+import "core:math"
+import "cosmos:input"
+import "clipmos:montage"
+
+// The fade the menu's Fade in and Fade out give an audio clip, at most half the clip.
+EDITOR_FADE_SECS :: 1.0
+
+// The id that stands for the Clip Audio track, which has none in the montage: montage ids count up from 1
+// and never get here.
+EDITOR_CLIP_AUDIO :: max(u64)
+
+// What the Editor does to a part, an audio clip or a track, from its keys, its right-click menu, the
+// inspector, the transport and the track headers.
+Editor_Action :: enum {
+	Split,
+	Trim_Start,
+	Trim_End,
+	Duplicate,
+	Delete,
+	Move_Left,
+	Move_Right,
+	Mute,
+	Unmute,
+	Fade_In,
+	Fade_Out,
+	Remove_Fade_In,
+	Remove_Fade_Out,
+	Reset_Speed,
+	Reset_Volume,
+	Move_Up,
+	Move_Down,
+	Delete_Track,
+	Undo,
+	Redo,
+}
+
+Editor_Chord :: struct {
+	key:       input.Key,
+	modifiers: input.Modifiers,
+}
+
+// How an action shows and the keys that run it, which `shortcut` names in menus and tooltips. Unused
+// chords are zero.
+Editor_Action_Info :: struct {
+	label:    string,
+	glyph:    Glyph,
+	shortcut: string,
+	keys:     [3]Editor_Chord,
+}
+
+@(rodata)
+editor_actions := [Editor_Action]Editor_Action_Info {
+	.Split = {"Split at playhead", .Split, "S", {{key = .S}, {key = .B}, {}}},
+	.Trim_Start = {"Trim start to playhead", .None, "Q", {{key = .Q}, {}, {}}},
+	.Trim_End = {"Trim end to playhead", .None, "E", {{key = .E}, {}, {}}},
+	.Duplicate = {"Duplicate", .Copy, "Ctrl+D", {{.D, {.Control}}, {}, {}}},
+	.Delete = {"Delete", .Trash, "Del", {{key = .Delete}, {key = .Backspace}, {key = .X}}},
+	.Move_Left = {"Move Left", .Left, "", {}},
+	.Move_Right = {"Move Right", .Right, "", {}},
+	.Mute = {"Mute", .Mute, "", {}},
+	.Unmute = {"Unmute", .Volume, "", {}},
+	.Fade_In = {"Fade in", .Up, "", {}},
+	.Fade_Out = {"Fade out", .Down, "", {}},
+	.Remove_Fade_In = {"Remove fade in", .Close, "", {}},
+	.Remove_Fade_Out = {"Remove fade out", .Close, "", {}},
+	.Reset_Speed = {"Reset speed", .Refresh, "", {}},
+	.Reset_Volume = {"Reset volume", .Refresh, "", {}},
+	.Move_Up = {"Move up", .Up, "", {}},
+	.Move_Down = {"Move down", .Down, "", {}},
+	.Delete_Track = {"Delete track", .Trash, "", {}},
+	.Undo = {"Undo", .None, "Ctrl+Z", {{.Z, {.Control}}, {}, {}}},
+	.Redo = {"Redo", .None, "Ctrl+Y", {{.Y, {.Control}}, {.Z, {.Control, .Shift}}, {}}},
+}
+
+// An action's tooltip: its label, and its shortcut in brackets when it has one.
+editor_action_tip :: proc(action: Editor_Action) -> string {
+	info := editor_actions[action]
+	if info.shortcut == "" {return info.label}
+	return fmt.tprintf("%s (%s)", info.label, info.shortcut)
+}
+
+// Runs the actions whose keys were pressed: Split and the trims on what is under the playhead, the rest on
+// the selection.
+editor_action_keys :: proc(a: ^App) {
+	for info, action in editor_actions {
+		for chord in info.keys {
+			if chord == {} || !key_pressed(a, chord.key, chord.modifiers) {continue}
+			target := a.editor.selected
+			if action == .Split || action == .Trim_Start || action == .Trim_End {target = editor_playhead_target(a)}
+			editor_act(a, action, target)
+			break
+		}
+	}
+}
+
+// What Split and the trims act on from the keys and the transport: the selected audio clip while the
+// playhead is inside it, else the part under the playhead; 0 when there is none.
+editor_playhead_target :: proc(a: ^App) -> u64 {
+	t := a.editor.out_secs
+	ti, ci, found := montage.find_audio_clip(a.montage, a.editor.selected)
+	if found {
+		c := a.montage.tracks[ti].clips[ci]
+		if c.at_secs < t && t < montage.audio_clip_end(c) {return c.id}
+	}
+	index, _ := montage.locate_out(a.montage, t)
+	if index < 0 {return 0}
+	return a.montage.parts[index].id
+}
+
+// Runs `action` on the part, audio clip or track with id `target`; Undo and Redo take none.
+editor_act :: proc(a: ^App, action: Editor_Action, target: u64) {
+	m := &a.montage
+	switch action {
+	case .Undo:
+		if !history_undo(a) {notify(a, .Info, "Nothing to undo")}
+	case .Redo:
+		if !history_redo(a) {notify(a, .Info, "Nothing to redo")}
+	case .Split:
+		editor_split(a, target)
+	case .Trim_Start:
+		editor_trim_to_playhead(a, target, .Start)
+	case .Trim_End:
+		editor_trim_to_playhead(a, target, .End)
+	case .Duplicate:
+		copy := montage.duplicate_part(m, target)
+		if copy == 0 {copy = montage.duplicate_audio_clip(m, target)}
+		if copy != 0 {editor_select(a, copy)}
+	case .Delete:
+		editor_delete(a, target)
+	case .Move_Left:
+		_ = montage.move_part(m, target, -1)
+	case .Move_Right:
+		_ = montage.move_part(m, target, 1)
+	case .Mute, .Unmute:
+		muted := action == .Mute
+		// Only the setter for what `target` is finds it; see editor_set_volume.
+		if target == EDITOR_CLIP_AUDIO {montage.set_clip_muted(m, muted)}
+		montage.set_muted(m, target, muted)
+		montage.set_track_muted(m, target, muted)
+	case .Fade_In, .Fade_Out, .Remove_Fade_In, .Remove_Fade_Out:
+		ti, ci, ok := montage.find_audio_clip(m^, target)
+		if !ok {break}
+		c := m.tracks[ti].clips[ci]
+		fade_in, fade_out := c.fade_in_secs, c.fade_out_secs
+		#partial switch action {
+		case .Fade_In:
+			fade_in = min(EDITOR_FADE_SECS, c.length_secs / 2)
+		case .Fade_Out:
+			fade_out = min(EDITOR_FADE_SECS, c.length_secs / 2)
+		case .Remove_Fade_In:
+			fade_in = 0
+		case .Remove_Fade_Out:
+			fade_out = 0
+		}
+		montage.set_audio_fades(m, target, fade_in, fade_out)
+	case .Reset_Speed:
+		editor_set_speed(a, target, 1)
+	case .Reset_Volume:
+		editor_set_volume(a, target, 1)
+	case .Move_Up:
+		_ = montage.move_track(m, target, -1)
+	case .Move_Down:
+		_ = montage.move_track(m, target, 1)
+	case .Delete_Track:
+		_ = montage.remove_track(m, target)
+	}
+	editor_sync(a)
+}
+
+// Sets the gain of the part, audio clip or track with id `id`, or of the Clip Audio track. Ids are unique
+// across parts, clips and tracks, so only the setter for what `id` is finds it.
+editor_set_volume :: proc(a: ^App, id: u64, volume: f64) {
+	m := &a.montage
+	if id == EDITOR_CLIP_AUDIO {montage.set_clip_volume(m, volume)}
+	montage.set_part_volume(m, id, volume)
+	montage.set_audio_clip_volume(m, id, volume)
+	montage.set_track_volume(m, id, volume)
+}
+
+// Sets a part's speed rounded to two decimals; montage.set_speed keeps it in range.
+editor_set_speed :: proc(a: ^App, id: u64, speed: f64) {
+	montage.set_speed(&a.montage, id, math.round(speed * 100) / 100)
+}
+
+// Moves one edge of a part by delta_ms, never past the footage the buffer holds; true when it moved.
+editor_trim_part :: proc(a: ^App, id: u64, edge: montage.Edge, delta_ms: i64) -> bool {
+	index, ok := montage.find_part(a.montage, id)
+	if !ok {return false}
+	lo_ms, hi_ms := editor_footage_limits(a, a.montage.parts[index])
+	return montage.trim(&a.montage, id, edge, delta_ms, lo_ms, hi_ms)
+}
+
+// Splits the part or audio clip with id `id` at the playhead and selects the right half; a notice says what
+// to do when the playhead is not inside it, off its edges.
+@(private = "file")
+editor_split :: proc(a: ^App, id: u64) {
+	if id == 0 {return}
+	t := a.editor.out_secs
+	if _, _, audio := montage.find_audio_clip(a.montage, id); audio {
+		if right := montage.split_audio_clip(&a.montage, id, t); right != 0 {
+			editor_select(a, right)
+			return
+		}
+	} else if index, found := montage.find_part(a.montage, id); found {
+		under, _ := montage.locate_out(a.montage, t)
+		if under == index && montage.split_at(&a.montage, t) {
+			editor_select(a, a.montage.parts[index + 1].id)
+			return
+		}
+	}
+	notify(a, .Info, "Move the playhead inside the clip (off its edges) to split it")
+}
+
+// Trims the start (or end) of the audio clip or part with id `id` to the playhead, which must be inside it.
+// A part's track closes up behind the cut, so the playhead then shows the frame after it.
+@(private = "file")
+editor_trim_to_playhead :: proc(a: ^App, id: u64, edge: montage.Edge) {
+	t := a.editor.out_secs
+	if _, _, audio := montage.find_audio_clip(a.montage, id); audio {
+		montage.trim_audio_clip(&a.montage, id, edge, t)
+		return
+	}
+	index, at_ms := montage.locate_out(a.montage, t)
+	if index < 0 || a.montage.parts[index].id != id {return}
+	part := a.montage.parts[index]
+	if !editor_trim_part(a, id, edge, at_ms - (part.start_ms if edge == .Start else part.end_ms)) {return}
+	editor_select(a, id)
+	editor_seek(a, montage.out_of_part(a.montage, index) if edge == .Start else t, true)
+}
+
+// Removes the part or audio clip with id `id`. A part's track closes up and its neighbour, which took its
+// place, is selected next.
+@(private = "file")
+editor_delete :: proc(a: ^App, id: u64) {
+	e := &a.editor
+	if index, found := montage.find_part(a.montage, id); found {
+		_ = montage.remove_part(&a.montage, id)
+		e.selected, e.selected_index = id, index
+		editor_selection_fix(a)
+	} else {
+		_ = montage.remove_audio_clip(&a.montage, id)
+	}
+}

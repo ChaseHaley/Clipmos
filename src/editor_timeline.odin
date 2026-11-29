@@ -138,7 +138,7 @@ Editor_Timeline :: struct {
 	settling:     bool,
 	// The track being renamed in its header, and the name field.
 	rename:       u64,
-	rename_field: Field,
+	rename_field: Bound_Field,
 	wave:         [EDITOR_WAVE_MAX]f32,
 	// The lanes' rect as last laid out, which presses and zooms map against.
 	lanes:        Rect,
@@ -174,7 +174,7 @@ editor_timeline_init :: proc(a: ^App) {
 editor_timeline_destroy :: proc(a: ^App) {
 	tl := &a.editor.timeline
 	delete(tl.slots)
-	field_destroy(&tl.rename_field)
+	bound_field_destroy(&tl.rename_field)
 }
 
 // The height the timeline wants: its ruler, every row and the scrollbar.
@@ -190,23 +190,6 @@ editor_content_secs :: proc(a: ^App) -> f64 {
 		for c in track.clips {content = max(content, montage.audio_clip_end(c))}
 	}
 	return content
-}
-
-// Gives audio clips whose file's length is not known yet that length once the waveform analysis has it,
-// which shortens clips that ran past the file's end. This is not an edit of the user's, so it is saved but
-// not an undo step.
-@(private = "file")
-editor_learn_file_secs :: proc(a: ^App) {
-	for track in a.montage.tracks {
-		for c in track.clips {
-			if c.file_secs > 0 {continue}
-			if secs, ok := waveform_file_secs(a, c.source.path); ok {
-				montage.set_audio_file_secs(&a.montage, c.source.path, secs)
-				montage_save_soon(a)
-				return
-			}
-		}
-	}
 }
 
 // Zooms by `factor` keeping output time `anchor` where it is, unless it is off screen; zooming out as far
@@ -265,7 +248,6 @@ editor_timeline_draw :: proc(a: ^App, r: Rect) {
 	bar := Rect{area.x, bar_row.y, area.width, bar_row.height}
 
 	tl.lanes = area
-	editor_learn_file_secs(a)
 	editor_view_update(a, area.width)
 	room := max(0, editor_rows_height(a) - area.height)
 	tl.scroll_y = clamp(tl.scroll_y, 0, room)
@@ -930,10 +912,10 @@ editor_clip_audio_lane :: proc(a: ^App, lane: Rect, boxes: []Editor_Box) {
 		// At the bottom, clear of the volume line near the top.
 		toggle := Rect{bar.x + dp(a, 3), bar.y + bar.height - dp(a, 3) - button_size, button_size, button_size}
 		glyph: Glyph = .Mute if part.muted else .Volume
-		tip := "Unmute" if part.muted else "Mute"
+		action: Editor_Action = .Unmute if part.muted else .Mute
+		tip := editor_actions[action].label
 		if icon_button(a, id_of("editor.part_mute", int(part.id)), toggle, glyph, tip, selected = part.muted) {
-			montage.set_muted(m, part.id, !part.muted)
-			montage_changed(a)
+			editor_act(a, action, part.id)
 		}
 	}
 }
@@ -1176,8 +1158,7 @@ editor_head_draw :: proc(a: ^App, row: Editor_Row) -> bool {
 		r := row.head
 		r.width = button_width(a, label, .Plus, .Ghost)
 		if button(a, id_of("editor.track_add"), r, label, .Ghost, .Plus, tooltip = "Add an audio track") {
-			montage.add_track(m)
-			montage_changed(a)
+			_ = montage.add_track(m)
 			return true
 		}
 		return false
@@ -1192,10 +1173,10 @@ editor_head_draw :: proc(a: ^App, row: Editor_Row) -> bool {
 	muted := m.clip_muted
 	name := "Clip Audio"
 	volume, max_volume := m.clip_volume, montage.CLIP_VOLUME_MAX
-	track_id: u64
+	target: u64 = EDITOR_CLIP_AUDIO
 	if row.kind == .Track {
 		track := m.tracks[row.track]
-		muted, name, volume, max_volume, track_id = track.muted, track.name, track.volume, montage.TRACK_VOLUME_MAX,
+		muted, name, volume, max_volume, target = track.muted, track.name, track.volume, montage.TRACK_VOLUME_MAX,
 			track.id
 		if head_it.right_clicked {editor_menu_open(a, head_it.pos, .Track, track.id)}
 	}
@@ -1204,18 +1185,14 @@ editor_head_draw :: proc(a: ^App, row: Editor_Row) -> bool {
 	tip := "Unmute track" if muted else "Mute track"
 	mute_id := id_of("editor.track_mute", int(row.kind) * 1000 + row.track)
 	if icon_button(a, mute_id, cut_left(&inner, control), glyph, tip, selected = muted) {
-		if row.kind == .Track {
-			montage.set_track_muted(m, track_id, !muted)
-		} else {
-			montage.set_clip_muted(m, !muted)
-		}
-		montage_changed(a)
+		editor_act(a, .Unmute if muted else .Mute, target)
 	}
 	_ = cut_left(&inner, dp(a, 4))
 	if row.kind == .Track && a.ui.pointer_inside && rect_contains(head, a.ui.pointer) {
-		if icon_button(a, id_of("editor.track_remove", int(track_id)), cut_right(&inner, control), .Close,
-			   "Delete track") {
-			editor_track_delete(a, track_id)
+		remove := editor_actions[.Delete_Track]
+		if icon_button(a, id_of("editor.track_remove", int(target)), cut_right(&inner, control), .Close,
+			   remove.label) {
+			editor_act(a, .Delete_Track, target)
 			return true
 		}
 	} else {
@@ -1226,16 +1203,12 @@ editor_head_draw :: proc(a: ^App, row: Editor_Row) -> bool {
 	_ = cut_right(&inner, gap)
 	name_w := min(text_width(a, "Clip Audio", .Small) + gap, inner.width - dp(a, EDITOR_SLIDER_MIN_W))
 	name_r := cut_left(&inner, max(name_w, 0))
-	if row.kind == .Track && tl.rename == track_id {
+	if row.kind == .Track && tl.rename == target {
 		field_r := Rect{name_r.x, name_r.y, name_r.width + inner.width, name_r.height}
 		field_id := id_of("editor.track_name")
-		_, submitted := text_field(a, field_id, field_r, &tl.rename_field, "Track name")
-		if submitted || a.ui.focus != field_id {
-			typed := strings.trim_space(field_text(&tl.rename_field))
-			if typed != "" && typed != m.tracks[row.track].name {
-				montage.set_track_name(m, track_id, typed)
-				montage_changed(a)
-			}
+		typed, to, commit := bound_field(a, field_id, field_r, &tl.rename_field, target, name, "Track name")
+		if commit {montage.set_track_name(m, to, typed)}
+		if commit || a.ui.focus != field_id {
 			tl.rename = 0
 			if a.ui.focus == field_id {focus_clear(a)}
 		}
@@ -1245,33 +1218,20 @@ editor_head_draw :: proc(a: ^App, row: Editor_Row) -> bool {
 	name_it := interact(a, name_id, name_r)
 	text(a, name_r, name, .Small, pal.muted if muted else pal.text)
 	if row.kind == .Track {
-		if name_it.right_clicked {editor_menu_open(a, name_it.pos, .Track, track_id)}
+		if name_it.right_clicked {editor_menu_open(a, name_it.pos, .Track, target)}
 		tooltip_set(a, name_id, name_r, "Double-click to rename")
 		if name_it.double_clicked {
-			tl.rename = track_id
-			field_set(&tl.rename_field, name)
-			a.ui.focus = id_of("editor.track_name")
+			tl.rename = target
+			bound_field_focus(a, id_of("editor.track_name"))
 		}
 	}
 	slider_r := inner
 	slider_r.width = max(slider_r.width, dp(a, EDITOR_SLIDER_MIN_W))
 	slider_id := id_of("editor.track_volume", int(row.kind) * 1000 + row.track)
 	if slider(a, slider_id, slider_r, &volume, 0, max_volume, EDITOR_VOLUME_STEP) {
-		if row.kind == .Track {
-			montage.set_track_volume(m, track_id, volume)
-		} else {
-			montage.set_clip_volume(m, volume)
-		}
-		montage_changed(a)
+		editor_set_volume(a, target, volume)
 	}
 	return false
-}
-
-// Deletes an audio track and its clips.
-editor_track_delete :: proc(a: ^App, id: u64) {
-	if !montage.remove_track(&a.montage, id) {return}
-	editor_selection_fix(a)
-	montage_changed(a)
 }
 
 // A gain as a whole percentage: "85%".
@@ -1433,10 +1393,7 @@ editor_drag_update :: proc(a: ^App, rows: []Editor_Row, area: Rect) {
 			slot_motion^ = {from = shown, value = shown, target = shown}
 		}
 		tl.settling = true
-		if montage.move_part_to(m, d.id, d.slot) {
-			editor_select(a, d.id)
-			montage_changed(a)
-		}
+		_ = montage.move_part_to(m, d.id, d.slot)
 		d^ = {}
 	case .Part_Trim:
 		editor_part_trim_update(a, t, held)
@@ -1453,15 +1410,7 @@ editor_drag_update :: proc(a: ^App, rows: []Editor_Row, area: Rect) {
 		full := lane.y + lane.height - f32(editor_gain_share(1)) * lane.height
 		if abs(y - full) < dp(a, EDITOR_SNAP) / 2 && .Alt not_in a.ui.modifiers {gain = 1}
 		gain = math.round(gain * 100) / 100
-		if d.kind == .Part_Gain {
-			if index, ok := montage.find_part(m^, d.id); ok && m.parts[index].volume != gain {
-				montage.set_part_volume(m, d.id, gain)
-				montage_changed(a)
-			}
-		} else if ti, ci, ok := montage.find_audio_clip(m^, d.id); ok && m.tracks[ti].clips[ci].volume != gain {
-			montage.set_audio_clip_volume(m, d.id, gain)
-			montage_changed(a)
-		}
+		editor_set_volume(a, d.id, gain)
 		if !held {d^ = {}}
 	case .Audio_Move:
 		editor_audio_move_update(a, rows, t, held)
@@ -1471,9 +1420,7 @@ editor_drag_update :: proc(a: ^App, rows: []Editor_Row, area: Rect) {
 		if s, ok := editor_snap(a, want, d.id, len(m.parts) + 1); ok {
 			want, d.snapped, d.snap_secs = s, true, s
 		}
-		editor_audio_edit(a, d.id, proc(m: ^montage.Montage, id: u64, edge: montage.Edge, value: f64) {
-			montage.trim_audio_clip(m, id, edge, value)
-		}, d.edge, want)
+		montage.trim_audio_clip(m, d.id, d.edge, want)
 		if !held {d^ = {}}
 	case .Fade_In, .Fade_Out:
 		ti, ci, ok := montage.find_audio_clip(m^, d.id)
@@ -1485,14 +1432,11 @@ editor_drag_update :: proc(a: ^App, rows: []Editor_Row, area: Rect) {
 		// The other fade stays as it was pressed, however far this one goes on the way.
 		fade_in, fade_out := d.fade_in, d.fade_out
 		if d.kind == .Fade_In {
-			fade_in = clamp(t - c.at_secs, 0, c.length_secs)
+			fade_in = t - c.at_secs
 		} else {
-			fade_out = clamp(montage.audio_clip_end(c) - t, 0, c.length_secs)
+			fade_out = montage.audio_clip_end(c) - t
 		}
-		if fade_in != c.fade_in_secs || fade_out != c.fade_out_secs {
-			montage.set_audio_fades(m, d.id, fade_in, fade_out)
-			montage_changed(a)
-		}
+		montage.set_audio_fades(m, d.id, fade_in, fade_out)
 		if !held {d^ = {}}
 	case .Library:
 		editor_library_drop_update(a, rows, area, t, held)
@@ -1558,8 +1502,7 @@ editor_part_trim_update :: proc(a: ^App, t: f64, held: bool) {
 		return
 	}
 	current := part.start_ms if d.edge == .Start else part.end_ms
-	montage.trim(m, d.id, d.edge, d.pending_ms - current, lo_ms, hi_ms)
-	if m.parts[index].start_ms != part.start_ms || m.parts[index].end_ms != part.end_ms {montage_changed(a)}
+	_ = editor_trim_part(a, d.id, d.edge, d.pending_ms - current)
 	e.player.scrubbing = false
 	start := montage.out_of_part(m^, index)
 	land := start
@@ -1578,23 +1521,6 @@ editor_footage_limits :: proc(a: ^App, part: montage.Part) -> (lo_ms, hi_ms: i64
 		hi_ms = max(hi_ms, segments[len(segments) - 1].end_ms)
 	}
 	return
-}
-
-// Calls `edit` on the audio clip with id `id` and reports the montage changed when the clip did.
-@(private = "file")
-editor_audio_edit :: proc(
-	a: ^App,
-	id: u64,
-	edit: proc(m: ^montage.Montage, id: u64, edge: montage.Edge, value: f64),
-	edge: montage.Edge,
-	value: f64,
-) {
-	ti, ci, ok := montage.find_audio_clip(a.montage, id)
-	if !ok {return}
-	before := a.montage.tracks[ti].clips[ci]
-	edit(&a.montage, id, edge, value)
-	ti, ci, ok = montage.find_audio_clip(a.montage, id)
-	if ok && a.montage.tracks[ti].clips[ci] != before {montage_changed(a)}
 }
 
 // An audio clip move follows the pointer, snapped by either end: onto the track under the pointer (the
@@ -1628,20 +1554,12 @@ editor_audio_move_update :: proc(a: ^App, rows: []Editor_Row, t: f64, held: bool
 	}
 	if d.new_track {
 		d.drop_at = want
-		if m.tracks[ti].id != d.track || c.at_secs != d.at {
-			if orig, found := montage.find_track(m^, d.track); found {
-				if montage.move_audio_clip(m, d.id, m.tracks[orig].id, d.at) {montage_changed(a)}
-			}
-		}
-	} else if montage.move_audio_clip(m, d.id, m.tracks[target].id, want) {
-		montage_changed(a)
+		_ = montage.move_audio_clip(m, d.id, d.track, d.at)
+	} else {
+		_ = montage.move_audio_clip(m, d.id, m.tracks[target].id, want)
 	}
 	if held {return}
-	if d.new_track {
-		track := montage.add_track(m)
-		_ = montage.move_audio_clip(m, d.id, track, d.drop_at)
-		montage_changed(a)
-	}
+	if d.new_track {_ = montage.move_audio_clip(m, d.id, montage.add_track(m), d.drop_at)}
 	d^ = {}
 }
 
@@ -1676,23 +1594,14 @@ editor_library_drop_update :: proc(a: ^App, rows: []Editor_Row, area: Rect, t: f
 	row := d.drop_row
 	d^ = {}
 	if row < 0 {return}
-	source := montage.Audio_Source{path = item.path, filename = item.filename, serve_name = item.serve_name}
-	file_secs, _ := waveform_file_secs(a, item.path)
-	length := editor_audio_length(a, at, file_secs)
-	id: u64
+	track: u64
 	#partial switch rows[row].kind {
 	case .Track:
-		track := a.montage.tracks[rows[row].track].id
-		id = montage.add_audio_clip(&a.montage, track, source, at, 0, length, file_secs)
+		track = a.montage.tracks[rows[row].track].id
 	case .Add:
-		track := montage.add_track(&a.montage)
-		id = montage.add_audio_clip(&a.montage, track, source, at, 0, length, file_secs)
-	case:
-		id = montage.place_audio_clip(&a.montage, source, at, length, file_secs)
+		track = montage.add_track(&a.montage)
 	}
-	if id == 0 {return}
-	editor_select(a, id)
-	montage_changed(a)
+	library_add_clip(a, item, at, track)
 }
 
 // How long a new clip of an audio file starting at `at` plays: to the montage's end (or 10 s past it),

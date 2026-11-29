@@ -154,6 +154,7 @@ app_init :: proc(a: ^App, driver: render.Driver, options: App_Options) -> bool {
 	events.store_migrate_kills(&a.event_store, i64(a.config.multikill_window_secs) * 1000)
 	montage.montage_init(&a.montage)
 	montage.montage_load(&a.montage, a.paths.montage_file)
+	history_init(a)
 	a.loaded = true
 	event_filter_load(a)
 
@@ -298,6 +299,7 @@ app_destroy :: proc(a: ^App) {
 	}
 	timeline.track_destroy(&a.track)
 	if a.loaded {
+		history_destroy(a)
 		montage.montage_destroy(&a.montage)
 		events.store_destroy(&a.event_store)
 		buffer.kept_destroy(&a.kept)
@@ -385,7 +387,7 @@ app_tick :: proc(a: ^App, wait_frames := false) {
 	services_poll(a)
 	jobs_poll(a)
 	update_poll(a)
-	waveform_poll(a)
+	for learned in waveform_poll(a) {montage_learn_file_secs(a, learned.path, learned.secs)}
 	viewer_poll(a)
 	thumbnail_poll(a)
 	editor_poll(a)
