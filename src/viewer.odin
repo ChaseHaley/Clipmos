@@ -32,6 +32,11 @@ VIEWER_SEEK_HOLD_MS :: 300
 @(private = "file")
 VIEWER_SETTLE_MS :: 600
 
+// How long frame steps and viewer_hold_restore wait at most for a seek viewer_await_seek noted to land;
+// decoding a 2 s keyframe interval of 1440p60 in software took up to a second.
+@(private = "file")
+VIEWER_AWAIT_SEEK_MS :: 2000
+
 // How close to the loaded end, in seconds, counts as having reached it.
 @(private = "file")
 VIEWER_END_SLACK :: 0.05
@@ -45,6 +50,16 @@ VIEWER_MORE_SECS :: 0.25
 // first frame; a source that never reports one is drawn anyway after this.
 @(private = "file")
 VIEWER_FIRST_FRAME_WAIT_MS :: 2000
+
+/*
+How much sound the viewer's player queues beyond the audio device's buffer. After a speed change mpv counts
+that sound at the new speed although it plays at the old one (mpv.player_set_speed), so the picture is off
+until it has played: with mpv's 0.2 s, holding Space froze the picture about 135 ms as 2x began and letting
+go hurried it up to 11 frames; with 0.05 s about 60 ms and 2 frames, and 2x on the owner's 1440p60
+recordings ran without underruns, also decoding in software.
+*/
+@(private = "file")
+VIEWER_AUDIO_BUFFER_SECS :: 0.05
 
 // Viewer_Part is one segment file in the loaded EDL: `length` seconds of `path` starting at absolute time
 // `start_ms`. The viewer owns `path`.
@@ -110,11 +125,18 @@ Viewer :: struct {
 	suspended:       bool,
 	// A frame step waiting for a seek or load to settle: 1 forward, -1 back, 0 none.
 	step:            int,
+	// Until then frame steps and viewer_hold_restore wait for a seek that leaves the playhead where it is to
+	// land (viewer_await_seek).
+	await_seek_until_ms: i64,
 	// The previous/next frame key held (1 forward, -1 back, 0 none) since `frame_key_since_ms`, and whether
 	// it has turned into slow playback that way (viewer_frame_key).
 	frame_key_dir:      int,
 	frame_key_since_ms: i64,
 	frame_key_playing:  bool,
+	// A frame-key hold turned the audio track off, or switched a backward hold to software decoding, and
+	// viewer_hold_restore has not put it back yet.
+	hold_audio_off:     bool,
+	hold_software:      bool,
 	// Space and a press on the video: held, they play at VIEWER_FAST_SPEED (viewer_fast_hold).
 	space_hold:         Viewer_Fast_Hold,
 	click_hold:         Viewer_Fast_Hold,
@@ -168,8 +190,10 @@ viewer_fast_hold :: proc(a: ^App, h: ^Viewer_Fast_Hold, pressed, held: bool) -> 
 	h.down = false
 	if !h.fast {return true}
 	h.fast = false
-	if v.player_ready {mpv.player_set_speed(&v.player, v.speed)}
+	// Pausing first lets viewer_apply_speed drop the sound queued at 2x, which would hurry the picture when
+	// play resumes.
 	if !h.was_playing {viewer_set_playing(a, false)}
+	if v.player_ready {viewer_apply_speed(a, v.speed)}
 	return false
 }
 
@@ -208,6 +232,8 @@ viewer_device_lost :: proc(a: ^App) {
 	v.player_ready, v.player_failed = false, false
 	v.texture, v.target_size, v.frame_ready = nil, {}, false
 	v.source, v.pending, v.pending_seek, v.load_failed = .None, false, false, false
+	// The new player starts with its audio track and decoder.
+	v.hold_audio_off, v.hold_software = false, false
 }
 
 // viewer_poll takes mpv's news: finishes pending loads, follows the playhead, keeps the loaded EDL in step
@@ -240,6 +266,7 @@ viewer_poll :: proc(a: ^App) {
 			v.settle_until_ms = a.now_ms + VIEWER_SETTLE_MS
 		}
 	}
+	viewer_hold_restore(a)
 	viewer_step_issue(a)
 	was_stale := v.stale
 	v.stale = !viewer_parts_equal(v.parts[:], desired)
@@ -569,13 +596,45 @@ viewer_speed :: proc(a: ^App) -> f64 {
 	return a.viewer.speed
 }
 
-// viewer_set_speed sets the playback speed; it lasts across reloads, clip previews and view switches.
+// viewer_set_speed sets the playback speed; it lasts across reloads, clip previews and view switches. A held
+// frame key keeps its own speed until it is let go.
 viewer_set_speed :: proc(a: ^App, speed: f64) {
 	v := &a.viewer
 	v.speed = clamp(speed, VIEWER_SPEEDS[0], VIEWER_SPEEDS[len(VIEWER_SPEEDS) - 1])
-	if v.player_ready {
-		mpv.player_set_speed(&v.player, v.speed)
+	if v.player_ready && !v.frame_key_playing {
+		viewer_apply_speed(a, v.speed)
 	}
+}
+
+/*
+Gives mpv `speed`. While playing, the sound already queued at the old speed carries straight on and the
+picture stays within a few frames of it (VIEWER_AUDIO_BUFFER_SECS). Paused, that sound would hurry or hold
+the picture when play resumes, so an exact seek in place drops it, leaving the frame shown; a seek already
+in flight drops it anyway, and a second one could swallow a frame step asked for between them.
+*/
+@(private = "file")
+viewer_apply_speed :: proc(a: ^App, speed: f64) {
+	v := &a.viewer
+	p := &v.player
+	if !mpv.player_set_speed(p, speed) || v.playing || v.source == .None || v.pending {return}
+	if p.state.seeking || a.now_ms < v.hold_until_ms || viewer_awaiting_seek(a) {return}
+	mpv.player_refresh_seek(p)
+	viewer_await_seek(a)
+}
+
+// Notes a seek mpv makes while the playhead stays (a refresh, turning round, a new decoder, a step back):
+// frame steps wait for it to land, as mpv drops a step asked for meanwhile and may not report the seek at
+// once, and so does viewer_hold_restore; VIEWER_AWAIT_SEEK_MS at most.
+@(private = "file")
+viewer_await_seek :: proc(a: ^App) {
+	a.viewer.player.state.restarted = false
+	a.viewer.await_seek_until_ms = a.now_ms + VIEWER_AWAIT_SEEK_MS
+}
+
+// Whether a seek viewer_await_seek noted is still in flight.
+@(private = "file")
+viewer_awaiting_seek :: proc(a: ^App) -> bool {
+	return !a.viewer.player.state.restarted && a.now_ms < a.viewer.await_seek_until_ms
 }
 
 // viewer_volume is the buffer playback volume, 0-100, kept in the config so it lasts across runs.
@@ -649,10 +708,11 @@ viewer_step_frame :: proc(a: ^App, forward: bool) {
 @(private = "file")
 viewer_step_issue :: proc(a: ^App) {
 	v := &a.viewer
-	if v.step == 0 || v.pending || v.player.state.seeking || a.now_ms < v.hold_until_ms {
-		return
-	}
+	waiting := v.pending || v.player.state.seeking || a.now_ms < v.hold_until_ms || viewer_awaiting_seek(a)
+	if v.step == 0 || waiting {return}
 	mpv.player_command(&v.player, "frame-step" if v.step > 0 else "frame-back-step")
+	// Stepping back is an exact seek.
+	if v.step < 0 {viewer_await_seek(a)}
 	v.step = 0
 	// A step is a tiny seek: every position reported from now on is the stepped frame's, so none is held.
 	v.hold_until_ms = a.now_ms
@@ -665,7 +725,7 @@ VIEWER_FRAME_KEY_HOLD_MS :: 300
 /*
 Runs the previous/next frame keys each frame: `pressed` is the direction of a press this frame (key
 repeats included, 0 for none) and `held` the direction held now (0 for none). A new press steps one
-frame; held past VIEWER_FRAME_KEY_HOLD_MS it plays that way, backward too, muted, at the configured
+frame; held past VIEWER_FRAME_KEY_HOLD_MS it plays that way, backward too, without sound, at the configured
 percent of normal speed, and releasing it pauses on the frame reached.
 */
 viewer_frame_key :: proc(a: ^App, pressed, held: int) {
@@ -691,6 +751,14 @@ viewer_frame_key_playing :: proc(a: ^App) -> bool {
 	return a.viewer.frame_key_playing
 }
 
+/*
+Plays the held direction slowly without the audio track. The hold is silent anyway; OBS's Hybrid MP4 keeps
+each fragment's sound after all its video, so playing backward with sound queued more than mpv's 150 MiB
+of 1440p video looking for it and stalled ("Backward playback is likely stuck"); and no sound is left
+queued at the old speed to hurry the picture. Backward also decodes in software: a keyframe interval does
+not fit the hardware decoder's 30 surfaces, so mpv fell back to software for the rest of the file, and
+without that fallback it stopped at EDL part boundaries. viewer_hold_restore puts both back afterwards.
+*/
 @(private = "file")
 viewer_frame_key_start :: proc(a: ^App) {
 	v := &a.viewer
@@ -698,14 +766,23 @@ viewer_frame_key_start :: proc(a: ^App) {
 	p := &v.player
 	v.step = 0
 	v.frame_key_playing = true
-	mpv.player_set_mute(p, true)
 	timeline_follow(a)
+	if !v.hold_audio_off {
+		mpv.player_set_audio(p, false)
+		v.hold_audio_off = true
+	}
+	backward := v.frame_key_dir < 0
+	if backward && !v.hold_software && viewer_player_options(a).hwdec != "no" {
+		mpv.player_set_hwdec(p, "no")
+		v.hold_software = true
+	}
 	mpv.player_set_speed(p, f64(a.config.frame_hold_speed_pct) / 100)
-	mpv.player_set_backward(p, v.frame_key_dir < 0)
+	mpv.player_set_backward(p, backward)
 	mpv.player_set_pause(p, false)
 }
 
-// Pauses on the frame reached and puts speed, direction and sound back.
+// Pauses on the frame reached and puts the speed and direction back; viewer_hold_restore brings the decoder
+// and the audio track back once mpv has turned round on that frame.
 @(private = "file")
 viewer_frame_key_stop :: proc(a: ^App) {
 	v := &a.viewer
@@ -713,9 +790,37 @@ viewer_frame_key_stop :: proc(a: ^App) {
 	if !v.player_ready {return}
 	p := &v.player
 	mpv.player_set_pause(p, true)
-	mpv.player_set_backward(p, false)
+	if v.frame_key_dir < 0 {
+		mpv.player_set_backward(p, false)
+		viewer_await_seek(a)
+	}
 	mpv.player_set_speed(p, v.speed)
-	viewer_apply_volume(a)
+}
+
+/*
+Puts back what a frame-key hold switched off, one change at a time once mpv has nothing in flight: first
+the hardware decoder, whose change seeks to the frame shown, then the audio track, which, turned on while a
+seek is in flight, lands the picture on a later keyframe. `now` puts both back at once, for a load that
+replaces the file anyway.
+*/
+@(private = "file")
+viewer_hold_restore :: proc(a: ^App, now := false) {
+	v := &a.viewer
+	if v.frame_key_playing || !(v.hold_software || v.hold_audio_off) {return}
+	p := &v.player
+	idle := !v.pending && v.step == 0 && !p.state.seeking && a.now_ms >= v.hold_until_ms
+	idle = idle && !viewer_awaiting_seek(a)
+	if !now && !idle {return}
+	if v.hold_software {
+		v.hold_software = false
+		mpv.player_set_hwdec(p, viewer_player_options(a).hwdec)
+		if !now {
+			viewer_await_seek(a)
+			return
+		}
+	}
+	v.hold_audio_off = false
+	mpv.player_set_audio(p, true)
 }
 
 // viewer_preview_clip shows a saved clip from its start in place of the buffer, keeping the play state and
@@ -796,6 +901,7 @@ viewer_player_options :: proc(a: ^App) -> mpv.Player_Options {
 		hwdec            = "d3d11va",
 		ao               = "null" if platform.HEADLESS else "",
 		shader_cache_dir = a.paths.shader_cache_dir,
+		audio_buffer     = VIEWER_AUDIO_BUFFER_SECS,
 	}
 	if a.driver == .Warp || render.device_driver(a.device) == .Warp || .Video not_in a.device_options {
 		options.hwdec = "no"
@@ -833,6 +939,8 @@ viewer_ensure_player :: proc(a: ^App) -> bool {
 viewer_load :: proc(a: ^App, source: Viewer_Source, url: string, secs: f64, play: bool, reason: string) {
 	v := &a.viewer
 	p := &v.player
+	// The new file starts with the audio track and decoder a finished hold would have put back.
+	viewer_hold_restore(a, now = true)
 	p.state.loaded, p.state.eof, p.state.error, p.state.restarted = false, false, .Success, false
 	mpv.player_set_pause(p, true)
 	mpv.player_command(p, "loadfile", url, "replace", "-1", fmt.tprintf("start=%.3f", max(secs, 0)))

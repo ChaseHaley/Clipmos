@@ -15,6 +15,7 @@ import "clipmos:buffer"
 import "clipmos:config"
 import "clipmos:events"
 import "clipmos:montage"
+import "clipmos:mpv"
 import "clipmos:timeline"
 import "cosmos:host"
 import "cosmos:input"
@@ -818,6 +819,13 @@ frame_key_hold :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	// a single frame step (1/30 s) shows it played backward.
 	back := start - stopped
 	testing.expectf(t, back > 80 && back < 1500, "%s: moved back %d ms", name, back)
+	// The hold plays without the audio track, which comes back once mpv has turned round, leaving the frame.
+	audio_back :: proc(a: ^app.App) -> bool {
+		id: i64
+		track := mpv.lib.get_property(a.viewer.player.handle, "current-tracks/audio/id", .Int64, &id)
+		return mpv.Mpv_Error(track) == .Success
+	}
+	testing.expectf(t, pump(a, 100, audio_back), "%s: the sound did not come back after the hold", name)
 	pump(a, 30, nil)
 	after, _ := app.viewer_current_ms(a)
 	testing.expectf(t, after == stopped, "%s: still moving after release (%d -> %d)", name, stopped, after)

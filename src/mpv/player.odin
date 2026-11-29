@@ -22,6 +22,9 @@ Player_Options :: struct {
 	// audio only. Its hwdec must then be software or a copy mode such as "d3d11va-copy", which decodes on a
 	// device of mpv's own.
 	pictures:         bool,
+	// Seconds of sound mpv queues beyond the audio device's own buffer (its audio-buffer). 0 keeps mpv's
+	// 0.2 s. See player_set_speed for why less helps a player whose speed changes while it plays.
+	audio_buffer:     f64,
 }
 
 // A still picture player_request_picture brought: width x height premultiplied RGBA pixels, rows top first.
@@ -191,6 +194,7 @@ player_create :: proc(
 		// gain times its track's volume.
 		{"volume-max", "300"},
 		{"gpu-shader-cache-dir", options.shader_cache_dir},
+		{"audio-buffer", fmt.tprintf("%.3f", options.audio_buffer) if options.audio_buffer > 0 else ""},
 	}
 	for setting in settings {
 		if setting[1] == "" {continue}
@@ -274,22 +278,42 @@ player_toggle_pause :: proc(p: ^Player) {
 }
 
 /*
-Sets the playback speed, clamped to 0.1 to 16 (the montage preview plays parts at up to 16x). A change
-also reloads the audio output. mpv converts the audio it has queued (audio-buffer plus the device's
-buffer) to media time with the new speed although it was stretched at the old one (playing_audio_pts in
-mpv's player/audio.c), so the audio clock lands off by (1 - new/old) times that delay: slowing from 1x to
-0.25x skipped the video about 15 frames ahead to meet it, and speeding up froze it for a quarter second.
-ao-reload drops that audio, and the audio resyncs to the video where it is.
+Sets the playback speed, clamped to 0.1 to 16 (the montage preview plays parts at up to 16x), and reports
+whether it changed. The sound already queued (audio-buffer plus the device's buffer) still plays at the
+old speed, so the sound carries straight on, but mpv converts it to media time with the new speed
+(playing_audio_pts in mpv's player/audio.c, mpv issue 13694), so the picture is off until that sound has
+played: speeding up holds it, slowing down hurries it, by about the queue's length times the change. A
+short options.audio_buffer keeps that to a few frames. While paused the queued sound waits for play;
+player_refresh_seek drops it.
 */
-player_set_speed :: proc(p: ^Player, speed: f64) {
-	if p.handle == nil {return}
+player_set_speed :: proc(p: ^Player, speed: f64) -> (changed: bool) {
+	if p.handle == nil {return false}
 	target := clamp(speed, 0.1, 16)
 	current: f64
 	if Mpv_Error(lib.get_property(p.handle, "speed", .Double, &current)) == .Success && current == target {
-		return
+		return false
 	}
 	player_set_double(p, "speed", target)
-	player_command(p, "ao-reload")
+	return true
+}
+
+// Seeks exactly to the frame shown, which drops the sound mpv has queued; paused, the picture stays as it is.
+// Playback_Restart (p.state.restarted) follows when it lands.
+player_refresh_seek :: proc(p: ^Player) {
+	player_command(p, "seek", "0", "relative+exact")
+}
+
+/*
+Sets mpv's hwdec from now on, such as "no" for software or the options.hwdec the player was made with.
+mpv makes a new decoder and seeks exactly to the frame shown, by its time in the current direction: change
+it only while playing forward, as backward that time is negative and the seek lands at the start.
+*/
+player_set_hwdec :: proc(p: ^Player, hwdec: string) {
+	if p.handle == nil {return}
+	value := strings.clone_to_cstring(hwdec, context.temp_allocator)
+	if err := Mpv_Error(lib.set_property_string(p.handle, "hwdec", value)); err != .Success {
+		log.warnf("setting mpv's hwdec failed: %s", error_text(err))
+	}
 }
 
 // Sets the volume in percent, clamped to 0 to 300, the players' volume-max; above 100 mpv amplifies.
@@ -469,8 +493,8 @@ player_set_double :: proc(p: ^Player, name: cstring, value: f64) {
 	}
 }
 
-// Turns the audio track off, or back to mpv's choice. Synchronous, so a seek queued right after it lands
-// after the track switch (turning audio back on otherwise moves the video to where the audio stopped).
+// Turns the audio track off, or back to mpv's choice, synchronously. Turned back on while a seek is in
+// flight, it can land the picture on a later keyframe, so turn it on once seeks have landed.
 player_set_audio :: proc(p: ^Player, on: bool) {
 	if p.handle == nil {return}
 	if err := Mpv_Error(lib.set_property_string(p.handle, "aid", "auto" if on else "no")); err != .Success {

@@ -180,13 +180,17 @@ before :: proc(deadline: time.Tick) -> bool {
 	return time.tick_diff(time.tick_now(), deadline) > 0
 }
 
-// A speed change never jumps the picture: playing a 60 fps clip with sound at 1x, slowing to 0.25x and
-// speeding back to 1x shows every frame in order (at most one frame apart, as a late render may drop one),
-// and the picture keeps moving. Audio queued at the old speed used to be counted at the new one, so the
-// video skipped about 15 frames to meet a clock that ran ahead, and froze for a quarter second the other
-// way.
+/*
+Speed changes keep the sound going and the picture in step, with an audio buffer like the viewer's and a
+device buffer like WASAPI's. While playing, as a held Space goes from 1x to 2x and back, the sound never
+stops (reloading the audio output to drop the sound queued at the old speed cut it for 100 to 400 ms) and
+the picture moves at most the queued sound's length times the change at once: 0.07 s at 60 fps is about
+4 frames, where mpv's default 0.2 s buffer made it 13. Sound queued at 4x waits through a pause; after the
+speed goes back to 1x, a refresh seek drops it, so play resumes at 1x from the frame shown instead of
+hurrying.
+*/
 @(test)
-speed_changes_keep_the_picture_continuous :: proc(t: ^testing.T) {
+speed_changes_keep_the_sound_going_and_the_picture_in_step :: proc(t: ^testing.T) {
 	directory, temp_error := os.make_directory_temp("", "clipmos-mpv-speed-*", context.allocator)
 	if !testing.expect_value(t, temp_error, nil) {return}
 	defer delete(directory)
@@ -226,10 +230,11 @@ change_speeds :: proc(t: ^testing.T, clip: string) {
 	defer render.image_target_release(device, TARGET_KEY)
 	native, _ := render.device_native_handles(device)
 	p: mpv.Player
-	if !testing.expect_value(t, mpv.player_create(&p, native, {}, {hwdec = "no", ao = "null"}), mpv.Error.None) {
-		return
-	}
+	options := mpv.Player_Options{hwdec = "no", ao = "null", audio_buffer = 0.05}
+	if !testing.expect_value(t, mpv.player_create(&p, native, {}, options), mpv.Error.None) {return}
 	defer mpv.player_destroy(&p)
+	// The null output's own buffer stands in for WASAPI's.
+	_ = mpv.lib.set_property_string(p.handle, "ao-null-buffer", "0.02")
 	mpv.player_set_pause(&p, true)
 	mpv.player_load(&p, clip)
 	deadline := time.tick_add(time.tick_now(), 5 * time.Second)
@@ -241,10 +246,15 @@ change_speeds :: proc(t: ^testing.T, clip: string) {
 		frames:    int,
 		worst:     f64,
 		worst_at:  f64,
+		audio:     f64,
+		audio_at:  time.Tick,
+		audio_gap: time.Duration,
 	}
-	// Plays for `ms`, noting the largest step in frames between consecutive rendered pictures.
+	// Plays for `ms`, noting the largest step in frames between consecutive rendered pictures and the longest
+	// time mpv's audio clock stood still.
 	watch :: proc(p: ^mpv.Player, texture: rawptr, w: ^Watch, ms: int) {
 		until := time.tick_add(time.tick_now(), time.Duration(ms) * time.Millisecond)
+		if w.audio_at == {} {w.audio_at = time.tick_now()}
 		for before(until) {
 			mpv.player_poll(p)
 			if mpv.player_render(p, texture, WIDTH, HEIGHT) {
@@ -256,19 +266,48 @@ change_speeds :: proc(t: ^testing.T, clip: string) {
 				w.last = pos
 				w.frames += 1
 			}
+			audio: f64
+			heard := mpv.Mpv_Error(mpv.lib.get_property(p.handle, "audio-pts", .Double, &audio)) == .Success
+			if heard && audio != w.audio {
+				w.audio, w.audio_at = audio, time.tick_now()
+			}
+			w.audio_gap = max(w.audio_gap, time.tick_since(w.audio_at))
 			time.sleep(2 * time.Millisecond)
 		}
 	}
 	w: Watch
 	mpv.player_set_pause(&p, false)
 	watch(&p, texture, &w, 800)
-	mpv.player_set_speed(&p, 0.25)
-	watch(&p, texture, &w, 1200)
-	slow_end := w.last
+	mpv.player_set_speed(&p, 2)
+	watch(&p, texture, &w, 1000)
+	fast_end := w.last
 	mpv.player_set_speed(&p, 1)
 	watch(&p, texture, &w, 600)
-	testing.expectf(t, w.worst <= 2.5, "the picture jumped %.1f frames at %.3f s", w.worst, w.worst_at)
-	testing.expectf(t, w.last - slow_end > 0.3, "back at 1x the picture moved only %.3f s in 0.6 s", w.last - slow_end)
+	testing.expectf(t, w.worst <= 5, "the picture jumped %.1f frames at %.3f s", w.worst, w.worst_at)
+	gap := time.duration_milliseconds(w.audio_gap)
+	testing.expectf(t, gap <= 50, "the sound stood still for %.0f ms", gap)
+	testing.expectf(t, w.last - fast_end > 0.3, "back at 1x the picture moved only %.3f s in 0.6 s", w.last - fast_end)
+
+	mpv.player_set_speed(&p, 4)
+	watch(&p, texture, &w, 500)
+	mpv.player_set_pause(&p, true)
+	mpv.player_set_speed(&p, 1)
+	shown: f64
+	_ = mpv.lib.get_property(p.handle, "time-pos", .Double, &shown)
+	p.state.restarted = false
+	mpv.player_refresh_seek(&p)
+	deadline = time.tick_add(time.tick_now(), 3 * time.Second)
+	for !(p.state.restarted && !p.state.seeking) && before(deadline) {pump(&p, texture)}
+	paused: f64
+	_ = mpv.lib.get_property(p.handle, "time-pos", .Double, &paused)
+	kept := abs(paused - shown) < 0.5 / 60
+	testing.expectf(t, kept, "the refresh seek moved the paused picture from %.3f to %.3f s", shown, paused)
+	mpv.player_set_pause(&p, false)
+	resumed := Watch{last = paused}
+	watch(&p, texture, &resumed, 400)
+	// 0.4 s at 1x; the sound queued at 4x would add about 3 times the 0.07 s queue.
+	moved := resumed.last - paused
+	testing.expectf(t, moved < 0.5, "playing on at 1x after the pause moved %.3f s in 0.4 s", moved)
 }
 
 // One pass of a UI loop: takes mpv's events and renders a frame when one is due.
