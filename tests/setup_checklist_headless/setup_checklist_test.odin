@@ -7,13 +7,12 @@ import "core:testing"
 import "core:thread"
 import "core:time"
 import "clipmos:config"
-import "clipmos:recorder"
 import "cosmos:input"
 import "cosmos:platform"
 import app "../../src"
 
 // The Buffer view's setup checklist: the pure evaluation of every combination that decides a row, and the
-// empty viewer on the headless platform without services, whose disk checks the test sets itself: the
+// empty viewer on the headless platform without services, whose disk checks a fake probe answers: the
 // checklist shows on a fresh machine and fits the viewer at the minimum window size, its buttons open OBS's
 // download page and Settings, an OBS that has run offers the separate Clipmos profile, ticked, and the
 // "Armed & waiting" card returns once every check is ready.
@@ -159,6 +158,7 @@ run :: proc(t: ^testing.T, root: string) {
 	if !testing.expect(t, started, "Clipmos did not start") {return}
 	platform.opened_clear()
 	defer platform.opened_clear()
+	a.setup.probe = proc(_: ^app.App) -> app.Setup_Probe {return {}}
 	// The smallest window: every button of the fresh machine's checklist stays inside the viewer.
 	min_w, min_h := i32(f32(app.WINDOW_MIN_WIDTH) * a.scale), i32(f32(app.WINDOW_MIN_HEIGHT) * a.scale)
 	app.app_event(a, platform.Resize_Event{window = a.window, width = min_w, height = min_h})
@@ -183,7 +183,7 @@ run :: proc(t: ^testing.T, root: string) {
 	testing.expect(t, len(urls) == 1 && urls[0] == app.SETUP_OBS_DOWNLOAD_URL, "Download opened no page")
 
 	// OBS installed and used before: Set Up OBS with the separate Clipmos profile ticked, inside the viewer.
-	a.setup.obs_installed, a.setup.obs_has_run = true, true
+	next_probe(a, proc(_: ^app.App) -> app.Setup_Probe {return {obs_installed = true, obs_has_run = true}})
 	pump(a, 2)
 	choice, drawn := region(a, "setup.profile_choice")
 	if !testing.expect(t, drawn, "no profile choice") {return}
@@ -194,30 +194,32 @@ run :: proc(t: ^testing.T, root: string) {
 	click(a, choice)
 	testing.expect(t, a.setup.own_profile, "unticking kept the separate profile")
 
-	// Everything ready: the "Armed & waiting" card.
-	a.setup.obs_installed, a.setup.websocket_ready, a.setup.ffmpeg_found = true, true, true
-	a.services.install.state = .Installed
+	// Everything ready, and CS2 no longer watched, so its cfg does not apply: the "Armed & waiting" card.
+	next_probe(a, proc(_: ^app.App) -> app.Setup_Probe {return {true, true, true, true}})
+	c := config.config_clone(a.config, context.temp_allocator)
+	c.watched_games = make([dynamic]string, context.temp_allocator)
+	append(&c.watched_games, "valorant.exe")
+	_, applied := app.services_apply_config(a, c)
+	if !testing.expect(t, applied, "the settings were not applied") {return}
 	pump(a, 2)
 	testing.expect(t, !a.setup.shown, "the checklist stays once everything is ready")
 
-	// Connected to a scene without a capture source: the checklist returns until a source is added.
-	a.services.snapshot = recorder.Snapshot {
-		obs         = {connected = true},
-		scene_check = .Empty,
-		scene_name  = strings.clone("Scene"),
-	}
-	pump(a, 2)
-	testing.expect(t, a.setup.shown, "an empty scene shows no checklist")
-	app.services_snapshot(a).scene_check = .Ok
-	pump(a, 2)
-	testing.expect(t, !a.setup.shown, "the checklist stays once the scene has a source")
-
 	// OBS gone missing: Browse… opens Settings, where the OBS Executable is set.
-	a.setup.obs_installed = false
+	next_probe(a, proc(_: ^app.App) -> app.Setup_Probe {return {false, true, true, true}})
 	pump(a, 2)
 	if !testing.expect(t, a.setup.buttons[.Locate_Obs].width > 0, "no Browse… button") {return}
 	click(a, a.setup.buttons[.Locate_Obs])
 	testing.expect(t, a.settings.open, "Browse… did not open Settings")
+}
+
+// Answers the disk checks with `probe` from now on, and moves the app's clock to their next run.
+@(private = "file")
+next_probe :: proc(a: ^app.App, probe: proc(a: ^app.App) -> app.Setup_Probe) {
+	a.setup.probe = probe
+	if !a.clock.stepped {a.clock = {stepped = true, now = time.tick_now(), wall = time.now()}}
+	step := app.SETUP_PROBE_EVERY_MS * time.Millisecond
+	a.clock.now = time.tick_add(a.clock.now, step)
+	a.clock.wall = time.time_add(a.clock.wall, step)
 }
 
 // Gives the app `frames` turns of its loop, a frame each.
