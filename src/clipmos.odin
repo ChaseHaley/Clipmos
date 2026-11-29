@@ -259,6 +259,7 @@ app_destroy :: proc(a: ^App) {
 	}
 	if a.started {
 		services_destroy(a)
+		obs_setup_destroy(a)
 		jobs_destroy(a)
 		update_destroy(a)
 		waveform_destroy(a)

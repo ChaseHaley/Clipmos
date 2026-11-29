@@ -624,6 +624,12 @@ number :: proc(c: ^Config, s: Setting) -> ^int {
 	return field(c, s, int)
 }
 
+// The category-set setting s, for editing in place.
+categories :: proc(c: ^Config, s: Setting) -> ^events.Hidden {
+	assert(SETTINGS[s].kind == .Categories)
+	return field(c, s, events.Hidden)
+}
+
 // The flag setting s, for editing in place.
 flag :: proc(c: ^Config, s: Setting) -> ^bool {
 	assert(SETTINGS[s].kind == .Flag)

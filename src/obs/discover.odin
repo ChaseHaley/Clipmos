@@ -6,6 +6,7 @@ import "core:os"
 import "core:strings"
 import win "core:sys/windows"
 import "clipmos:process"
+import "clipmos:steam"
 import "clipmos:winreg"
 
 // The OBS executable's name and where it sits under an OBS install folder.
@@ -150,14 +151,10 @@ uninstall_install_dirs :: proc(allocator: runtime.Allocator) -> [dynamic]string 
 // normalising or the path is already listed, ignoring case.
 @(private)
 add_exe_candidate :: proc(candidates: ^[dynamic]string, dir, sub_path: string) {
-	replaced, _ := strings.replace_all(strings.trim_space(dir), "/", `\`, context.temp_allocator)
-	normal := strings.trim_right(replaced, `\`)
+	normal := steam.normalize_dir(dir)
 	if normal == "" {return}
 	path := strings.concatenate({normal, sub_path, OBS_EXE_SUBPATH}, context.temp_allocator)
-	for existing in candidates {
-		if strings.equal_fold(existing, path) {return}
-	}
-	append(candidates, strings.clone(path, candidates.allocator))
+	steam.add_unique(candidates, path)
 }
 
 @(private)

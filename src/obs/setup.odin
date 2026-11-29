@@ -31,8 +31,8 @@ Setup_Outcome :: enum {
 // Whether an OBS process runs; setup steps take one so tests can pretend either way.
 Running_Check :: #type proc() -> bool
 
-// The sentence a setup step reports when it refused because OBS runs.
-OBS_RUNNING_TEXT :: "Close OBS first."
+// The sentence a setup step reports when it refused because OBS runs, which rewrites its files when it exits.
+OBS_RUNNING_TEXT :: "Close OBS, then click Set Up OBS again."
 
 // One `key=value` line of an OBS ini file and the [section] it belongs in.
 Ini_Entry :: struct {

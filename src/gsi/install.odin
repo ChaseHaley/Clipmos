@@ -9,20 +9,19 @@ import "clipmos:steam"
 CFG_FILE_NAME :: "gamestate_integration_clipmos.cfg"
 LEGACY_CFG_FILE_NAME :: "gamestate_integration_clipper.cfg"
 
+// CS2's executable, Steam app id, and cfg folder under a Steam library.
+CS2_EXE :: "cs2.exe"
+CS2_APP_ID :: 730
 @(private)
 CS2_CFG_SUBPATH :: `steamapps\common\Counter-Strike Global Offensive\game\csgo\cfg`
 
 @(private)
 NO_CFG_DIR_MESSAGE :: "Could not auto-detect CS2 cfg folder. Please check your Steam library path."
 
-// The prototype's hard-coded cfg folders, tried after everything discovered from Steam.
+// The prototype's guessed Steam libraries, tried after everything discovered from Steam (whose default
+// install folders steam.roots already lists).
 @(private)
-FALLBACK_CFG_DIRS :: [?]string {
-	`C:\Program Files (x86)\Steam\steamapps\common\Counter-Strike Global Offensive\game\csgo\cfg`,
-	`C:\Program Files\Steam\steamapps\common\Counter-Strike Global Offensive\game\csgo\cfg`,
-	`D:\SteamLibrary\steamapps\common\Counter-Strike Global Offensive\game\csgo\cfg`,
-	`E:\SteamLibrary\steamapps\common\Counter-Strike Global Offensive\game\csgo\cfg`,
-}
+FALLBACK_LIBRARIES :: [?]string{`D:\SteamLibrary`, `E:\SteamLibrary`}
 
 // The exact cfg text CS2 reads at launch: LF line endings, 4-space indents, trailing newline.
 cfg_file_contents :: proc(port: int, allocator := context.allocator) -> string {
@@ -52,7 +51,7 @@ cfg_file_contents :: proc(port: int, allocator := context.allocator) -> string {
 
 // Every cfg folder candidate, in the order they are tried and de-duplicated case-insensitively: for each
 // Steam root, its libraries that have CS2 (file order), its other libraries, then the root itself; then
-// the prototype's hard-coded folders. The list and its strings are allocated with `allocator`.
+// the prototype's guessed libraries. The list and its strings are allocated with `allocator`.
 cfg_dir_candidates :: proc(steam_roots: []string, allocator := context.allocator) -> [dynamic]string {
 	candidates := make([dynamic]string, allocator)
 	for root in steam_roots {
@@ -61,13 +60,13 @@ cfg_dir_candidates :: proc(steam_roots: []string, allocator := context.allocator
 		libraries := steam.library_folders(normal, context.temp_allocator)
 		for want_cs2 in ([2]bool{true, false}) {
 			for library in libraries {
-				if library.has_cs2 == want_cs2 {add_candidate(&candidates, library.path)}
+				if steam.has_app(library, CS2_APP_ID) == want_cs2 {add_candidate(&candidates, library.path)}
 			}
 		}
 		add_candidate(&candidates, normal)
 	}
-	for dir in FALLBACK_CFG_DIRS {
-		add_unique(&candidates, dir)
+	for library in FALLBACK_LIBRARIES {
+		add_candidate(&candidates, library)
 	}
 	return candidates
 }
@@ -145,15 +144,5 @@ add_candidate :: proc(candidates: ^[dynamic]string, library: string) {
 		{steam.normalize_dir(library), `\`, CS2_CFG_SUBPATH},
 		context.temp_allocator,
 	)
-	add_unique(candidates, dir)
-}
-
-// Appends a copy of `path` (with the list's allocator) unless it is empty or already listed, ignoring case.
-@(private)
-add_unique :: proc(list: ^[dynamic]string, path: string) {
-	if path == "" {return}
-	for existing in list {
-		if strings.equal_fold(existing, path) {return}
-	}
-	append(list, strings.clone(path, list.allocator))
+	steam.add_unique(candidates, dir)
 }

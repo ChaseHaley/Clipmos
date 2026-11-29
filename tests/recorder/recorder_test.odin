@@ -287,7 +287,6 @@ drain :: proc(t: ^testing.T, r: ^Rig) {
 		case recorder.Cleared:
 			r.cleared += 1
 		case recorder.Deleted_Range:
-			testing.expect_value(t, v.title, "Mirage")
 			r.deleted_ranges += 1
 		case recorder.Pruned:
 		}

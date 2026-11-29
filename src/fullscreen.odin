@@ -56,8 +56,7 @@ fullscreen_dock_pinned :: proc(a: ^App) -> bool {
 
 // Pins the fullscreen dock, or lets it float and hide again.
 fullscreen_toggle_pin :: proc(a: ^App) {
-	a.config.fullscreen_dock_pinned = !a.config.fullscreen_dock_pinned
-	services_config_changed(a)
+	services_set_setting(a, .Fullscreen_Dock_Pinned, !a.config.fullscreen_dock_pinned)
 	a.dirty = true
 }
 

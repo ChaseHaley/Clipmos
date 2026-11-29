@@ -3,8 +3,8 @@ package main
 import "core:fmt"
 import "core:math"
 import "core:os"
-import "clipmos:config"
 import "clipmos:games"
+import "clipmos:gsi"
 import "clipmos:obs"
 import "clipmos:process"
 import "cosmos:platform"
@@ -76,22 +76,29 @@ Setup_Action :: enum {
 	Install_Gsi,
 }
 
-/*
-The checklist's state in App: the disk checks as of `probe_at` (the next time they may run; they run only
-while the recorder does), whether the last empty viewer showed the checklist, and where it laid each
-action's button (empty when not shown). `own_profile` is the card's choice, for an OBS that has run, to keep
-recording with the user's own OBS profile; unticked (false), the recommended default, Set Up OBS makes the
-separate Clipmos profile.
-*/
-Setup_Checklist :: struct {
+// What the checks that read the disk found: the configured OBS executable exists, OBS has run with its
+// settings folder, OBS's WebSocket settings match the configured ones, and ffmpeg and ffprobe resolve.
+Setup_Probe :: struct {
 	obs_installed:   bool,
 	obs_has_run:     bool,
 	websocket_ready: bool,
 	ffmpeg_found:    bool,
-	probe_at:        i64,
-	shown:           bool,
-	buttons:         [Setup_Action]Rect,
-	own_profile:     bool,
+}
+
+/*
+The checklist's state in App: what the disk checks found as of `probe_at` (the next time they may run),
+whether the last empty viewer showed the checklist, and where it laid each action's button (empty when not
+shown). `probe` runs the disk checks; nil runs setup_probe_disk, and a headless test sets one of its own.
+`own_profile` is the card's choice, for an OBS that has run, to keep recording with the user's own OBS
+profile; unticked (false), the recommended default, Set Up OBS makes the separate Clipmos profile.
+*/
+Setup_Checklist :: struct {
+	probe:       proc(a: ^App) -> Setup_Probe,
+	found:       Setup_Probe,
+	probe_at:    i64,
+	shown:       bool,
+	buttons:     [Setup_Action]Rect,
+	own_profile: bool,
 }
 
 // A row's text and buttons, and whether it offers the separate Clipmos profile under its detail. The
@@ -338,12 +345,12 @@ setup_checklist_draw :: proc(a: ^App, box: Rect) -> bool {
 // The checklist's inputs: the cached disk checks, the recorder's latest snapshot, the OBS setup, the
 // watched games and the CS2 GSI installer.
 setup_inputs :: proc(a: ^App) -> Setup_Inputs {
-	s := &a.setup
+	found := a.setup.found
 	inputs := Setup_Inputs {
-		obs_installed   = s.obs_installed,
-		obs_has_run     = s.obs_has_run,
-		websocket_ready = s.websocket_ready,
-		ffmpeg_found    = s.ffmpeg_found,
+		obs_installed   = found.obs_installed,
+		obs_has_run     = found.obs_has_run,
+		websocket_ready = found.websocket_ready,
+		ffmpeg_found    = found.ffmpeg_found,
 		setup_running   = obs_setup_running(a),
 	}
 	if snapshot := services_snapshot(a); snapshot != nil {
@@ -352,26 +359,30 @@ setup_inputs :: proc(a: ^App) -> Setup_Inputs {
 		inputs.obs_error = snapshot.obs.last_error != ""
 		inputs.scene_check = snapshot.scene_check
 	}
-	inputs.cs2_watched = games.watches(a.config.watched_games[:], config.DEFAULT_WATCHED_GAME)
+	inputs.cs2_watched = games.watches(a.config.watched_games[:], gsi.CS2_EXE)
 	inputs.gsi = a.services.install.state
 	return inputs
 }
 
-/*
-Runs the checks that read the disk again once `probe_at` has passed: the configured OBS executable, OBS's
-settings folder (obs.probe), and ffmpeg and ffprobe as the app's tools resolve them. Only while the
-recorder runs: headless tests run without it and set the cached values themselves.
-*/
+// Runs the disk checks again once `probe_at` has passed.
 @(private = "file")
 setup_probe :: proc(a: ^App) {
 	s := &a.setup
-	if !a.services.recorder_running || a.now_ms < s.probe_at {return}
+	if a.now_ms < s.probe_at {return}
 	s.probe_at = a.now_ms + SETUP_PROBE_EVERY_MS
-	s.obs_installed = os.is_file(a.config.obs_exe_path)
-	found := obs.probe(context.temp_allocator)
-	s.obs_has_run = found.has_run
-	ws := found.websocket
-	s.websocket_ready =
+	s.found = s.probe(a) if s.probe != nil else setup_probe_disk(a)
+}
+
+// The checks that read the disk: the configured OBS executable, OBS's settings folder (obs.probe), and
+// ffmpeg and ffprobe as the app's tools resolve them.
+@(private = "file")
+setup_probe_disk :: proc(a: ^App) -> Setup_Probe {
+	found: Setup_Probe
+	found.obs_installed = os.is_file(a.config.obs_exe_path)
+	obs_found := obs.probe(context.temp_allocator)
+	found.obs_has_run = obs_found.has_run
+	ws := obs_found.websocket
+	found.websocket_ready =
 		ws.server_enabled &&
 		ws.port == a.config.obs_port &&
 		(!ws.auth_required || ws.password == a.config.obs_password)
@@ -379,7 +390,8 @@ setup_probe :: proc(a: ^App) {
 	ffprobe_path := process.tool_path(&a.tools, .Ffprobe, context.temp_allocator)
 	_, ffmpeg := process.find_on_path(ffmpeg_path, context.temp_allocator)
 	_, ffprobe := process.find_on_path(ffprobe_path, context.temp_allocator)
-	s.ffmpeg_found = ffmpeg && ffprobe
+	found.ffmpeg_found = ffmpeg && ffprobe
+	return found
 }
 
 // The card's height for the rows that show, with or without their details.

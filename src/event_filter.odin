@@ -30,8 +30,7 @@ event_filter_set :: proc(a: ^App, hidden: events.Hidden) {
 	if hidden == a.config.hidden_event_categories {
 		return
 	}
-	a.config.hidden_event_categories = hidden
-	services_config_changed(a)
+	services_set_setting(a, .Hidden_Event_Categories, hidden)
 }
 
 event_filter_shows_all :: proc(a: ^App) -> bool {

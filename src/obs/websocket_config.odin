@@ -97,13 +97,6 @@ websocket_config_destroy :: proc(cfg: ^Websocket_Config) {
 	cfg^ = {}
 }
 
-// Whether OBS's WebSocket settings file, which is only read, has the server on. False when the file is
-// missing, as before OBS first ran, or unreadable.
-websocket_enabled :: proc() -> bool {
-	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
-	return probe(context.temp_allocator).websocket.server_enabled
-}
-
 // The server_port of obs-websocket's settings, or DEFAULT_WEBSOCKET_PORT when it holds no port.
 @(private = "file")
 websocket_port :: proc(fields: json.Object) -> int {
