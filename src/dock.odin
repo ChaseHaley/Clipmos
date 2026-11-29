@@ -1,17 +1,36 @@
 package main
 
 // The timeline dock under the viewer (spec-buffer-ui 2.3): a meta row with the playhead status and zoom
-// controls, the timeline viewport, and the controls row with transport, clip range, speed and export. The
-// clip range actions shared with the timeline menu and the shortcuts live here too.
+// controls, the timeline viewport, and the controls row with transport, clip range, speed and export. Its
+// buttons run Buffer actions (buffer_actions.odin).
 
 import "core:fmt"
 import "core:math"
 import "cosmos:ui"
-import "clipmos:montage"
-import "clipmos:timeline"
 
-// dock_draw draws the dock panel in `r`: meta row 17, timeline viewport 56 and controls row 26 DIP, 6 DIP
-// apart, inside 7/10/8 DIP padding.
+// The dock's rows top to bottom, in DIPs: padding, meta row, gap, timeline viewport, gap, controls row,
+// padding; the rows sit DOCK_PAD_X in from the sides.
+@(private = "file")
+DOCK_PAD_TOP :: 7
+@(private = "file")
+DOCK_META :: 17
+@(private = "file")
+DOCK_ROW_GAP :: 6
+@(private = "file")
+DOCK_VIEWPORT :: 56
+@(private = "file")
+DOCK_CONTROLS :: 26
+@(private = "file")
+DOCK_PAD_BOTTOM :: 10
+@(private = "file")
+DOCK_PAD_X :: 10
+
+// dock_height is the dock's height in pixels: the sum of its rows.
+dock_height :: proc(a: ^App) -> f32 {
+	rows :: DOCK_PAD_TOP + DOCK_META + DOCK_ROW_GAP + DOCK_VIEWPORT + DOCK_ROW_GAP + DOCK_CONTROLS
+	return dp(a, rows + DOCK_PAD_BOTTOM)
+}
+
 dock_draw :: proc(a: ^App, r: Rect) {
 	pal := palette(a)
 	radius := ui.RADIUS_OVERLAY * a.scale
@@ -23,89 +42,58 @@ dock_draw :: proc(a: ^App, r: Rect) {
 // dock_content draws the dock's rows in `r` without its card, which fullscreen's glass island replaces.
 dock_content :: proc(a: ^App, r: Rect) {
 	inner := r
-	_ = cut_top(&inner, dp(a, 7))
-	_ = cut_bottom(&inner, dp(a, 8))
-	inner = rect_inset(inner, dp(a, 10), 0)
-	meta := cut_top(&inner, dp(a, 17))
-	_ = cut_top(&inner, dp(a, 6))
-	viewport := cut_top(&inner, dp(a, 56))
-	_ = cut_top(&inner, dp(a, 6))
-	controls := cut_top(&inner, dp(a, 26))
+	_ = cut_top(&inner, dp(a, DOCK_PAD_TOP))
+	_ = cut_bottom(&inner, dp(a, DOCK_PAD_BOTTOM))
+	inner = rect_inset(inner, dp(a, DOCK_PAD_X), 0)
+	meta := cut_top(&inner, dp(a, DOCK_META))
+	_ = cut_top(&inner, dp(a, DOCK_ROW_GAP))
+	viewport := cut_top(&inner, dp(a, DOCK_VIEWPORT))
+	_ = cut_top(&inner, dp(a, DOCK_ROW_GAP))
+	controls := cut_top(&inner, dp(a, DOCK_CONTROLS))
 	dock_meta_row(a, meta)
 	timeline_draw(a, viewport)
 	dock_controls_row(a, controls)
 }
 
-// mark_in sets the clip start; a start at or past the end clears the end (4.8, E5). Starting a clip with no
-// range at all also ends it DOCK_DEFAULT_CLIP_MS later (at most at the buffer's end), unless that leaves less
-// than the minimum clip length or the user turned the automatic clip end off.
-mark_in :: proc(a: ^App, ms: i64) {
-	b := &a.buf
-	fresh := !b.has_in && !b.has_out
-	b.in_ms, b.has_in = ms, true
-	if b.has_out && b.out_ms <= ms {
-		b.has_out = false
-	}
-	if fresh && a.config.auto_clip_bounds && len(a.track.items) > 0 {
-		buffer_end := a.track.items[len(a.track.items) - 1].end_ms
-		out := min(ms + DOCK_DEFAULT_CLIP_MS, buffer_end)
-		if out - ms >= timeline.MIN_CLIP_MS {
-			b.out_ms, b.has_out = out, true
-		}
-	}
+// dock_icon_action draws `action` as an icon button in `r` and runs it when clicked.
+@(private = "file")
+dock_icon_action :: proc(
+	a: ^App,
+	id: string,
+	r: Rect,
+	action: Buffer_Action,
+	kind: Button_Kind = .Ghost,
+	selected := false,
+) -> bool {
+	info := buffer_action_info(a, action)
+	enabled := buffer_action_enabled(a, action)
+	clicked := icon_button(a, id_of(id), r, info.glyph, buffer_action_tip(a, action), enabled, kind, selected)
+	if clicked {buffer_action_run(a, action)}
+	return clicked
 }
 
-// DOCK_DEFAULT_CLIP_MS is the length of the range a lone Start clip opens.
-DOCK_DEFAULT_CLIP_MS :: 30_000
-
-// mark_out sets the clip end; an end at or before the start clears the start (4.8, E5).
-mark_out :: proc(a: ^App, ms: i64) {
-	b := &a.buf
-	b.out_ms, b.has_out = ms, true
-	if b.has_in && b.in_ms >= ms {
-		b.has_in = false
-	}
+// dock_button_action draws `action` as a button labelled `label` (with its glyph unless `glyph` is false) in
+// `r` and runs it when clicked.
+@(private = "file")
+dock_button_action :: proc(
+	a: ^App,
+	id: string,
+	r: Rect,
+	action: Buffer_Action,
+	label: string,
+	kind: Button_Kind = .Normal,
+	glyph := true,
+	selected := false,
+) -> bool {
+	info := buffer_action_info(a, action)
+	enabled := buffer_action_enabled(a, action)
+	g := info.glyph if glyph else .None
+	clicked := button(a, id_of(id), r, label, kind, g, enabled, selected, buffer_action_tip(a, action))
+	if clicked {buffer_action_run(a, action)}
+	return clicked
 }
 
-clear_range :: proc(a: ^App) {
-	a.buf.has_in, a.buf.has_out = false, false
-}
-
-range_valid :: proc(a: ^App) -> bool {
-	b := a.buf
-	return b.has_in && b.has_out && b.out_ms > b.in_ms
-}
-
-// add_range_to_montage appends the clip range to the Editor as a part labelled by its start clock and length
-// (spec-buffer-ui 5.1); the range stays set. In fullscreen the right rail comes out briefly to show it.
-add_range_to_montage :: proc(a: ^App) {
-	if !range_valid(a) {
-		notify(a, .Info, "Set Start clip and End clip first")
-		return
-	}
-	b := a.buf
-	duration := timeline_duration_text(f64(b.out_ms - b.in_ms) / 1000)
-	label := fmt.tprintf("%s (%s)", timeline_clock_text(b.in_ms), duration)
-	if montage.add_part(&a.montage, b.in_ms, b.out_ms, label) == 0 {
-		return
-	}
-	fullscreen_flash(a, .Right)
-	notify(a, .Success, "Added clip to Editor")
-}
-
-// dock_bookmark_ms is when the Bookmark button marks: the playhead, else the buffer's newest time, else now
-// (E20).
-dock_bookmark_ms :: proc(a: ^App) -> i64 {
-	if ms, ok := viewer_current_ms(a); ok {
-		return ms
-	}
-	if len(services_segments(a)) > 0 {
-		return services_snapshot(a).buffer.newest_ms
-	}
-	return a.now_ms
-}
-
-// dock_meta_row: status text on the left; hint, with a current session Session, Fit, zoom out, zoom readout,
+// dock_meta_row: status text on the left; with a current session Session, Fit, zoom out, zoom readout,
 // zoom in, in fullscreen the timeline's pin, and fullscreen on the right (4.1).
 @(private = "file")
 dock_meta_row :: proc(a: ^App, r: Rect) {
@@ -114,58 +102,35 @@ dock_meta_row :: proc(a: ^App, r: Rect) {
 	zoom := a.timeline.view.zoom
 	icon := dp(a, 18)
 	centre_y := row.y + (row.height - icon) / 2
-	modal := modal_open(a)
-	fullscreen := app_fullscreen(a)
-	fs_glyph: Glyph = .Exit_Fullscreen if fullscreen else .Fullscreen
-	fs_tip := "Exit fullscreen (F)" if fullscreen else "Fullscreen (F)"
-	fs := cut_right(&row, icon)
-	if icon_button(a, id_of("dock.fullscreen"), {fs.x, centre_y, icon, icon}, fs_glyph, fs_tip, !modal) {
-		app_toggle_fullscreen(a)
-	}
+	square :: proc(r: Rect, y, size: f32) -> Rect {return {r.x, y, size, size}}
+	dock_icon_action(a, "dock.fullscreen", square(cut_right(&row, icon), centre_y, icon), .Fullscreen)
 	_ = cut_right(&row, dp(a, 6))
-	if fullscreen {
-		pin := cut_right(&row, icon)
+	if app_fullscreen(a) {
+		pin := square(cut_right(&row, icon), centre_y, icon)
 		pinned := fullscreen_dock_pinned(a)
 		tip := "Unpin timeline" if pinned else "Pin timeline"
-		pin_r := Rect{pin.x, centre_y, icon, icon}
-		if icon_button(a, id_of("dock.pin"), pin_r, .Pin, tip, !modal, selected = pinned) {
+		if icon_button(a, id_of("dock.pin"), pin, .Pin, tip, !modal_open(a), selected = pinned) {
 			fullscreen_toggle_pin(a)
 		}
 		_ = cut_right(&row, dp(a, 6))
 	}
-	zoom_in := cut_right(&row, icon)
-	in_enabled := zoom < timeline.MAX_ZOOM
-	in_r := Rect{zoom_in.x, centre_y, icon, icon}
-	if icon_button(a, id_of("dock.zoom_in"), in_r, .Zoom_In, "Zoom in (+)", in_enabled) {
-		timeline_zoom(a, TIMELINE_BUTTON_ZOOM, timeline_centre_secs(a))
-	}
+	dock_icon_action(a, "dock.zoom_in", square(cut_right(&row, icon), centre_y, icon), .Zoom_In)
 	readout := cut_right(&row, dp(a, 32))
 	text(a, readout, fmt.tprintf("%.1fx", zoom), .Small, pal.muted, .Center)
-	zoom_out := cut_right(&row, icon)
-	out_enabled := zoom > timeline.MIN_ZOOM
-	out_r := Rect{zoom_out.x, centre_y, icon, icon}
-	if icon_button(a, id_of("dock.zoom_out"), out_r, .Zoom_Out, "Zoom out (-)", out_enabled) {
-		timeline_zoom(a, 1 / TIMELINE_BUTTON_ZOOM, timeline_centre_secs(a))
-	}
+	dock_icon_action(a, "dock.zoom_out", square(cut_right(&row, icon), centre_y, icon), .Zoom_Out)
 	_ = cut_right(&row, dp(a, 6))
-	if zoom > timeline.MIN_ZOOM {
+	if buffer_action_enabled(a, .Fit) {
 		_ = cut_right(&row, dp(a, 4))
-		fit_w := button_width(a, "Fit", .None, .Ghost)
-		fit := cut_right(&row, fit_w)
-		if button(a, id_of("dock.fit"), {fit.x, centre_y, fit.width, icon}, "Fit", .Ghost, tooltip = "Fit (0)") {
-			timeline_fit(a)
-		}
+		label := BUFFER_ACTIONS[.Fit].label
+		fit := cut_right(&row, button_width(a, label, .None, .Ghost))
+		dock_button_action(a, "dock.fit", {fit.x, centre_y, fit.width, icon}, .Fit, label, .Ghost, false)
 	}
-	if i := services_current_session(a); i >= 0 {
-		session := a.sessions[i]
+	if services_current_session(a) >= 0 {
 		_ = cut_right(&row, dp(a, 4))
-		label := "Session"
-		session_w := button_width(a, label, .None, .Ghost)
-		at := cut_right(&row, session_w)
-		tip := fmt.tprintf(`Zoom to fit "%s" (Shift+0)`, session.title)
-		if button(a, id_of("dock.fit_session"), {at.x, centre_y, at.width, icon}, label, .Ghost, tooltip = tip) {
-			timeline_fit_session(a)
-		}
+		label := BUFFER_ACTIONS[.Fit_Session].label
+		at := cut_right(&row, button_width(a, label, .None, .Ghost))
+		at_r := Rect{at.x, centre_y, at.width, icon}
+		dock_button_action(a, "dock.fit_session", at_r, .Fit_Session, label, .Ghost, false)
 	}
 	_ = cut_right(&row, dp(a, 8))
 	if status := dock_status_text(a); status != "" {
@@ -181,28 +146,32 @@ dock_status_text :: proc(a: ^App) -> string {
 		status = timeline_clock_text(ms)
 	}
 	if range_valid(a) {
-		clip := timeline_duration_text(f64(a.buf.out_ms - a.buf.in_ms) / 1000)
+		clip := range_length_text(a)
 		status = fmt.tprintf("%s · %s", status, clip) if status != "" else clip
 	}
 	return status
 }
 
-// dock_controls_row (6.1): on the left play/pause, back 5 s, the frame steps, forward 5 s, the volume and the
-// playback speed; in the middle Bookmark, Play clip, Start clip, End clip, Copy clip and Export clip, which
-// act on the clip range alone (the Editor exports its own clips), Copy clip and Export clip through the
-// quality popup; on the right Add to Editor. The middle group is centred on the row, moving aside only for
-// the left group. When the row is too narrow (the 1120 DIP minimum window) it compacts step by step
-// (Dock_Fold), and whatever still does not fit on the left is left out rather than drawn over the middle.
+// The dock's transport buttons, left to right; DOCK_SKIPS are the ones Dock_Fold.No_Skips leaves out.
+@(private = "file")
+DOCK_TRANSPORT :: [?]Buffer_Action{.Play_Pause, .Back_5s, .Step_Back, .Step_Forward, .Forward_5s}
+@(private = "file")
+DOCK_SKIPS :: bit_set[Buffer_Action]{.Back_5s, .Forward_5s}
+
+// dock_controls_row (6.1): on the left the transport, the volume and the playback speed; in the middle
+// Bookmark, Play clip, Start clip, End clip, Copy clip and Export clip, which act on the clip range alone
+// (the Editor exports its own clips), Copy clip and Export clip through the quality popup; on the right Add
+// to Editor. The middle group is centred on the row, moving aside only for the left group. When the row is
+// too narrow (the 1120 DIP minimum window) it compacts step by step (Dock_Fold), and whatever still does not
+// fit on the left is left out rather than drawn over the middle.
 @(private = "file")
 dock_controls_row :: proc(a: ^App, r: Rect) {
 	row := r
 	gap := dp(a, 5)
 	h := row.height
-	current_ms, has_current := viewer_current_ms(a)
-	has_media := has_current || viewer_previewing(a)
-	modal := modal_open(a)
+	actions := &BUFFER_ACTIONS
 
-	export_label, export_short := "Export clip", "Export"
+	export_label, export_short := actions[.Export_Clip].label, "Export"
 	if a.jobs.busy && a.jobs.kind == .Export_Clip {
 		verb := "Copying" if a.jobs.target == .Copy else "Exporting"
 		export_label = fmt.tprintf("%s... %d%%", verb, int(math.round(a.jobs.fraction * 100)))
@@ -213,114 +182,84 @@ dock_controls_row :: proc(a: ^App, r: Rect) {
 	}
 	slider_w := dp(a, 5) + dp(a, DOCK_VOLUME_SLIDER)
 	group_gap := dp(a, 12)
+	middle_icons := [?]Buffer_Action{.Bookmark, .Play_Clip, .Copy_Clip}
 
 	// The least folded layout that fits.
 	fold: Dock_Fold
 	left_w, middle_w, right_w: f32
 	for f in Dock_Fold {
 		fold = f
-		skips := f32(0 if f >= .No_Skips else 2)
-		left_w = (3 + skips) * h + (3 + skips) * gap + h
+		buttons := len(DOCK_TRANSPORT) - (card(DOCK_SKIPS) if f >= .No_Skips else 0)
+		left_w = f32(buttons) * (h + gap) + h
 		if f < .Volume_Popup {left_w += slider_w}
 		if f < .No_Speed {left_w += gap + dock_speed_width(a)}
-		middle_w = 5 * gap
+		middle_w = f32(len(middle_icons) + 2) * gap
 		if f >= .Icons {
-			middle_w += 3 * h + button_width(a, export_short, .Scissors, .Hero)
+			middle_w += f32(len(middle_icons)) * h + button_width(a, export_short, .Scissors, .Hero)
 			right_w = h
 		} else {
-			middle_w += button_width(a, "Bookmark", .Bookmark) + button_width(a, "Play clip", .Play)
-			middle_w += button_width(a, "Copy clip", .Copy) + button_width(a, export_label, .Scissors, .Hero)
-			right_w = button_width(a, "Add to Editor", .Plus, .Primary)
+			for action in middle_icons {
+				middle_w += button_width(a, actions[action].label, actions[action].glyph)
+			}
+			middle_w += button_width(a, export_label, .Scissors, .Hero)
+			right_w = button_width(a, actions[.Add_To_Editor].label, .Plus, .Primary)
 		}
 		start, end := dock_range_labels(f)
 		middle_w += button_width(a, start) + button_width(a, end)
 		if left_w + middle_w + right_w + 2 * group_gap <= row.width {break}
 	}
 
-	// Right: Add to Editor.
-	add_tip := "Add the clip range to the Editor (M)"
-	add_enabled := range_valid(a) && !modal
 	add_r := cut_right(&row, right_w)
-	clicked: bool
 	if fold >= .Icons {
-		clicked = icon_button(a, id_of("dock.add_to_editor"), add_r, .Plus, add_tip, add_enabled, .Primary)
+		dock_icon_action(a, "dock.add_to_editor", add_r, .Add_To_Editor, .Primary)
 	} else {
-		clicked = button(a, id_of("dock.add_to_editor"), add_r, "Add to Editor", .Primary, .Plus, add_enabled,
-			tooltip = add_tip)
+		dock_button_action(a, "dock.add_to_editor", add_r, .Add_To_Editor, actions[.Add_To_Editor].label, .Primary)
 	}
-	if clicked {add_range_to_montage(a)}
 	_ = cut_right(&row, group_gap)
 
-	// Left: transport, volume and speed.
 	left := cut_left(&row, min(left_w, row.width))
 	_ = cut_left(&row, group_gap)
-	dock_transport(a, &left, fold, has_media)
+	dock_transport(a, &left, fold)
 
 	// Middle, centred on the whole row where the left group leaves room.
 	x := clamp(math.round(r.x + (r.width - middle_w) / 2), row.x, max(row.x, row.x + row.width - middle_w))
 	middle := Rect{x, row.y, middle_w, row.height}
-	mark_tip := "Bookmark at the playhead (B)"
 	if fold >= .Icons {
-		if icon_button(a, id_of("dock.bookmark"), cut_left(&middle, h), .Bookmark, mark_tip, true, .Normal) {
-			services_add_bookmark(a, dock_bookmark_ms(a))
-		}
+		dock_icon_action(a, "dock.bookmark", cut_left(&middle, h), .Bookmark, .Normal)
+		_ = cut_left(&middle, gap)
+		dock_icon_action(a, "dock.play_clip", cut_left(&middle, h), .Play_Clip, .Normal)
 	} else {
-		mark_r := cut_left(&middle, button_width(a, "Bookmark", .Bookmark))
-		if button(a, id_of("dock.bookmark"), mark_r, "Bookmark", .Normal, .Bookmark, tooltip = mark_tip) {
-			services_add_bookmark(a, dock_bookmark_ms(a))
-		}
-	}
-	_ = cut_left(&middle, gap)
-	play_tip := "Play the clip range from its start"
-	play_enabled := has_current && range_valid(a) && !modal
-	if fold >= .Icons {
-		if icon_button(a, id_of("dock.play_clip"), cut_left(&middle, h), .Play, play_tip, play_enabled, .Normal) {
-			viewer_play_clip(a)
-		}
-	} else {
-		play_r := cut_left(&middle, button_width(a, "Play clip", .Play))
-		if button(a, id_of("dock.play_clip"), play_r, "Play clip", .Normal, .Play, play_enabled,
-			   tooltip = play_tip) {
-			viewer_play_clip(a)
-		}
+		label := actions[.Bookmark].label
+		mark_r := cut_left(&middle, button_width(a, label, .Bookmark))
+		dock_button_action(a, "dock.bookmark", mark_r, .Bookmark, label)
+		_ = cut_left(&middle, gap)
+		label = actions[.Play_Clip].label
+		dock_button_action(a, "dock.play_clip", cut_left(&middle, button_width(a, label, .Play)), .Play_Clip, label)
 	}
 	_ = cut_left(&middle, gap)
 	start, end := dock_range_labels(fold)
-	start_tip := "Start clip at the playhead (I)"
-	if button(a, id_of("dock.start_clip"), cut_left(&middle, button_width(a, start)), start,
-		   enabled = has_current, tooltip = start_tip) {
-		mark_in(a, current_ms)
-	}
+	start_r := cut_left(&middle, button_width(a, start))
+	dock_button_action(a, "dock.start_clip", start_r, .Start_Clip, start, glyph = false)
 	_ = cut_left(&middle, gap)
-	end_tip := "End clip at the playhead (O)"
-	if button(a, id_of("dock.end_clip"), cut_left(&middle, button_width(a, end)), end,
-		   enabled = has_current, tooltip = end_tip) {
-		mark_out(a, current_ms)
-	}
+	end_r := cut_left(&middle, button_width(a, end))
+	dock_button_action(a, "dock.end_clip", end_r, .End_Clip, end, glyph = false)
 	_ = cut_left(&middle, gap)
-	export_enabled := !jobs_busy(a) && range_valid(a) && !modal
-	copy_tip := "Copy the clip to the clipboard (Ctrl+C)"
 	copy_open := export_quality_showing(a, .Clip, .Copy)
 	copy_r: Rect
 	if fold >= .Icons {
 		copy_r = cut_left(&middle, h)
-		clicked = icon_button(a, id_of("dock.copy"), copy_r, .Copy, copy_tip, export_enabled, .Normal, copy_open)
+		dock_icon_action(a, "dock.copy", copy_r, .Copy_Clip, .Normal, copy_open)
 	} else {
-		copy_r = cut_left(&middle, button_width(a, "Copy clip", .Copy))
-		clicked = button(a, id_of("dock.copy"), copy_r, "Copy clip", .Normal, .Copy, export_enabled, copy_open,
-			copy_tip)
+		label := actions[.Copy_Clip].label
+		copy_r = cut_left(&middle, button_width(a, label, .Copy))
+		dock_button_action(a, "dock.copy", copy_r, .Copy_Clip, label, selected = copy_open)
 	}
-	if clicked {export_quality_toggle(a, .Clip, .Copy)}
 	export_quality_anchor(a, .Clip, .Copy, copy_r)
 	_ = cut_left(&middle, gap)
 	label := export_short if fold >= .Icons else export_label
 	export_r := cut_left(&middle, button_width(a, label, .Scissors, .Hero))
-	export_tip := "Export the clip (Ctrl+S)"
 	export_open := export_quality_showing(a, .Clip, .Save)
-	if button(a, id_of("dock.export"), export_r, label, .Hero, .Scissors, export_enabled, export_open,
-		   export_tip) {
-		export_quality_toggle(a, .Clip, .Save)
-	}
+	dock_button_action(a, "dock.export", export_r, .Export_Clip, label, .Hero, selected = export_open)
 	export_quality_anchor(a, .Clip, .Save, export_r)
 }
 
@@ -331,7 +270,7 @@ Dock_Fold :: enum {
 	None,
 	// The volume slider folds into the speaker button's popup.
 	Volume_Popup,
-	// Bookmark, Copy clip and Add to Editor become icons, and Export clip becomes Export.
+	// Bookmark, Play clip, Copy clip and Add to Editor become icons, and Export clip becomes Export.
 	Icons,
 	// Start clip and End clip become Start and End.
 	Short_Range,
@@ -345,7 +284,7 @@ Dock_Fold :: enum {
 @(private = "file")
 dock_range_labels :: proc(fold: Dock_Fold) -> (start, end: string) {
 	if fold >= .Short_Range {return "Start", "End"}
-	return "Start clip", "End clip"
+	return BUFFER_ACTIONS[.Start_Clip].label, BUFFER_ACTIONS[.End_Clip].label
 }
 
 // The speed button's width: its widest label, so a change of speed never shifts the row.
@@ -358,45 +297,23 @@ dock_speed_width :: proc(a: ^App) -> f32 {
 	return w
 }
 
-// The dock's left group in `row`: play/pause, back 5 s, previous frame, next frame, forward 5 s (unless
-// folded away), the volume and, unless folded away, the playback speed button, which shows the speed and
-// opens the list of them.
+// The dock's left group in `row`: the transport (the skips unless folded away), the volume and, unless
+// folded away, the playback speed button, which shows the speed and opens the list of them.
 @(private = "file")
-dock_transport :: proc(a: ^App, row: ^Rect, fold: Dock_Fold, has_media: bool) {
+dock_transport :: proc(a: ^App, row: ^Rect, fold: Dock_Fold) {
 	gap := dp(a, 5)
 	h := row.height
-	Step :: struct {
-		id:    string,
-		glyph: Glyph,
-		tip:   string,
-		skip:  bool,
+	ids := #partial [Buffer_Action]string {
+		.Play_Pause   = "dock.play",
+		.Back_5s      = "dock.back_5s",
+		.Step_Back    = "dock.step_back",
+		.Step_Forward = "dock.step_forward",
+		.Forward_5s   = "dock.forward_5s",
 	}
-	play_glyph: Glyph = .Pause if viewer_playing(a) else .Play
-	play_tip := "Pause (Space)" if viewer_playing(a) else "Play (Space)"
-	steps := [?]Step {
-		{"dock.play", play_glyph, play_tip, false},
-		{"dock.back_5s", .Rewind, "Back 5 seconds (Left)", true},
-		{"dock.step_back", .Step_Back, "Previous frame (,)", false},
-		{"dock.step_forward", .Step_Forward, "Next frame (.)", false},
-		{"dock.forward_5s", .Fast_Forward, "Forward 5 seconds (Right)", true},
-	}
-	for step, i in steps {
-		if step.skip && fold >= .No_Skips {continue}
+	for action in DOCK_TRANSPORT {
+		if action in DOCK_SKIPS && fold >= .No_Skips {continue}
 		if h > row.width {return}
-		if icon_button(a, id_of(step.id), cut_left(row, h), step.glyph, step.tip, has_media, .Normal) {
-			switch i {
-			case 0:
-				viewer_toggle_play(a)
-			case 1:
-				shortcuts_seek_by(a, -SEEK_STEP_MS)
-			case 2:
-				viewer_step_frame(a, false)
-			case 3:
-				viewer_step_frame(a, true)
-			case 4:
-				shortcuts_seek_by(a, SEEK_STEP_MS)
-			}
-		}
+		dock_icon_action(a, ids[action], cut_left(row, h), action, .Normal)
 		_ = cut_left(row, gap)
 	}
 	dock_volume(a, row, fold >= .Volume_Popup)
@@ -405,7 +322,8 @@ dock_transport :: proc(a: ^App, row: ^Rect, fold: Dock_Fold, has_media: bool) {
 	_ = cut_left(row, gap)
 	speed_r := cut_left(row, speed_w)
 	label := fmt.tprintf("%gx", viewer_speed(a))
-	tip := "Playback speed ([ / ])"
+	actions := &BUFFER_ACTIONS
+	tip := fmt.tprintf("Playback speed (%s / %s)", actions[.Slower].hint, actions[.Faster].hint)
 	if button(a, id_of("dock.speed_menu"), speed_r, label, .Normal, .Gauge, selected = a.menu.speed_open,
 		   tooltip = tip) {
 		speed_menu_toggle(a, speed_r)
@@ -417,6 +335,11 @@ dock_transport :: proc(a: ^App, row: ^Rect, fold: Dock_Fold, has_media: bool) {
 // wheel notch (or Arrow Up/Down) moves the volume.
 DOCK_VOLUME_SLIDER :: 80
 VOLUME_WHEEL_STEP :: 5
+
+// volume_nudge moves the volume `steps` VOLUME_WHEEL_STEPs.
+volume_nudge :: proc(a: ^App, steps: int) {
+	viewer_set_volume(a, viewer_volume(a) + steps * VOLUME_WHEEL_STEP)
+}
 
 // volume_glyph is the speaker icon for the current level: muted or silent shows the muted speaker.
 volume_glyph :: proc(a: ^App) -> Glyph {
@@ -432,7 +355,7 @@ volume_slider_draw :: proc(a: ^App, id: Id, r: Rect) {
 	}
 	tooltip_set(a, id, r, fmt.tprintf("Volume %d%%", viewer_volume(a)))
 	if notches, _ := wheel_take(a, r); notches != 0 {
-		viewer_set_volume(a, viewer_volume(a) + int(math.round(notches)) * VOLUME_WHEEL_STEP)
+		volume_nudge(a, int(math.round(notches)))
 	}
 	a.menu.volume_slider = r
 }
@@ -447,7 +370,9 @@ dock_volume :: proc(a: ^App, row: ^Rect, folded: bool) {
 		return
 	}
 	icon_r := cut_left(row, h)
-	tip := "Volume (Up / Down)" if folded else ("Unmute" if viewer_muted(a) else "Mute")
+	actions := &BUFFER_ACTIONS
+	tip := "Unmute" if viewer_muted(a) else "Mute"
+	if folded {tip = fmt.tprintf("Volume (%s / %s)", actions[.Volume_Up].hint, actions[.Volume_Down].hint)}
 	selected := folded && a.menu.volume_open
 	if icon_button(a, id_of("dock.volume"), icon_r, volume_glyph(a), tip, true, .Normal, selected) {
 		if folded {
@@ -458,7 +383,7 @@ dock_volume :: proc(a: ^App, row: ^Rect, folded: bool) {
 	}
 	volume_menu_anchor(a, icon_r)
 	if notches, _ := wheel_take(a, icon_r); notches != 0 {
-		viewer_set_volume(a, viewer_volume(a) + int(math.round(notches)) * VOLUME_WHEEL_STEP)
+		volume_nudge(a, int(math.round(notches)))
 	}
 	slider_w := dp(a, DOCK_VOLUME_SLIDER)
 	if folded || slider_w + dp(a, 5) > row.width {

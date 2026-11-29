@@ -123,16 +123,14 @@ store_add :: proc(s: ^Store, e: Event) {
 	enforce_cap(s)
 }
 
-// Adds a bookmark at timestamp_ms labelled label (BOOKMARK_LABEL when empty) on map_name (the map CS2
-// reports now; "" when none). Returns the bookmark's new id, owned by the store: it stays valid until
-// the event leaves the store, so clone it to keep it longer.
-store_add_bookmark :: proc(s: ^Store, timestamp_ms: i64, label: string, map_name := "") -> string {
+// Adds a bookmark at timestamp_ms labelled label on map_name (the map CS2 reports now; "" when none).
+store_add_bookmark :: proc(s: ^Store, timestamp_ms: i64, label: string, map_name := "") {
 	allocator := store_allocator(s)
 	e := Event {
 		id           = new_id(allocator),
 		timestamp_ms = timestamp_ms,
 		kind         = .Bookmark,
-		label        = strings.clone(label == "" ? BOOKMARK_LABEL : label, allocator),
+		label        = strings.clone(label, allocator),
 		game         = strings.clone(GAME_MANUAL, allocator),
 		map_name     = strings.clone(map_name, allocator),
 		round        = -1,
@@ -140,7 +138,6 @@ store_add_bookmark :: proc(s: ^Store, timestamp_ms: i64, label: string, map_name
 	insert_sorted(s, e)
 	enforce_cap(s)
 	s.changed = true
-	return e.id
 }
 
 // Removes every event before ms (bookmarks too) outside the kept spans; called with the oldest rolling
@@ -187,7 +184,6 @@ store_to_json :: proc(events: []Event, allocator := context.allocator) -> string
 		strings.write_string(&b, "[]")
 		return strings.to_string(b)
 	}
-	names := KIND_NAMES
 	strings.write_string(&b, "[\n")
 	for e, i in events {
 		strings.write_string(&b, "  {\n")
@@ -195,7 +191,7 @@ store_to_json :: proc(events: []Event, allocator := context.allocator) -> string
 		strings.write_string(&b, "    \"timestamp_ms\": ")
 		strings.write_i64(&b, e.timestamp_ms)
 		strings.write_string(&b, ",\n")
-		write_string_field(&b, "kind", names[e.kind], false)
+		write_string_field(&b, "kind", kind_name(e.kind), false)
 		write_string_field(&b, "label", e.label, false)
 		write_string_field(&b, "game", e.game, false)
 		write_string_field(&b, "map", e.map_name, true)

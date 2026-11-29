@@ -125,13 +125,13 @@ check_mark_in :: proc(t: ^testing.T, a: ^app.App) {
 	app.clear_range(a)
 	at := segs[0].start_ms + 1000
 	app.mark_in(a, at)
-	testing.expect(t, a.buf.has_in && a.buf.has_out, "Start clip opened no range")
-	testing.expect_value(t, a.buf.out_ms - a.buf.in_ms, i64(30_000))
+	testing.expect(t, a.buf.range.has_in && a.buf.range.has_out, "Start clip opened no range")
+	testing.expect_value(t, a.buf.range.out_ms - a.buf.range.in_ms, i64(30_000))
 	app.clear_range(a)
 	end := a.track.items[len(a.track.items) - 1].end_ms
 	app.mark_in(a, end - 5000)
-	testing.expect(t, a.buf.has_out, "Start clip near the end opened no range")
-	testing.expect_value(t, a.buf.out_ms, end)
+	testing.expect(t, a.buf.range.has_out, "Start clip near the end opened no range")
+	testing.expect_value(t, a.buf.range.out_ms, end)
 	app.clear_range(a)
 }
 
@@ -145,7 +145,7 @@ check_alt_drag :: proc(t: ^testing.T, a: ^app.App) {
 	app.mark_out(a, start + 5000)
 	pump(a, 3, nil)
 	tl := a.timeline
-	sec := timeline.abs_to_pos_snapped(a.track, a.buf.out_ms)
+	sec := timeline.abs_to_pos_snapped(a.track, a.buf.range.out_ms)
 	x := tl.track.x + timeline.view_x(tl.view, a.track.total_secs, tl.track.width, sec)
 	y := tl.track.y + tl.track.height / 2
 	alt := input.Modifiers{.Alt}
@@ -154,11 +154,11 @@ check_alt_drag :: proc(t: ^testing.T, a: ^app.App) {
 	button(a, {x, y}, true, 0, alt)
 	move(a, {x + dx, y}, {.Left}, alt)
 	button(a, {x + dx, y}, false, 0, alt)
-	moved_in := a.buf.in_ms - start
-	moved_out := a.buf.out_ms - (start + 5000)
+	moved_in := a.buf.range.in_ms - start
+	moved_out := a.buf.range.out_ms - (start + 5000)
 	testing.expectf(t, moved_in > 0, "the range did not move (in moved %d ms)", moved_in)
 	testing.expect_value(t, moved_out, moved_in)
-	testing.expect_value(t, a.buf.out_ms - a.buf.in_ms, i64(5000))
+	testing.expect_value(t, a.buf.range.out_ms - a.buf.range.in_ms, i64(5000))
 	app.clear_range(a)
 	pump(a, 10, nil)
 }
@@ -202,9 +202,9 @@ check_start_button :: proc(t: ^testing.T, a: ^app.App) {
 	at := [2]f32{x, speaker.y + h / 2}
 	move(a, at)
 	click(a, at, 8_000_000_000)
-	testing.expect(t, a.buf.has_in && a.buf.has_out, "Start clip opened no range")
-	testing.expect_value(t, a.buf.in_ms, playhead)
-	testing.expect_value(t, a.buf.out_ms - a.buf.in_ms, i64(30_000))
+	testing.expect(t, a.buf.range.has_in && a.buf.range.has_out, "Start clip opened no range")
+	testing.expect_value(t, a.buf.range.in_ms, playhead)
+	testing.expect_value(t, a.buf.range.out_ms - a.buf.range.in_ms, i64(30_000))
 	app.clear_range(a)
 	pump(a, 3, nil)
 }
@@ -351,7 +351,7 @@ check_group_click :: proc(t: ^testing.T, a: ^app.App) {
 @(private = "file")
 check_wheel :: proc(t: ^testing.T, a: ^app.App) {
 	app.timeline_fit(a)
-	app.timeline_zoom(a, 4, app.timeline_centre_secs(a))
+	app.timeline_zoom(a, 4, a.track.total_secs / 2)
 	pump(a, 3, nil)
 	tl := &a.timeline
 	total := a.track.total_secs

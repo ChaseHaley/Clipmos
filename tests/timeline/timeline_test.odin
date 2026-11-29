@@ -74,8 +74,8 @@ track_build_empty :: proc(t: ^testing.T) {
 
 	testing.expect_value(t, len(track.items), 0)
 	testing.expect_value(t, track.total_secs, 0.0)
-	_, ok := timeline.abs_to_pos(track, BASE_MS)
-	testing.expect(t, !ok, "an empty track maps no time")
+	_, _, ok := timeline.track_span(track)
+	testing.expect(t, !ok, "an empty track has no span")
 	testing.expect_value(t, timeline.abs_to_pos_snapped(track, BASE_MS), 0.0)
 	testing.expect_value(t, timeline.pos_to_abs(track, 5), i64(0))
 	item, offset := timeline.locate(track, 5)
@@ -94,8 +94,7 @@ abs_and_pos_round_trip :: proc(t: ^testing.T) {
 	for item in track.items {
 		for offset_ms in ([?]i64{1, 250, 1_234, 4_999}) {
 			ms := item.start_ms + offset_ms
-			sec, ok := timeline.abs_to_pos(track, ms)
-			testing.expectf(t, ok, "%d ms should map", ms)
+			sec := timeline.abs_to_pos_snapped(track, ms)
 			testing.expectf(
 				t,
 				math.abs(sec - (item.start_sec + f64(offset_ms) / 1000)) < 1e-9,
@@ -108,8 +107,7 @@ abs_and_pos_round_trip :: proc(t: ^testing.T) {
 	}
 	for sec in ([?]f64{0.5, 9.75, 10.5, 29.001, 45.25, 59.999}) {
 		ms := timeline.pos_to_abs(track, sec)
-		back, ok := timeline.abs_to_pos(track, ms)
-		testing.expectf(t, ok, "position %v -> %d ms should map back", sec, ms)
+		back := timeline.abs_to_pos_snapped(track, ms)
 		testing.expectf(t, math.abs(back - sec) <= 0.0005 + 1e-9, "position %v came back as %v", sec, back)
 	}
 }
@@ -131,8 +129,6 @@ gap_times_snap_to_next_segment :: proc(t: ^testing.T) {
 	defer timeline.track_destroy(&track)
 
 	gap_ms := i64(BASE_MS + 50_000)
-	_, ok := timeline.abs_to_pos(track, gap_ms)
-	testing.expect(t, !ok, "a time in a gap has no exact position")
 	testing.expect_value(t, timeline.abs_to_pos_snapped(track, gap_ms), 10.0)
 	testing.expect_value(t, timeline.abs_to_pos_snapped(track, BASE_MS + 150_000), 30.0)
 	testing.expect_value(t, timeline.abs_to_pos_snapped(track, BASE_MS - 1), 0.0)
@@ -190,43 +186,127 @@ locate_at_boundaries :: proc(t: ^testing.T) {
 }
 
 @(test)
-handles_keep_minimum_clip_length :: proc(t: ^testing.T) {
-	testing.expect_value(t, timeline.clamp_in_handle(9_900, 10_000, true), i64(9_750))
-	testing.expect_value(t, timeline.clamp_in_handle(5_000, 10_000, true), i64(5_000))
-	testing.expect_value(t, timeline.clamp_in_handle(20_000, 0, false), i64(20_000))
-	testing.expect_value(t, timeline.clamp_out_handle(10_100, 10_000, true), i64(10_250))
-	testing.expect_value(t, timeline.clamp_out_handle(15_000, 10_000, true), i64(15_000))
-	testing.expect_value(t, timeline.clamp_out_handle(1_000, 0, false), i64(1_000))
+range_drag_keeps_minimum_clip_length :: proc(t: ^testing.T) {
+	r := timeline.Range{5_000, 10_000, true, true}
+	testing.expect(t, timeline.range_drag(&r, true, 9_900), "a Start drag short of End stays Start")
+	testing.expect_value(t, r, timeline.Range{9_750, 10_000, true, true})
+	r = {5_000, 10_000, true, true}
+	testing.expect(t, !timeline.range_drag(&r, false, 5_100), "an End drag short of Start stays End")
+	testing.expect_value(t, r, timeline.Range{5_000, 5_250, true, true})
+	// A lone bound just follows the pointer.
+	r = {in_ms = 5_000, has_in = true}
+	testing.expect(t, timeline.range_drag(&r, true, 20_000), "a lone Start stays Start")
+	testing.expect_value(t, r, timeline.Range{in_ms = 20_000, has_in = true})
 }
 
 // Dragging a handle past the other bound swaps them: Start dragged beyond End becomes End, and the other way.
 @(test)
-handles_trade_places_when_crossed :: proc(t: ^testing.T) {
+range_handles_trade_places_when_crossed :: proc(t: ^testing.T) {
 	Case :: struct {
-		start:            bool,
-		target:           i64,
-		in_ms, out_ms:    i64,
-		now_start:        bool,
+		start:         bool,
+		target:        i64,
+		in_ms, out_ms: i64,
+		now_start:     bool,
 	}
 	cases := [?]Case {
-		// Up to the End bound Start stays Start, MIN_CLIP_MS short of it.
-		{true, 9_900, 9_750, 10_000, true},
-		// Past it: the old End is the new Start, the dragged handle is End at the pointer.
+		// Past End: the old End is the new Start, the dragged handle is End at the pointer.
 		{true, 12_000, 10_000, 12_000, false},
 		// Just past it: End keeps the minimum length.
 		{true, 10_100, 10_000, 10_250, false},
 		{false, 3_000, 3_000, 5_000, true},
-		{false, 5_100, 5_000, 5_250, false},
 	}
 	for c in cases {
-		new_in, new_out, now_start := timeline.drag_handle(c.start, c.target, 5_000, 10_000)
+		r := timeline.Range{5_000, 10_000, true, true}
+		now_start := timeline.range_drag(&r, c.start, c.target)
 		testing.expectf(
 			t,
-			new_in == c.in_ms && new_out == c.out_ms && now_start == c.now_start,
-			"drag %v to %d: got [%d, %d] start=%v, want [%d, %d] start=%v",
-			c.start, c.target, new_in, new_out, now_start, c.in_ms, c.out_ms, c.now_start,
+			r == {c.in_ms, c.out_ms, true, true} && now_start == c.now_start,
+			"drag %v to %d: got %v start=%v, want [%d, %d] start=%v",
+			c.start, c.target, r, now_start, c.in_ms, c.out_ms, c.now_start,
 		)
 	}
+}
+
+// Pulling End out of a lone Start (a held double click) sets it, at least MIN_CLIP_MS on.
+@(test)
+range_drag_pulls_end_from_start :: proc(t: ^testing.T) {
+	r := timeline.Range{in_ms = 5_000, has_in = true}
+	testing.expect(t, !timeline.range_drag(&r, false, 5_100), "the pulled End became Start")
+	testing.expect_value(t, r, timeline.Range{5_000, 5_250, true, true})
+}
+
+// A bound set closer than MIN_CLIP_MS to the other clears the other (E5), so a set pair is never shorter.
+@(test)
+range_marks_keep_minimum_clip_length :: proc(t: ^testing.T) {
+	r: timeline.Range
+	timeline.range_mark_in(&r, 1_000)
+	timeline.range_mark_out(&r, 6_000)
+	testing.expect(t, timeline.range_valid(r), "Start then End made no range")
+	testing.expect_value(t, timeline.range_duration_ms(r), i64(5_000))
+	timeline.range_mark_in(&r, 5_900)
+	testing.expect(t, r.has_in && !r.has_out, "a Start 100 ms before End kept End")
+	timeline.range_mark_out(&r, 5_000)
+	testing.expect(t, !r.has_in && r.has_out, "an End before Start kept Start")
+	timeline.range_clear(&r)
+	testing.expect(t, !r.has_in && !r.has_out && !timeline.range_valid(r), "clear left a bound")
+	testing.expect_value(t, timeline.range_duration_ms(r), i64(0))
+}
+
+// Start on an empty range opens the automatic length, cut at the buffer's end, unless that is too short.
+@(test)
+range_mark_in_opens_automatic_end :: proc(t: ^testing.T) {
+	r: timeline.Range
+	timeline.range_mark_in(&r, 1_000, 30_000, 100_000)
+	testing.expect_value(t, r, timeline.Range{1_000, 31_000, true, true})
+	timeline.range_mark_in(&r, 2_000, 30_000, 100_000)
+	testing.expect_value(t, r.out_ms, i64(31_000))
+	r = {}
+	timeline.range_mark_in(&r, 90_000, 30_000, 100_000)
+	testing.expect_value(t, r, timeline.Range{90_000, 100_000, true, true})
+	r = {}
+	timeline.range_mark_in(&r, 99_900, 30_000, 100_000)
+	testing.expect(t, r.has_in && !r.has_out, "an automatic end under MIN_CLIP_MS was set")
+	r = {}
+	timeline.range_mark_in(&r, 1_000)
+	testing.expect(t, r.has_in && !r.has_out, "no automatic length still set an end")
+}
+
+// Moving keeps the length and never carries the range further outside [first, last].
+@(test)
+range_move_stays_in_the_buffer :: proc(t: ^testing.T) {
+	from := timeline.Range{10_000, 15_000, true, true}
+	r := from
+	timeline.range_move(&r, from, 3_000, 0, 100_000)
+	testing.expect_value(t, r, timeline.Range{13_000, 18_000, true, true})
+	timeline.range_move(&r, from, -50_000, 0, 100_000)
+	testing.expect_value(t, r, timeline.Range{0, 5_000, true, true})
+	timeline.range_move(&r, from, 500_000, 0, 100_000)
+	testing.expect_value(t, r, timeline.Range{95_000, 100_000, true, true})
+	// Already past the start: it may stay but not move further out.
+	from = {-2_000, 3_000, true, true}
+	timeline.range_move(&r, from, -1_000, 0, 100_000)
+	testing.expect_value(t, r, from)
+}
+
+@(test)
+range_clear_if_touching_half_open :: proc(t: ^testing.T) {
+	r := timeline.Range{10_000, 15_000, true, true}
+	timeline.range_clear_if_touching(&r, 15_001, 20_000)
+	testing.expect(t, timeline.range_valid(r), "a range outside the span was cleared")
+	timeline.range_clear_if_touching(&r, 0, 10_000)
+	testing.expect(t, timeline.range_valid(r), "the span's end is not in it")
+	timeline.range_clear_if_touching(&r, 15_000, 20_000)
+	testing.expect(t, !r.has_in && !r.has_out, "a bound on the span's start did not clear the range")
+}
+
+@(test)
+track_span_of_items :: proc(t: ^testing.T) {
+	track := sample_track()
+	defer timeline.track_destroy(&track)
+	first, last, ok := timeline.track_span(track)
+	testing.expect(t, ok, "a built track has a span")
+	testing.expect_value(t, first, i64(BASE_MS))
+	testing.expect_value(t, last, i64(BASE_MS + 230_000))
 }
 
 @(test)
@@ -364,80 +444,58 @@ ticks_are_ordered_labelled_and_evenly_dense :: proc(t: ^testing.T) {
 					)
 				}
 
-				majors := 0
 				previous_sec := -1.0
-				previous_major := -1.0
 				for tick, index in list {
-					testing.expectf(t, tick.sec > previous_sec, "tick %d not increasing", index)
 					testing.expectf(
 						t,
 						tick.sec >= v.start_secs && tick.sec <= v.start_secs + visible && tick.sec < total,
 						"tick %v outside the visible window",
 						tick.sec,
 					)
+					testing.expectf(
+						t,
+						tick.label == timeline.format_duration(tick.sec, buf[:]),
+						"tick %v labelled %q",
+						tick.sec,
+						tick.label,
+					)
+					remainder := math.mod(tick.sec, step)
+					testing.expectf(t, remainder < 1e-9, "tick %v is not a multiple of %v", tick.sec, step)
 					if index > 0 {
-						gap_px := (tick.sec - previous_sec) / visible * f64(width)
-						testing.expectf(t, gap_px >= timeline.MIN_MINOR_PX - 1e-6, "ticks %v px apart", gap_px)
-					}
-					if tick.major {
-						majors += 1
 						testing.expectf(
 							t,
-							tick.label == timeline.format_duration(tick.sec, buf[:]),
-							"major %v labelled %q",
+							math.abs(tick.sec - previous_sec - step) < 1e-9,
+							"ticks %v and %v skip a step",
+							previous_sec,
 							tick.sec,
-							tick.label,
 						)
-						remainder := math.mod(tick.sec, step)
-						testing.expectf(t, remainder < 1e-9, "major %v is not a multiple of %v", tick.sec, step)
-						if previous_major >= 0 {
-							testing.expectf(
-								t,
-								math.abs(tick.sec - previous_major - step) < 1e-9,
-								"majors %v and %v skip a step",
-								previous_major,
-								tick.sec,
-							)
-						}
-						previous_major = tick.sec
-					} else {
-						testing.expectf(t, tick.label == "", "minor %v has a label", tick.sec)
 					}
 					previous_sec = tick.sec
 				}
-				testing.expectf(t, majors >= 1, "%v s @ %vx from %v: no major tick", total, zoom, v.start_secs)
+				testing.expectf(t, len(list) >= 1, "%v s @ %vx from %v: no tick", total, zoom, v.start_secs)
 			}
 		}
 	}
+	free_all(context.temp_allocator)
 }
 
 @(test)
 ticks_two_hour_labels :: proc(t: ^testing.T) {
-	list := timeline.ticks({zoom = 1}, 7200, 800)
-	defer timeline.ticks_destroy(&list)
+	list := timeline.ticks({zoom = 1}, 7200, 800, context.temp_allocator)
+	defer free_all(context.temp_allocator)
 
 	labels := [?]string{"0:00", "15:00", "30:00", "45:00", "1:00:00", "1:15:00", "1:30:00", "1:45:00"}
-	majors := 0
-	for tick in list {
-		if !tick.major {
-			continue
-		}
-		if majors < len(labels) {
-			testing.expect_value(t, tick.label, labels[majors])
-		}
-		majors += 1
+	testing.expect_value(t, len(list), len(labels))
+	for tick, i in list[:min(len(list), len(labels))] {
+		testing.expect_value(t, tick.label, labels[i])
 	}
-	testing.expect_value(t, majors, len(labels))
 }
 
 @(test)
 ticks_empty_inputs :: proc(t: ^testing.T) {
-	list := timeline.ticks({zoom = 1}, 0, 800)
-	testing.expect_value(t, len(list), 0)
-	timeline.ticks_destroy(&list)
-	list = timeline.ticks({zoom = 1}, 60, 0)
-	testing.expect_value(t, len(list), 0)
-	timeline.ticks_destroy(&list)
+	defer free_all(context.temp_allocator)
+	testing.expect_value(t, len(timeline.ticks({zoom = 1}, 0, 800, context.temp_allocator)), 0)
+	testing.expect_value(t, len(timeline.ticks({zoom = 1}, 60, 0, context.temp_allocator)), 0)
 }
 
 @(test)

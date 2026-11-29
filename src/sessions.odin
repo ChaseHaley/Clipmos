@@ -41,11 +41,7 @@ services_delete_sessions :: proc(a: ^App, ids: []string) {
 		for session in a.sessions[run[0]:run[1] + 1] {
 			services_keep_session(a, session.id, false)
 		}
-		in_range :: proc(ms, lo, hi: i64) -> bool {return lo <= ms && ms < hi}
-		if (a.buf.has_in && in_range(a.buf.in_ms, start_ms, events_end)) ||
-		   (a.buf.has_out && in_range(a.buf.out_ms, start_ms, events_end)) {
-			a.buf.has_in, a.buf.has_out = false, false
-		}
+		timeline.range_clear_if_touching(&a.buf.range, start_ms, events_end)
 		count := run[1] - run[0] + 1
 		title := first.title if count == 1 else fmt.tprintf("%d sessions", count)
 		a.services.deletes_pending += 1
@@ -197,29 +193,12 @@ services_unmark_sessions :: proc(a: ^App) {
 	clear(&a.buf.marked_sessions)
 }
 
-/*
-Adds a bookmark at `ms`; a non-positive `ms` falls back to the playhead, then the newest footage, then
-now (E20). The bookmark carries the map CS2 reports now.
-*/
+// Adds a bookmark at `ms` (buffer_action_ms). The bookmark carries the map CS2 reports now.
 services_add_bookmark :: proc(a: ^App, ms: i64) {
-	t := ms
-	if t <= 0 {
-		if current, ok := viewer_current_ms(a); ok {
-			t = current
-		} else if len(services_segments(a)) > 0 {
-			t = services_snapshot(a).buffer.newest_ms
-		} else {
-			t = services_now_ms(a)
-		}
-	}
 	clock_buf: [16]u8
-	clock := timeline.format_clock(t, clock_buf[:])
-	_ = events.store_add_bookmark(
-		&a.event_store,
-		t,
-		fmt.tprintf("Bookmark @ %s", clock),
-		a.services.gsi_status.current_map,
-	)
+	clock := timeline.format_clock(ms, clock_buf[:])
+	map_name := a.services.gsi_status.current_map
+	events.store_add_bookmark(&a.event_store, ms, fmt.tprintf("Bookmark @ %s", clock), map_name)
 	a.services.sessions_dirty = true
 	notify(a, .Success, fmt.tprintf("Bookmarked %s", clock))
 }

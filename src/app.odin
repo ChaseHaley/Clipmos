@@ -113,7 +113,8 @@ App :: struct {
 	settings:         Settings_View,
 	overlays:         Overlays,
 	topbar:           Topbar,
-	rails:            Rails,
+	left_rail:        Left_Rail,
+	right_rail:       Right_Rail,
 	fullscreen:       Fullscreen,      // fullscreen.odin
 	// The strip naming the event a jump key went to (event_ribbon.odin).
 	event_ribbon:     Event_Ribbon,
@@ -140,6 +141,6 @@ Buffer_State :: struct {
 	hidden_events:   events.Hidden,
 	// The sessions marked with Ctrl/Shift+click for deleting several at once, owned ids.
 	marked_sessions: [dynamic]string,
-	in_ms, out_ms:   i64,
-	has_in, has_out: bool,
+	// The clip range; only timeline.Range's procs write it (buffer_actions.odin).
+	range:           timeline.Range,
 }

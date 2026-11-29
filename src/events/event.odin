@@ -8,7 +8,7 @@ import "core:encoding/uuid"
 import "core:fmt"
 import "core:strings"
 
-// What happened. The order is the persistence and filter order only; KIND_NAMES holds the JSON names.
+// What happened. The order is the persistence and filter order only; KIND_INFO holds the JSON names.
 Kind :: enum {
 	Multikill_5k,
 	Multikill_4k,
@@ -33,36 +33,49 @@ Kind :: enum {
 	Session_Change,
 }
 
-// The `kind` strings of events.json; they match the prototype's so its files load unchanged.
-KIND_NAMES :: [Kind]string {
-	.Multikill_5k   = "multikill_5k",
-	.Multikill_4k   = "multikill_4k",
-	.Multikill_3k   = "multikill_3k",
-	.Multikill_2k   = "multikill_2k",
-	.Knife_Kill     = "knife_kill",
-	.Zeus_Kill      = "zeus_kill",
-	.Blind_Kill     = "blind_kill",
-	.Smoke_Kill     = "smoke_kill",
-	.Mvp            = "mvp",
-	.Low_Hp_Clutch  = "low_hp_clutch",
-	.High_Dmg       = "high_dmg",
-	.Headshot       = "headshot",
-	.Kill           = "kill",
-	.Death          = "death",
-	.Bomb_Planted   = "bomb_planted",
-	.Bomb_Defused   = "bomb_defused",
-	.Bomb_Exploded  = "bomb_exploded",
-	.Round_Start    = "round_start",
-	.Round_End      = "round_end",
-	.Bookmark       = "bookmark",
-	.Session_Change = "session_change",
-}
-
 // How strongly a marker or list badge is styled.
 Tier :: enum {
 	Normal,
 	Multikill,
 	Ace,
+}
+
+/*
+Everything fixed about a kind: `name` is its `kind` string in events.json (the prototype's, so its files load
+unchanged); `tag` the short badge text beside it in the list and on its marker ("" for none); `tier` how
+strongly it is styled; `category` the filter group it belongs to, none for session markers, which only
+delimit session blocks.
+*/
+Kind_Info :: struct {
+	name:     string,
+	tag:      string,
+	tier:     Tier,
+	category: Maybe(Category),
+}
+
+@(rodata)
+KIND_INFO := [Kind]Kind_Info {
+	.Multikill_5k   = {"multikill_5k", "ACE", .Ace, .Multikills},
+	.Multikill_4k   = {"multikill_4k", "4K", .Multikill, .Multikills},
+	.Multikill_3k   = {"multikill_3k", "3K", .Multikill, .Multikills},
+	.Multikill_2k   = {"multikill_2k", "2K", .Multikill, .Multikills},
+	.Knife_Kill     = {"knife_kill", "KNIFE", .Multikill, .Kills},
+	.Zeus_Kill      = {"zeus_kill", "ZEUS", .Multikill, .Kills},
+	.Blind_Kill     = {"blind_kill", "BLIND", .Multikill, .Kills},
+	.Smoke_Kill     = {"smoke_kill", "SMOKE", .Multikill, .Kills},
+	.Mvp            = {"mvp", "MVP", .Normal, .Highlights},
+	.Low_Hp_Clutch  = {"low_hp_clutch", "LOW HP", .Multikill, .Highlights},
+	.High_Dmg       = {"high_dmg", "300+", .Normal, .Highlights},
+	.Headshot       = {"headshot", "", .Normal, .Kills},
+	.Kill           = {"kill", "", .Normal, .Kills},
+	.Death          = {"death", "", .Normal, .Deaths},
+	.Bomb_Planted   = {"bomb_planted", "", .Normal, .Bomb},
+	.Bomb_Defused   = {"bomb_defused", "", .Normal, .Bomb},
+	.Bomb_Exploded  = {"bomb_exploded", "", .Normal, .Bomb},
+	.Round_Start    = {"round_start", "", .Normal, .Rounds},
+	.Round_End      = {"round_end", "", .Normal, .Rounds},
+	.Bookmark       = {"bookmark", "", .Normal, .Bookmarks},
+	.Session_Change = {"session_change", "", .Normal, nil},
 }
 
 // The `game` value of events the GSI detector emits and of bookmarks.
@@ -72,9 +85,6 @@ GAME_MANUAL :: "Manual"
 // The label of the session marker the detector emits on returning to the main menu; it is what makes
 // a session block a menu block.
 MAIN_MENU_LABEL :: "Main Menu"
-
-// The label a bookmark gets when the caller gives none.
-BOOKMARK_LABEL :: "Bookmark"
 
 // The labels of the detector's round_end events: the local player's team won or lost the round, or the
 // packet did not say (older events say "Round Over").
@@ -104,55 +114,37 @@ Event :: struct {
 	kills:        int,
 }
 
-// Looks up a kind by its events.json name.
 kind_from_name :: proc(name: string) -> (kind: Kind, ok: bool) {
-	names := KIND_NAMES
-	for candidate in Kind {
-		if names[candidate] == name {
+	for info, candidate in KIND_INFO {
+		if info.name == name {
 			return candidate, true
 		}
 	}
 	return {}, false
 }
 
-// The short badge text shown beside an event in the list and on its marker; "" when the kind has none.
-kind_tag :: proc(k: Kind) -> string {
-	#partial switch k {
-	case .Multikill_5k:
-		return "ACE"
-	case .Multikill_4k:
-		return "4K"
-	case .Multikill_3k:
-		return "3K"
-	case .Multikill_2k:
-		return "2K"
-	case .Knife_Kill:
-		return "KNIFE"
-	case .Zeus_Kill:
-		return "ZEUS"
-	case .Blind_Kill:
-		return "BLIND"
-	case .Smoke_Kill:
-		return "SMOKE"
-	case .Mvp:
-		return "MVP"
-	case .Low_Hp_Clutch:
-		return "LOW HP"
-	case .High_Dmg:
-		return "300+"
-	}
-	return ""
+kind_name :: proc(k: Kind) -> string {
+	return KIND_INFO[k].name
 }
 
-// How strongly an event of this kind is styled: aces strongest, then multikills and rare kills.
+kind_tag :: proc(k: Kind) -> string {
+	return KIND_INFO[k].tag
+}
+
 kind_tier :: proc(k: Kind) -> Tier {
-	#partial switch k {
-	case .Multikill_5k:
-		return .Ace
-	case .Multikill_4k, .Multikill_3k, .Multikill_2k, .Knife_Kill, .Zeus_Kill, .Blind_Kill, .Low_Hp_Clutch:
-		return .Multikill
-	}
-	return .Normal
+	return KIND_INFO[k].tier
+}
+
+// The category of kind k; session markers have none.
+kind_category :: proc(k: Kind) -> (c: Category, ok: bool) {
+	return KIND_INFO[k].category.?
+}
+
+// Whether k is a kill: a single kill or a multikill. Kills get a tick on the timeline and count toward a
+// round's best.
+kind_is_kill :: proc(k: Kind) -> bool {
+	c, ok := kind_category(k)
+	return ok && (c == .Kills || c == .Multikills)
 }
 
 // The kind and label of a kill chain of count >= 2 kills; past five the label (temp-allocated) keeps the
@@ -182,8 +174,7 @@ Category :: enum {
 
 // The categories the user hid; the empty set (the zero value) shows everything.
 Hidden :: bit_set[Category]
-// Every category hidden; `HIDE_ALL &~ {c}` shows only c.
-HIDE_ALL :: Hidden{.Multikills, .Kills, .Highlights, .Deaths, .Rounds, .Bomb, .Bookmarks}
+HIDE_ALL :: ~Hidden{}
 
 // The stable names config.json keeps hidden categories under.
 CATEGORY_NAMES :: [Category]string {
@@ -209,31 +200,15 @@ hidden_from_names :: proc(names: []string) -> Hidden {
 	return hidden
 }
 
-// The kinds of the kill categories; KILL_KINDS also marks kills with a tick on the timeline.
-MULTIKILL_KINDS :: bit_set[Kind]{.Multikill_5k, .Multikill_4k, .Multikill_3k, .Multikill_2k}
-SINGLE_KILL_KINDS :: bit_set[Kind]{.Knife_Kill, .Zeus_Kill, .Blind_Kill, .Smoke_Kill, .Headshot, .Kill}
-KILL_KINDS :: MULTIKILL_KINDS | SINGLE_KILL_KINDS
-
-// The category of kind k; session markers have none, as they only delimit session blocks.
-kind_category :: proc(k: Kind) -> (c: Category, ok: bool) {
-	switch k {
-	case .Multikill_5k, .Multikill_4k, .Multikill_3k, .Multikill_2k:
-		return .Multikills, true
-	case .Knife_Kill, .Zeus_Kill, .Blind_Kill, .Smoke_Kill, .Headshot, .Kill:
-		return .Kills, true
-	case .Mvp, .Low_Hp_Clutch, .High_Dmg:
-		return .Highlights, true
-	case .Death:
-		return .Deaths, true
-	case .Round_Start, .Round_End:
-		return .Rounds, true
-	case .Bomb_Planted, .Bomb_Defused, .Bomb_Exploded:
-		return .Bomb, true
-	case .Bookmark:
-		return .Bookmarks, true
-	case .Session_Change:
+// hidden_to_names lists the names of the categories in `hidden`, in category order; the strings are
+// CATEGORY_NAMES' own, the array is allocated with `allocator`.
+hidden_to_names :: proc(hidden: Hidden, allocator := context.allocator) -> [dynamic]string {
+	names := make([dynamic]string, 0, card(hidden), allocator)
+	category_names := CATEGORY_NAMES
+	for c in hidden {
+		append(&names, category_names[c])
 	}
-	return {}, false
+	return names
 }
 
 // Whether an event of kind k shows while the categories in `hidden` are hidden. Session markers never show.

@@ -8,9 +8,6 @@ package timeline
 import "core:math"
 import "clipmos:buffer"
 
-// MIN_CLIP_MS is the shortest clip range the Start/End handles may form (spec-buffer-ui 4.7).
-MIN_CLIP_MS :: 250
-
 // Item is one buffer segment placed on the timeline. `segment` indexes the `[]buffer.Segment` the track was
 // built from; `start_sec` is the sum of all earlier durations; `start_ms`/`end_ms` are the segment's absolute
 // bounds (the active segment's end follows the wall clock).
@@ -59,26 +56,24 @@ track_build :: proc(segments: []buffer.Segment, now_ms: i64, allocator := contex
 	return track
 }
 
-// track_destroy frees the item array and resets the track to empty.
 track_destroy :: proc(t: ^Track) {
 	delete(t.items)
 	t^ = {}
 }
 
-// abs_to_pos converts an absolute time to a timeline position. The first item whose `[start_ms, end_ms]`
-// contains `ms` wins; a time in a gap between recordings or outside the buffer reports `ok = false`.
-abs_to_pos :: proc(t: Track, ms: i64) -> (sec: f64, ok: bool) {
-	for item in t.items {
-		if item.start_ms <= ms && ms <= item.end_ms {
-			return item.start_sec + f64(ms - item.start_ms) / 1000, true
-		}
+// track_span is the absolute time from the track's first item's start to its last item's end; `ok` is false
+// for an empty track.
+track_span :: proc(t: Track) -> (first_ms, last_ms: i64, ok: bool) {
+	if len(t.items) == 0 {
+		return
 	}
-	return 0, false
+	return t.items[0].start_ms, t.items[len(t.items) - 1].end_ms, true
 }
 
-// abs_to_pos_snapped is `abs_to_pos` for drawing: a time inside a gap snaps to the start of the next item,
-// a time before the buffer to 0 and a time after it to `total_secs`, so markers and clip bounds that sit in a
-// gap stay visible (spec-buffer-ui E23). An empty track maps everything to 0.
+// abs_to_pos_snapped converts an absolute time to a timeline position for drawing: a time inside an item maps
+// into it, one inside a gap snaps to the start of the next item, one before the buffer to 0 and one after it
+// to `total_secs`, so markers and clip bounds that sit in a gap stay visible (spec-buffer-ui E23). An empty
+// track maps everything to 0.
 abs_to_pos_snapped :: proc(t: Track, ms: i64) -> f64 {
 	for item in t.items {
 		if ms < item.start_ms {
@@ -142,41 +137,4 @@ locate_abs :: proc(t: Track, ms: i64) -> (item: int, offset_secs: f64) {
 	}
 	last := len(t.items) - 1
 	return last, t.items[last].duration_secs
-}
-
-// clamp_in_handle is where the Start handle lands when dragged to `target_ms`: at least MIN_CLIP_MS before
-// the End bound when one is set (spec-buffer-ui 4.7).
-clamp_in_handle :: proc(target_ms: i64, out_ms: i64, has_out: bool) -> i64 {
-	if has_out {
-		return min(target_ms, out_ms - MIN_CLIP_MS)
-	}
-	return target_ms
-}
-
-// clamp_out_handle is where the End handle lands when dragged to `target_ms`: at least MIN_CLIP_MS after the
-// Start bound when one is set (spec-buffer-ui 4.7).
-clamp_out_handle :: proc(target_ms: i64, in_ms: i64, has_in: bool) -> i64 {
-	if has_in {
-		return max(target_ms, in_ms + MIN_CLIP_MS)
-	}
-	return target_ms
-}
-
-/*
-drag_handle is where both bounds land when the Start (`start` set) or End handle of the range
-[in_ms, out_ms] is dragged to `target_ms`: that bound follows, kept MIN_CLIP_MS from the other, until the
-target passes the other bound; then the handles trade places, the other bound becomes the dragged one's,
-and the dragged handle carries on as the other kind (`start` comes back flipped).
-*/
-drag_handle :: proc(start: bool, target_ms, in_ms, out_ms: i64) -> (new_in, new_out: i64, now_start: bool) {
-	switch {
-	case start && target_ms > out_ms:
-		return out_ms, clamp_out_handle(target_ms, out_ms, true), false
-	case !start && target_ms < in_ms:
-		return clamp_in_handle(target_ms, in_ms, true), in_ms, true
-	case start:
-		return clamp_in_handle(target_ms, out_ms, true), out_ms, true
-	case:
-		return in_ms, clamp_out_handle(target_ms, in_ms, true), false
-	}
 }

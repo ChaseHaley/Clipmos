@@ -8,7 +8,6 @@ package main
 
 import "core:fmt"
 import "core:math"
-import "core:slice"
 import "core:strings"
 import "cosmos:ui"
 import "clipmos:events"
@@ -23,7 +22,6 @@ TIMELINE_BUTTON_ZOOM :: 1.4
 @(private = "file")
 TIMELINE_SWALLOW_MS :: 60
 
-// Timeline_Drag is what a held left button is dragging.
 Timeline_Drag :: enum {
 	None,
 	In_Handle,
@@ -34,12 +32,10 @@ Timeline_Drag :: enum {
 	Mark_End,
 }
 
-// Timeline_View holds the timeline's window onto the track and its pointer state.
 Timeline_View :: struct {
 	view:          timeline.View,
 	// The track's rect in window pixels as of the last timeline_draw (its width maps zoom anchors).
 	track:         Rect,
-	width:         f32,
 	drag:          Timeline_Drag,
 	// The user moved the window by hand (wheel, Ctrl+wheel, scrollbar, a group zoom), so the playback follow
 	// leaves it alone until the playhead is back in the window, a seek or playback starts (timeline_follow).
@@ -49,12 +45,11 @@ Timeline_View :: struct {
 	// Where in the scrollbar thumb the pointer grabbed it.
 	thumb_grab:    f32,
 	swallow_until: i64,
-	// An Alt+drag on a handle moves the whole range: the time under the press and the bounds it started
+	// An Alt+drag on a handle moves the whole range: the time under the press and the range it started
 	// from.
 	move_range:    bool,
 	move_press_ms: i64,
-	move_in_ms:    i64,
-	move_out_ms:   i64,
+	move_from:     timeline.Range,
 	// For a held double click: where it pressed, whether the pointer has moved since, whether it now drives
 	// the clip's start (after pulling the end back past it), and the marker it pressed on (0 for the bare
 	// track), whose release then does not seek.
@@ -112,11 +107,10 @@ timeline_zoom :: proc(a: ^App, factor: f64, anchor_secs: f64) {
 	if math.is_nan(anchor) || anchor < tl.view.start_secs || anchor > tl.view.start_secs + visible {
 		anchor = tl.view.start_secs + visible / 2
 	}
-	x := timeline.view_x(tl.view, total, tl.width, anchor)
-	timeline.view_zoom_at(&tl.view, total, tl.width, x, next)
+	x := timeline.view_x(tl.view, total, tl.track.width, anchor)
+	timeline.view_zoom_at(&tl.view, total, tl.track.width, x, next)
 }
 
-// timeline_fit shows the whole buffer again.
 timeline_fit :: proc(a: ^App) {
 	a.timeline.view = {zoom = timeline.MIN_ZOOM}
 }
@@ -156,12 +150,6 @@ timeline_follow :: proc(a: ^App) {
 	a.timeline.detached = false
 }
 
-// timeline_centre_secs is the timeline position at the middle of the visible window.
-timeline_centre_secs :: proc(a: ^App) -> f64 {
-	v := a.timeline.view
-	return v.start_secs + timeline.view_visible_secs(v, a.track.total_secs) / 2
-}
-
 // timeline_clock_text is `HH:MM:SS` local wall-clock text of `ms`, valid for this frame.
 timeline_clock_text :: proc(ms: i64) -> string {
 	buf: [16]u8
@@ -174,80 +162,8 @@ timeline_duration_text :: proc(secs: f64) -> string {
 	return strings.clone(timeline.format_duration(secs, buf[:]), context.temp_allocator)
 }
 
-// event_glyph is the icon of an event kind (spec-buffer-ui 4.4 table).
-event_glyph :: proc(k: events.Kind) -> Glyph {
-	switch k {
-	case .Multikill_5k:
-		return .Crown
-	case .Multikill_4k, .Multikill_3k, .Bomb_Exploded:
-		return .Flame
-	case .Multikill_2k, .Zeus_Kill:
-		return .Bolt
-	case .Knife_Kill:
-		return .Swords
-	case .Blind_Kill:
-		return .Eye_Off
-	case .Low_Hp_Clutch:
-		return .Heart_Pulse
-	case .Smoke_Kill:
-		return .Fog
-	case .Mvp:
-		return .Star
-	case .High_Dmg:
-		return .Sparkles
-	case .Headshot:
-		return .Crosshair
-	case .Kill:
-		return .Target
-	case .Death:
-		return .Skull
-	case .Bomb_Planted:
-		return .Bomb
-	case .Bomb_Defused:
-		return .Shield_Check
-	case .Round_Start:
-		return .Flag
-	case .Round_End:
-		return .Check_Circle
-	case .Bookmark:
-		return .Bookmark
-	case .Session_Change:
-		return .Circle
-	}
-	return .Circle
-}
-
-// event_color is an event's category colour from the theme: plain kills, multikills rising with size, the
-// bomb, rounds and deaths muted, and bookmarks, kept apart so markers stay readable.
-event_color :: proc(a: ^App, k: events.Kind) -> [4]f32 {
-	pal := palette(a)
-	switch k {
-	case .Multikill_5k, .Mvp:
-		return pal.warning
-	case .Multikill_4k:
-		return pal.danger
-	case .Multikill_3k:
-		return color_mix(pal.event_accent, pal.danger, 0.5)
-	case .Multikill_2k:
-		return pal.event_accent
-	case .Knife_Kill, .Zeus_Kill, .Blind_Kill, .Smoke_Kill, .Low_Hp_Clutch, .High_Dmg:
-		return color_mix(pal.info, pal.event_accent, 0.5)
-	case .Headshot, .Kill:
-		return pal.info
-	case .Bomb_Planted, .Bomb_Exploded:
-		return color_mix(pal.warning, pal.danger, 0.5)
-	case .Bomb_Defused:
-		return pal.success
-	case .Round_Start, .Round_End, .Death, .Session_Change:
-		return pal.muted
-	case .Bookmark:
-		return pal.text
-	}
-	return pal.muted
-}
-
-// timeline_draw draws the timeline viewport `r` (1 px outline, the 48 DIP track and the 6 DIP scrollbar)
-// and handles its pointer input, wheel included (E4).
+// timeline_draw draws the timeline viewport `r` (1 px outline, the track and the 6 DIP scrollbar) and handles
+// its pointer input, wheel included (E4).
 timeline_draw :: proc(a: ^App, r: Rect) {
 	tl := &a.timeline
 	pal := palette(a)
@@ -257,7 +173,7 @@ timeline_draw :: proc(a: ^App, r: Rect) {
 	inner := rect_inset(r, 1, 1)
 	bar := cut_bottom(&inner, dp(a, 6))
 	track := inner
-	tl.track, tl.width = track, track.width
+	tl.track = track
 	total := a.track.total_secs
 	timeline.view_clamp(&tl.view, total)
 	has_track := len(a.track.items) > 0 && total > 0
@@ -389,19 +305,19 @@ timeline_mark_press :: proc(a: ^App, x: f32, owner: Id) {
 	tl := &a.timeline
 	timeline_menu_close(a)
 	mark_in(a, timeline_time_at(a, tl.track, x))
-	viewer_seek_ms(a, a.buf.in_ms, true)
-	tl.drag, tl.drag_ms = .Mark_End, a.buf.in_ms
+	start := a.buf.range.in_ms
+	viewer_seek_ms(a, start, true)
+	tl.drag, tl.drag_ms = .Mark_End, start
 	tl.mark_press_x, tl.mark_moved, tl.mark_start, tl.mark_owner = x, false, false, owner
 }
 
 // timeline_mark_end_input runs a held double click. Once the pointer moves the clip's end follows it out from
 // the start the double click set (replacing any end it already had); pulled back past the start it becomes
-// the start, as a dragged handle does (timeline.drag_handle). The viewer scrubs along and seeks exactly on
+// the start, as a dragged handle does (timeline.range_drag). The viewer scrubs along and seeks exactly on
 // release.
 @(private = "file")
 timeline_mark_end_input :: proc(a: ^App, track: Rect) {
 	tl := &a.timeline
-	b := &a.buf
 	if .Left not_in a.ui.mouse_down {
 		tl.drag = .None
 		if tl.mark_moved {viewer_seek_ms(a, tl.drag_ms, true)}
@@ -409,16 +325,13 @@ timeline_mark_end_input :: proc(a: ^App, track: Rect) {
 	}
 	x := a.ui.pointer.x
 	target := timeline_time_at(a, track, x)
-	out := b.out_ms
 	if !tl.mark_moved {
 		if abs(x - tl.mark_press_x) <= dp(a, 4) {return}
-		tl.mark_moved, out = true, b.in_ms
+		tl.mark_moved = true
 	} else if target == tl.drag_ms {
 		return
 	}
-	start: bool
-	b.in_ms, b.out_ms, start = timeline.drag_handle(tl.mark_start, target, b.in_ms, out)
-	b.has_out, tl.mark_start = true, start
+	tl.mark_start = timeline.range_drag(&a.buf.range, tl.mark_start, target)
 	tl.drag_ms = target
 	viewer_seek_ms(a, target, false)
 }
@@ -447,9 +360,6 @@ timeline_draw_ruler :: proc(a: ^App, track: Rect) {
 	total := a.track.total_secs
 	ticks := timeline.ticks(a.timeline.view, total, track.width, context.temp_allocator)
 	for tick in ticks {
-		if !tick.major {
-			continue
-		}
 		x := math.round(timeline_x(a, track, tick.sec))
 		label := Rect{x + dp(a, 3), track.y + dp(a, 2), dp(a, 64), dp(a, 14)}
 		text(a, label, tick.label, .Tiny, pal.muted)
@@ -508,12 +418,12 @@ timeline_band :: proc(a: ^App, track: Rect) -> (band: Rect, ok: bool) {
 // gap snaps to the next segment so it stays visible (E23).
 @(private = "file")
 timeline_bound_x :: proc(a: ^App, track: Rect, start: bool) -> (x: f32, ok: bool) {
-	b := a.buf
-	set := b.has_in if start else b.has_out
+	r := a.buf.range
+	set := r.has_in if start else r.has_out
 	if !set || len(a.track.items) == 0 {
 		return
 	}
-	ms := b.in_ms if start else b.out_ms
+	ms := r.in_ms if start else r.out_ms
 	return timeline_x(a, track, timeline.abs_to_pos_snapped(a.track, ms)), true
 }
 
@@ -556,18 +466,19 @@ Timeline_Popover_Row :: struct {
 // TIMELINE_GROUP_SPAN is how many pill spacings a group may span before the next marker starts a new one.
 TIMELINE_GROUP_SPAN :: 3
 
-// timeline_draw_markers draws the scoped events that fall on the visible track, so the filter chips filter
-// them too. Only events whose pills would overlap are grouped (timeline cluster_markers): a group draws one
-// pill, its strongest member's glyph and tag with a `+N` count, over thin ticks at each member's real time.
-// A single marker enlarges on hover with its tooltip and seeks five seconds before the event on click
-// (E21); a group opens its popover on hover and seeks before its first event on click.
+// The marker row's centre, as a share of the track's height from its top: below the ruler labels.
+TIMELINE_MARKER_ROW :: 0.56
+
+// timeline_draw_markers draws the events on the visible track that the filter shows. Only events whose pills
+// would overlap are grouped (timeline cluster_markers): a group draws one pill, its strongest member's glyph
+// and tag with a `+N` count, over thin ticks at each member's real time. A single marker enlarges on hover
+// with its tooltip and seeks five seconds before the event on click (E21); a group opens its popover on hover
+// and seeks before its first event on click.
 @(private = "file")
 timeline_draw_markers :: proc(a: ^App, clip: Rect, track: Rect, modal: bool) {
 	tl := &a.timeline
 	pal := palette(a)
-	items := a.track.items
-	first_ms, last_ms := items[0].start_ms, items[len(items) - 1].end_ms
-	scoped := services_scoped_events(a)
+	scoped := services_track_events(a, a.buf.hidden_events)
 	Entry :: struct {
 		member: Timeline_Member,
 		id:     string,
@@ -576,9 +487,6 @@ timeline_draw_markers :: proc(a: ^App, clip: Rect, track: Rect, modal: bool) {
 	entries := make([dynamic]Entry, 0, len(scoped), context.temp_allocator)
 	widest := dp(a, 19)
 	for e in scoped {
-		if e.kind == .Session_Change || e.timestamp_ms < first_ms || e.timestamp_ms > last_ms {
-			continue
-		}
 		sec := timeline.abs_to_pos_snapped(a.track, e.timestamp_ms)
 		x := timeline_x(a, track, sec)
 		if x < track.x || x > track.x + track.width {
@@ -589,7 +497,6 @@ timeline_draw_markers :: proc(a: ^App, clip: Rect, track: Rect, modal: bool) {
 		widest = max(widest, width)
 		append(&entries, Entry{{e.timestamp_ms, sec, x, e.kind, e.label}, e.id, width})
 	}
-	slice.stable_sort_by(entries[:], proc(p, q: Entry) -> bool {return p.member.ms < q.member.ms})
 	members := make([]Timeline_Member, len(entries), context.temp_allocator)
 	xs := make([]f32, len(entries), context.temp_allocator)
 	widths := make([]f32, len(entries), context.temp_allocator)
@@ -607,7 +514,7 @@ timeline_draw_markers :: proc(a: ^App, clip: Rect, track: Rect, modal: bool) {
 	clear(&tl.groups)
 	open_found := false
 	hover: Id
-	centre_y := track.y + track.height * 0.56
+	centre_y := track.y + track.height * TIMELINE_MARKER_ROW
 	layer_push(a, clip)
 	// Ticks first, along the track's bottom edge at each event's real time: every kill in its event colour,
 	// so kills merged into a group pill still show where they happened, and every member of the open
@@ -616,7 +523,7 @@ timeline_draw_markers :: proc(a: ^App, clip: Rect, track: Rect, modal: bool) {
 	for c in clusters {
 		open := c.count > 1 && id_of(entries[c.first].id, c.count) == tl.group_key
 		for m, i in members[c.first:][:c.count] {
-			if !open && m.kind not_in events.KILL_KINDS {
+			if !open && !events.kind_is_kill(m.kind) {
 				continue
 			}
 			lit := open && i == tl.group_hover_row
@@ -714,14 +621,12 @@ timeline_single_marker :: proc(
 	timeline_draw_marker(a, marker)
 }
 
-// timeline_group_close closes the marker group popover.
 timeline_group_close :: proc(a: ^App) {
 	tl := &a.timeline
 	tl.group_key, tl.group_hover_row = 0, -1
 	clear(&tl.popover_rows)
 }
 
-// timeline_group_open reports whether a marker group popover is showing.
 timeline_group_open :: proc(a: ^App) -> bool {
 	return a.timeline.group_key != 0
 }
@@ -926,8 +831,7 @@ PLAYHEAD_TAB_H :: 4
 PLAYHEAD_LINE_ALPHA :: 0.35
 
 // timeline_draw_handles draws and drives the Start/End clip handles at the clip's bounds (4.7), each once it
-// is set: a 12 DIP resize zone each, dragging with a live keyframe scrub, an exact seek on release, at least
-// 250 ms apart.
+// is set: a 12 DIP resize zone each, dragging with a live keyframe scrub and an exact seek on release.
 @(private = "file")
 timeline_draw_handles :: proc(a: ^App, clip: Rect, track: Rect, modal: bool) {
 	tl := &a.timeline
@@ -935,7 +839,7 @@ timeline_draw_handles :: proc(a: ^App, clip: Rect, track: Rect, modal: bool) {
 	layer_push(a, clip)
 	defer layer_pop(a)
 	half := dp(a, 6)
-	whole := a.buf.has_in && a.buf.has_out
+	whole := range_valid(a)
 	kinds := [2]Timeline_Drag{.In_Handle, .Out_Handle}
 	for kind, i in kinds {
 		x := timeline_bound_x(a, track, kind == .In_Handle) or_continue
@@ -955,22 +859,21 @@ timeline_draw_handles :: proc(a: ^App, clip: Rect, track: Rect, modal: bool) {
 	}
 }
 
-// timeline_handle_input drags one handle. A plain drag moves that bound (kept MIN_CLIP_MS from the other);
-// dragged past the other bound it becomes that bound, so Start dragged beyond End turns into End and the old
-// End becomes Start. A lone bound just follows the pointer. Alt+drag on a whole range shifts both bounds by
-// the pointer's travel, keeping the length and staying inside the buffer. Either way the viewer scrubs along
-// with the dragged edge and seeks exactly on release.
+// timeline_handle_input drags one handle through timeline.range_drag: the bound follows the pointer, kept
+// MIN_CLIP_MS from the other, and dragged past the other it becomes that bound. Alt+drag on a whole range
+// shifts both bounds by the pointer's travel (timeline.range_move). Either way the viewer scrubs along with
+// the dragged edge and seeks exactly on release.
 @(private = "file")
 timeline_handle_input :: proc(a: ^App, track: Rect, kind: Timeline_Drag, hit: Interaction) {
 	tl := &a.timeline
-	b := &a.buf
 	if hit.pressed && tl.drag == .None {
+		r := a.buf.range
 		timeline_menu_close(a)
 		tl.drag = kind
-		tl.drag_ms = b.in_ms if kind == .In_Handle else b.out_ms
-		tl.move_range = .Alt in a.ui.modifiers && b.has_in && b.has_out
+		tl.drag_ms = r.in_ms if kind == .In_Handle else r.out_ms
+		tl.move_range = .Alt in a.ui.modifiers && timeline.range_valid(r)
 		tl.move_press_ms = timeline_time_at(a, track, hit.pos.x)
-		tl.move_in_ms, tl.move_out_ms = b.in_ms, b.out_ms
+		tl.move_from = r
 	}
 	if tl.drag != kind {
 		return
@@ -984,23 +887,12 @@ timeline_handle_input :: proc(a: ^App, track: Rect, kind: Timeline_Drag, hit: In
 	}
 	target := timeline_time_at(a, track, hit.pos.x)
 	if tl.move_range {
-		items := a.track.items
-		lo := items[0].start_ms - tl.move_in_ms
-		hi := items[len(items) - 1].end_ms - tl.move_out_ms
-		// A range already reaching past an end may stay where it is but never moves further out.
-		delta := clamp(target - tl.move_press_ms, min(lo, 0), max(hi, 0))
-		b.in_ms, b.out_ms = tl.move_in_ms + delta, tl.move_out_ms + delta
-		target = b.in_ms if kind == .In_Handle else b.out_ms
+		first, last, _ := timeline.track_span(a.track)
+		timeline.range_move(&a.buf.range, tl.move_from, target - tl.move_press_ms, first, last)
+		target = a.buf.range.in_ms if kind == .In_Handle else a.buf.range.out_ms
 	} else if target != tl.drag_ms {
-		if b.has_in && b.has_out {
-			start: bool
-			b.in_ms, b.out_ms, start = timeline.drag_handle(kind == .In_Handle, target, b.in_ms, b.out_ms)
-			tl.drag = .In_Handle if start else .Out_Handle
-		} else if kind == .In_Handle {
-			b.in_ms = target
-		} else {
-			b.out_ms = target
-		}
+		start := timeline.range_drag(&a.buf.range, kind == .In_Handle, target)
+		tl.drag = .In_Handle if start else .Out_Handle
 	}
 	if target == tl.drag_ms {
 		return
@@ -1056,7 +948,6 @@ timeline_scrollbar :: proc(a: ^App, bar: Rect, modal: bool) {
 	}
 }
 
-// timeline_scale_rect grows `r` by `factor` about its centre.
 timeline_scale_rect :: proc(r: Rect, factor: f32) -> Rect {
 	w, h := r.width * factor, r.height * factor
 	return {r.x - (w - r.width) / 2, r.y - (h - r.height) / 2, w, h}

@@ -163,7 +163,7 @@ fullscreen_panel_out :: proc(a: ^App) -> bool {
 // timeline is reachable without a rail coming out over it.
 fullscreen_panel_area :: proc(a: ^App, panel: Fullscreen_Panel) -> Rect {
 	w, h := f32(a.width), f32(a.height)
-	dock := dp(a, DOCK_HEIGHT) + 2 * dp(a, FULLSCREEN_GAP)
+	dock := dock_height(a) + 2 * dp(a, FULLSCREEN_GAP)
 	switch panel {
 	case .Left:
 		return {0, 0, dp(a, LEFT_RAIL_WIDTH), h - dock}
@@ -239,7 +239,7 @@ fullscreen_islands :: proc(a: ^App, panel: Fullscreen_Panel, r: Rect) {
 	gap := dp(a, FULLSCREEN_GAP)
 	switch panel {
 	case .Left:
-		scroll := &a.rails.left_scroll
+		scroll := &a.left_rail.scroll
 		content := scroll.content
 		island := Rect{r.x + gap, r.y + gap, r.width - gap, r.height - 2 * gap}
 		if content > 0 {island.height = min(island.height, dp(a, RAIL_HEAD_HEIGHT) + content)}
@@ -247,7 +247,7 @@ fullscreen_islands :: proc(a: ^App, panel: Fullscreen_Panel, r: Rect) {
 		left_rail_content(a, island)
 		if scroll.content != content {a.dirty = true}
 	case .Right:
-		scroll := &a.rails.montage_scroll
+		scroll := &a.right_rail.montage_scroll
 		content := scroll.content
 		rail := Rect{r.x, r.y + gap, r.width - gap, r.height - 2 * gap}
 		montage_max := dp(a, RAIL_HEAD_HEIGHT) + content if content > 0 else rail.height
@@ -259,7 +259,7 @@ fullscreen_islands :: proc(a: ^App, panel: Fullscreen_Panel, r: Rect) {
 		if scroll.content != content {a.dirty = true}
 	case .Bottom:
 		width := min(r.width - 2 * dp(a, FULLSCREEN_DOCK_SIDE), dp(a, FULLSCREEN_DOCK_MAX))
-		island := Rect{r.x + math.round((r.width - width) / 2), r.y + gap, width, dp(a, DOCK_HEIGHT)}
+		island := Rect{r.x + math.round((r.width - width) / 2), r.y + gap, width, dock_height(a)}
 		glass_overlay(a, island)
 		dock_content(a, island)
 	}

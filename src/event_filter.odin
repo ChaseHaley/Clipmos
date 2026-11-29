@@ -33,19 +33,16 @@ event_filter_set :: proc(a: ^App, hidden: events.Hidden) {
 	}
 	a.buf.hidden_events = hidden
 	names := &a.config.hidden_event_categories
-	allocator := a.config.allocator
 	for name in names {
-		delete(name, allocator)
+		delete(name, names.allocator)
 	}
 	clear(names)
-	category_names := events.CATEGORY_NAMES
-	for c in hidden {
-		append(names, strings.clone(category_names[c], allocator))
+	for name in events.hidden_to_names(hidden, context.temp_allocator) {
+		append(names, strings.clone(name, names.allocator))
 	}
 	services_config_changed(a)
 }
 
-// event_filter_shows_all reports whether no category is hidden.
 event_filter_shows_all :: proc(a: ^App) -> bool {
 	return a.buf.hidden_events == {}
 }
@@ -55,7 +52,6 @@ event_filter_toggle_all :: proc(a: ^App) {
 	event_filter_set(a, events.HIDE_ALL if event_filter_shows_all(a) else {})
 }
 
-// event_filter_toggle shows or hides category c.
 event_filter_toggle :: proc(a: ^App, c: events.Category) {
 	event_filter_set(a, a.buf.hidden_events ~ {c})
 }

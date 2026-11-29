@@ -795,7 +795,7 @@ editor_part_events :: proc(a: ^App, part: montage.Part, index: int, block, lane:
 	bottom := block.y + block.height
 	for i, k in found {
 		kind := all[i].kind
-		if kind not_in events.KILL_KINDS {continue}
+		if !events.kind_is_kill(kind) {continue}
 		line_v(a, math.round(xs[k]), bottom - dp(a, 6), bottom, event_color(a, kind))
 	}
 	strip := rect_inset(block, 0, dp(a, 5))

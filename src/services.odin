@@ -13,6 +13,7 @@ import "clipmos:gsi"
 import "clipmos:montage"
 import "clipmos:process"
 import "clipmos:recorder"
+import "clipmos:timeline"
 import "cosmos:host"
 
 // Edits to events.json, montage.json and config.json are written once they have been quiet this long, so a
@@ -368,11 +369,33 @@ services_segments :: proc(a: ^App) -> []buffer.Segment {
 }
 
 /*
-The events the Events list and the timeline markers show (spec-buffer-ui 5.2): visible against the
-buffer span (E11) and matching the filter chip, oldest first, from every session wherever the playhead
-is. The slice is allocated with `allocator`; its strings borrow from the store.
+The events the Events list shows (spec-buffer-ui 5.2): visible against the buffer span (E11) and matching
+the filter chip, oldest first, from every session wherever the playhead is. The slice is allocated with
+`allocator`; its strings borrow from the store.
 */
 services_scoped_events :: proc(a: ^App, allocator := context.temp_allocator) -> []events.Event {
+	return services_events_between(a, a.buf.hidden_events, min(i64), max(i64), allocator)
+}
+
+// The scoped events in the categories `hidden` leaves showing that lie on the timeline's track, oldest
+// first: the markers (with the filter) and the jump keys (jump_events).
+services_track_events :: proc(
+	a: ^App,
+	hidden: events.Hidden,
+	allocator := context.temp_allocator,
+) -> []events.Event {
+	first, last, ok := timeline.track_span(a.track)
+	if !ok {return nil}
+	return services_events_between(a, hidden, first, last, allocator)
+}
+
+@(private = "file")
+services_events_between :: proc(
+	a: ^App,
+	hidden: events.Hidden,
+	first_ms, last_ms: i64,
+	allocator: runtime.Allocator,
+) -> []events.Event {
 	segments := services_segments(a)
 	has_buffer := len(segments) > 0
 	oldest, newest: i64
@@ -382,7 +405,8 @@ services_scoped_events :: proc(a: ^App, allocator := context.temp_allocator) -> 
 	}
 	scoped := make([dynamic]events.Event, 0, len(a.event_store.events), allocator)
 	for e in a.event_store.events {
-		if !events.filter_match(e.kind, a.buf.hidden_events) {continue}
+		if e.timestamp_ms < first_ms || e.timestamp_ms > last_ms {continue}
+		if !events.filter_match(e.kind, hidden) {continue}
 		if !events.event_visible(e, oldest, newest, has_buffer) {continue}
 		append(&scoped, e)
 	}
@@ -439,7 +463,7 @@ services_recorder_message :: proc(a: ^App, m: ^recorder.Message) {
 	case recorder.Cleared:
 		// The recorder already posted the "Cleared buffer" toast; reset what pointed into the old buffer (E18).
 		events.store_clear(&a.event_store)
-		a.buf.has_in, a.buf.has_out = false, false
+		clear_range(a)
 		a.services.sessions_dirty = true
 	case recorder.Deleted_Range:
 		// The events and the selection changed when the delete was asked; the recorder has posted the

@@ -148,7 +148,7 @@ app_init :: proc(a: ^App, driver: render.Driver, options: App_Options) -> bool {
 	// need no start too.
 	viewer_init(a)
 	timeline_init(a)
-	rails_init(a)
+	left_rail_init(a)
 	editor_init(a)
 	waveform_init(a)
 	jobs_init(a)
@@ -275,7 +275,7 @@ app_destroy :: proc(a: ^App) {
 		waveform_destroy(a)
 		editor_destroy(a)
 		settings_destroy(a)
-		rails_destroy(a)
+		left_rail_destroy(a)
 		timeline_destroy(a)
 		thumbnail_destroy(a)
 		viewer_destroy(a)
@@ -605,7 +605,7 @@ app_layout :: proc(a: ^App) -> (l: App_Layout) {
 	right := cut_right(&rest, dp(a, RIGHT_RAIL_WIDTH))
 	_ = cut_right(&rest, gap)
 	l.right_montage, l.right_lists = right_rail_split(right, gap)
-	l.dock = cut_bottom(&rest, dp(a, DOCK_HEIGHT))
+	l.dock = cut_bottom(&rest, dock_height(a))
 	_ = cut_bottom(&rest, gap)
 	l.video = rest
 	return

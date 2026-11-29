@@ -34,6 +34,28 @@ Round_Best :: enum {
 	K5,
 }
 
+// round_best_kind is the event kind a round's best stands for, whose glyph, colour and tag show it; `ok` is
+// false for .None.
+round_best_kind :: proc(best: Round_Best) -> (kind: Kind, ok: bool) {
+	switch best {
+	case .None:
+		return {}, false
+	case .Plant:
+		return .Bomb_Planted, true
+	case .Defuse:
+		return .Bomb_Defused, true
+	case .K2:
+		return .Multikill_2k, true
+	case .K3:
+		return .Multikill_3k, true
+	case .K4:
+		return .Multikill_4k, true
+	case .K5:
+		return .Multikill_5k, true
+	}
+	return {}, false
+}
+
 // One round of a session block: from its round_start to the next round_start (or round_end plus
 // ROUND_END_TAIL_MS, or the session's end).
 Round_Block :: struct {
@@ -276,9 +298,8 @@ feed_round :: proc(block: ^Session_Block, e: Event, newest_ms: i64) {
 		round.best = max(round.best, Round_Best.Defuse)
 	case .Bomb_Planted:
 		round.best = max(round.best, Round_Best.Plant)
-	case .Kill, .Headshot, .Knife_Kill, .Zeus_Kill, .Blind_Kill, .Smoke_Kill, .Multikill_2k, .Multikill_3k,
-	     .Multikill_4k, .Multikill_5k:
-		add_kills(round, e.kills)
+	case:
+		if kind_is_kill(e.kind) {add_kills(round, e.kills)}
 	}
 }
 

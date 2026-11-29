@@ -39,7 +39,7 @@ store_migrate_kills :: proc(s: ^Store, window_ms: i64) {
 		case .Death:
 			old_chain_close(s, &chain, drop)
 		}
-		if e.kind not_in KILL_KINDS {continue}
+		if !kind_is_kill(e.kind) {continue}
 		if e.kills > 0 {
 			old_chain_close(s, &chain, drop)
 			round_kills += e.kills
@@ -101,7 +101,7 @@ old_chain_close :: proc(s: ^Store, chain: ^Old_Kill_Chain, drop: []bool) {
 		chain.kills = 0
 	}
 	first := &s.events[chain.members[0]]
-	if chain.kills == 1 && first.kind in SINGLE_KILL_KINDS {
+	if c, _ := kind_category(first.kind); chain.kills == 1 && c == .Kills {
 		first.kills = 1
 		return
 	}
