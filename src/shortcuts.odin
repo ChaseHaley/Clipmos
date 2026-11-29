@@ -22,8 +22,6 @@ shortcuts_frame :: proc(a: ^App) {
 	// An open popup has Escape (popup_begin).
 	if !popup_any_open(a) && key_pressed(a, .Escape) {
 		switch {
-		case timeline_group_open(a):
-			timeline_group_close(a)
 		case app_fullscreen(a):
 			app_toggle_fullscreen(a)
 		case viewer_previewing(a):

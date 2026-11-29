@@ -726,6 +726,13 @@ popup_begin_at :: proc(a: ^App, anchor: Id, pos: [2]f32, size: [2]f32) -> (panel
 	return popup_show(a, anchor, {pos.x, pos.y, size.x, size.y}, {}, false)
 }
 
+// Starts the open popup of `anchor` as popup_begin does, at `panel`, which the caller placed: a press on the
+// anchor keeps it open.
+popup_begin_over :: proc(a: ^App, anchor: Id, panel: Rect) -> (shown: Rect, ok: bool) {
+	at := popup_live(a, anchor) or_return
+	return popup_show(a, anchor, panel, at, false)
+}
+
 // Ends the popup popup_begin started.
 popup_end :: proc(a: ^App) {
 	layer_pop(a)

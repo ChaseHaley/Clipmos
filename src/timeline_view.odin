@@ -66,15 +66,14 @@ Timeline_View :: struct {
 	hover_build:     u64,
 	// The group pills laid out last frame.
 	groups:          [dynamic]Timeline_Group,
-	// The marker group whose popover is open (0 = none) and the popover row under the pointer (-1 = none),
-	// whose tick is lit.
+	// The marker group whose popover the popup layer has open, and the popover row under the pointer (-1 =
+	// none), whose tick is lit.
 	group_key:       Id,
 	group_hover_row: int,
-	// Set by timeline_draw when it laid the open group out this frame, with the group's pill and members
-	// (labels are frame scratch); the popover draws only then.
-	group_seen:      bool,
-	group_pill:      Rect,
+	// The open group's members as timeline_draw laid them out in build `group_build`; their labels are frame
+	// scratch, so the popover draws them only in that build.
 	group_members:   [dynamic]Timeline_Member,
+	group_build:     u64,
 	popover_scroll:  Scroll,
 	popover_rows:    [dynamic]Timeline_Popover_Row,
 }
@@ -211,7 +210,7 @@ timeline_draw :: proc(a: ^App, r: Rect) {
 		timeline_track_input(a, track, track_hit, has_track)
 		// The bare track (not a marker, a group or a handle, which own their hover) shows the hover
 		// thumbnail, except while dragging or with a menu or popover open.
-		quiet := tl.drag == .None && !popup_any_open(a) && !timeline_group_open(a)
+		quiet := tl.drag == .None && !popup_any_open(a)
 		if has_track && track_hit.hovered && quiet {
 			pixel_ms := timeline.view_span(tl.view, s) * 1000 / f64(max(track.width, 1))
 			x := a.ui.pointer.x
@@ -568,20 +567,21 @@ timeline_draw_markers :: proc(a: ^App, clip: Rect, track: Rect, modal: bool) {
 		append(&tl.groups, Timeline_Group{key, marker.rect, c.count, group[0].ms, group[c.count - 1].ms})
 		hit := interact(a, key, marker.rect, .Hand)
 		if !modal {
-			if hit.hovered && key != tl.group_key {
+			if hit.hovered && !popup_is_open(a, key) && (!popup_any_open(a) || timeline_group_open(a)) {
 				tl.group_key, tl.group_hover_row = key, -1
 				tl.popover_scroll = {}
+				popup_open(a, key)
 			}
 			// Like a single marker: five seconds before the group's first event.
 			timeline_marker_press(a, key, hit, group[0].ms)
 		}
-		if key == tl.group_key {
+		if timeline_group_open(a) && key == tl.group_key {
 			open = k
-			tl.group_seen, tl.group_pill = true, marker.rect
+			tl.group_build = a.ui.build
 			clear(&tl.group_members)
 			append(&tl.group_members, ..group)
 		}
-		marker.hovered = hit.hovered || key == tl.group_key
+		marker.hovered = hit.hovered || open == k
 	}
 	if hovered_single >= 0 {
 		first := clusters[hovered_single].first
@@ -592,7 +592,7 @@ timeline_draw_markers :: proc(a: ^App, clip: Rect, track: Rect, modal: bool) {
 	timeline_marker_ticks(a, xs, kinds, clusters, track.y + track.height, open, tl.group_hover_row)
 	timeline_markers_draw(a, markers)
 	layer_pop(a)
-	if tl.group_key != 0 && open < 0 {
+	if timeline_group_open(a) && open < 0 {
 		timeline_group_close(a)
 	}
 }
@@ -719,12 +719,13 @@ timeline_markers_draw :: proc(a: ^App, markers: []Timeline_Marker) {
 
 timeline_group_close :: proc(a: ^App) {
 	tl := &a.timeline
+	if timeline_group_open(a) {popup_close(a)}
 	tl.group_key, tl.group_hover_row = 0, -1
 	clear(&tl.popover_rows)
 }
 
 timeline_group_open :: proc(a: ^App) -> bool {
-	return a.timeline.group_key != 0
+	return a.timeline.group_key != 0 && popup_is_open(a, a.timeline.group_key)
 }
 
 // timeline_popover_draw draws the open group's popover above the track, over every view: its events oldest
@@ -733,22 +734,23 @@ timeline_group_open :: proc(a: ^App) -> bool {
 // is over the pill, the popover or the strip between them; a press elsewhere or Escape closes it.
 timeline_popover_draw :: proc(a: ^App) {
 	tl := &a.timeline
-	seen := tl.group_seen
-	tl.group_seen = false
 	clear(&tl.popover_rows)
-	if tl.group_key == 0 {
+	if !timeline_group_open(a) {
 		return
 	}
-	if !seen || a.mode != .Buffer || modal_open(a) {
+	if tl.group_build != a.ui.build {
 		timeline_group_close(a)
 		return
+	}
+	pill: Rect
+	for g in tl.groups {
+		if g.key == tl.group_key {pill = g.pill}
 	}
 	pal := palette(a)
 	pad, row_h := dp(a, 5), dp(a, 24)
 	rows := len(tl.group_members)
 	width := dp(a, 250)
 	height := pad * 2 + f32(min(rows, 8)) * row_h
-	pill := tl.group_pill
 	x := clamp(math.round(pill.x + pill.width / 2 - width / 2), 0, max(0, f32(a.width) - width))
 	y := max(0, math.round(tl.track.y - dp(a, 6) - height))
 	panel := Rect{x, y, width, height}
@@ -759,12 +761,13 @@ timeline_popover_draw :: proc(a: ^App) {
 		timeline_group_close(a)
 		return
 	}
-
-	layer_push(a, Rect{0, 0, f32(a.width), f32(a.height)})
-	defer layer_pop(a)
-	glass_popup(a, panel)
-	_ = interact(a, id_of("timeline.popover"), panel)
-	body := rect_inset(panel, pad, pad)
+	shown, ok := popup_begin_over(a, tl.group_key, panel)
+	if !ok {
+		timeline_group_close(a)
+		return
+	}
+	defer popup_end(a)
+	body := rect_inset(shown, pad, pad)
 	scroll_id := id_of("timeline.popover.scroll")
 	origin := scroll_begin(a, &tl.popover_scroll, body)
 	tl.group_hover_row = -1
