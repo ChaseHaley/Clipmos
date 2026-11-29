@@ -20,7 +20,7 @@ Kept :: struct {
 // Whether `segment` overlaps any kept range, and so must stay.
 segment_kept :: proc(segment: Segment, kept: []Kept) -> bool {
 	for k in kept {
-		if segment.start_ms < k.end_ms && k.start_ms < segment.end_ms {return true}
+		if _, _, ok := overlap(segment, k.start_ms, k.end_ms, 0); ok {return true}
 	}
 	return false
 }
@@ -60,7 +60,6 @@ kept_save :: proc(kept: []Kept, path: string) -> bool {
 	return ok
 }
 
-// Frees the ids and the array.
 kept_destroy :: proc(kept: ^[dynamic]Kept) {
 	for k in kept {delete(k.id, kept.allocator)}
 	delete(kept^)

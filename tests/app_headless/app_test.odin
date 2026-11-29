@@ -1193,6 +1193,7 @@ capture :: proc(t: ^testing.T, a: ^app.App, name: string) {
 @(private = "file")
 load_scene :: proc(t: ^testing.T, a: ^app.App, media: string) -> bool {
 	cache: buffer.Probe_Cache
+	buffer.cache_init(&cache)
 	now := time.time_to_unix_nano(time.now()) / i64(time.Millisecond)
 	summary := buffer.scan(media, &cache, false, now)
 	buffer.cache_destroy(&cache)

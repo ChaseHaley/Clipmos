@@ -39,7 +39,9 @@ Fixture :: struct {
 fixture_make :: proc(t: ^testing.T) -> (f: Fixture, ok: bool) {
 	dir, err := os.make_directory_temp("", "clipmos_buffer_test_*", context.allocator)
 	if !testing.expectf(t, err == nil, "could not make a temp folder: %v", err) {return {}, false}
-	return Fixture{dir = dir}, true
+	f = Fixture{dir = dir}
+	buffer.cache_init(&f.cache)
+	return f, true
 }
 
 @(private = "file")
@@ -47,6 +49,14 @@ fixture_destroy :: proc(f: ^Fixture) {
 	buffer.cache_destroy(&f.cache)
 	_ = os.remove_all(f.dir)
 	delete(f.dir)
+}
+
+// Whether cache_save writes the cache, which it does only when the cache changed since it was last saved.
+@(private = "file")
+cache_saves :: proc(f: ^Fixture) -> bool {
+	path := path_in(f.dir, "probe_cache.json")
+	buffer.cache_save(&f.cache, path)
+	return os.remove(path) == nil
 }
 
 // The path of `name` in `dir`, allocated with the temp allocator.
@@ -219,10 +229,10 @@ failed_probes_are_cached_until_the_file_changes :: proc(t: ^testing.T) {
 
 	summary := buffer.scan(f.dir, &f.cache, false, T + 100_000)
 	buffer.summary_destroy(&summary)
-	secs, cached := buffer.cache_get(&f.cache, "broken.mp4", 2048, T + 3000)
+	info, cached := buffer.cache_get(&f.cache, "broken.mp4", 2048, T + 3000)
 	testing.expect(t, cached, "the failed probe was not cached")
-	testing.expect_value(t, secs, 0)
-	testing.expect(t, f.cache.changed, "a new entry marks the cache changed")
+	testing.expect_value(t, info.duration_secs, 0)
+	testing.expect(t, cache_saves(&f), "a new entry is saved")
 
 	// The same name with another modified time is a different file to the cache.
 	if !set_times(t, path_in(f.dir, "broken.mp4"), T, T + 4000) {return}
@@ -235,7 +245,6 @@ failed_probes_are_cached_until_the_file_changes :: proc(t: ^testing.T) {
 	}
 	_, cached = buffer.cache_get(&f.cache, "broken.mp4", 2048, T + 4000)
 	testing.expect(t, cached, "the changed file was not probed and cached")
-	testing.expect_value(t, len(f.cache.entries), 1)
 }
 
 // The recorder's first snapshot must not wait for ffprobe: a file the cache lacks takes its file times.
@@ -251,8 +260,9 @@ a_scan_without_probing_leaves_misses_to_the_next_scan :: proc(t: ^testing.T) {
 	if testing.expect_value(t, len(summary.segments), 1) {
 		testing.expect_value(t, summary.segments[0].duration_secs, 9.0)
 	}
-	testing.expect_value(t, len(f.cache.entries), 0)
-	testing.expect(t, !f.cache.changed, "a scan without probing must not change the cache")
+	_, cached := buffer.cache_get(&f.cache, "clip.mp4", summary.segments[0].size, T + 9000)
+	testing.expect(t, !cached, "a scan without probing must not probe")
+	testing.expect(t, !cache_saves(&f), "a scan without probing must not change the cache")
 }
 
 @(test)
@@ -269,13 +279,14 @@ finished_segments_are_probed_once :: proc(t: ^testing.T) {
 	}
 	segment := summary.segments[0]
 	expect_near(t, segment.duration_secs, MEDIA_SECS, 0.2)
-	secs, cached := buffer.cache_get(&f.cache, "clip.mp4", segment.size, segment.modified_ms)
+	info, cached := buffer.cache_get(&f.cache, "clip.mp4", segment.size, segment.modified_ms)
 	testing.expect(t, cached, "the probe was not cached")
-	testing.expect_value(t, secs, segment.duration_secs)
+	testing.expect_value(t, info.duration_secs, segment.duration_secs)
+	testing.expect(t, segment.streams.known && segment.streams.has_audio, "the scan did not read the streams")
 	buffer.summary_destroy(&summary)
 
 	// A planted duration proves the next scan reads the cache instead of running ffprobe again.
-	buffer.cache_put(&f.cache, "clip.mp4", segment.size, segment.modified_ms, 42)
+	buffer.cache_put(&f.cache, "clip.mp4", segment.size, segment.modified_ms, {duration_secs = 42})
 	summary = buffer.scan(f.dir, &f.cache, false, T + 100_000)
 	defer buffer.summary_destroy(&summary)
 	if testing.expect_value(t, len(summary.segments), 1) {
@@ -285,20 +296,25 @@ finished_segments_are_probed_once :: proc(t: ^testing.T) {
 }
 
 @(test)
-probe_duration_reads_media_and_rejects_other_files :: proc(t: ^testing.T) {
+probe_reads_media_and_rejects_other_files :: proc(t: ^testing.T) {
 	f, ok := fixture_make(t)
 	if !ok {return}
 	defer fixture_destroy(&f)
 	ok = make_media(t, f.dir, "clip.mp4", T, T)
 	ok = ok && write_plain(t, f.dir, "zeros.mp4", 4096, T, T)
 	if !ok {return}
-	secs, probed := buffer.probe_duration(path_in(f.dir, "clip.mp4"))
+	info, probed := buffer.probe(path_in(f.dir, "clip.mp4"))
 	testing.expect(t, probed, "the MP4 was not probed")
-	expect_near(t, secs, MEDIA_SECS, 0.2)
-	_, probed = buffer.probe_duration(path_in(f.dir, "zeros.mp4"))
-	testing.expect(t, !probed, "a file of zeros has no duration")
-	_, probed = buffer.probe_duration(path_in(f.dir, "missing.mp4"))
-	testing.expect(t, !probed, "a missing file has no duration")
+	expect_near(t, info.duration_secs, MEDIA_SECS, 0.2)
+	s := info.streams
+	testing.expect(t, s.known && s.has_audio, "the MP4's audio was not found")
+	testing.expectf(t, s.width == 160 && s.height == 90, "the picture is %dx%d", s.width, s.height)
+	testing.expectf(t, s.rate_num == 15 && s.rate_den == 1, "the rate is %d/%d", s.rate_num, s.rate_den)
+	expect_near(t, s.video_secs, MEDIA_SECS, 0.2)
+	_, probed = buffer.probe(path_in(f.dir, "zeros.mp4"))
+	testing.expect(t, !probed, "a file of zeros cannot be probed")
+	_, probed = buffer.probe(path_in(f.dir, "missing.mp4"))
+	testing.expect(t, !probed, "a missing file cannot be probed")
 }
 
 @(test)
@@ -372,6 +388,12 @@ segment_exists :: proc(dir: string, i: int) -> bool {
 	return os.exists(path_in(dir, name))
 }
 
+// Scans the fixture's folder at `now_ms`, OBS recording or not, for a prune, clear or delete to act on.
+@(private = "file")
+scan_at :: proc(f: ^Fixture, recording: bool, now_ms: i64) -> buffer.Summary {
+	return buffer.scan(f.dir, &f.cache, recording, now_ms)
+}
+
 @(test)
 prune_deletes_the_oldest_segments_down_to_the_cap :: proc(t: ^testing.T) {
 	f, ok := fixture_make(t)
@@ -380,14 +402,20 @@ prune_deletes_the_oldest_segments_down_to_the_cap :: proc(t: ^testing.T) {
 	if !write_minutes(t, f.dir, 5) {return}
 
 	// Five minutes against a two-minute cap: the three oldest go and the newest two fill the cap.
-	oldest, has := buffer.prune(f.dir, 2, &f.cache, false, T + 400_000)
+	summary := scan_at(&f, false, T + 400_000)
+	defer buffer.summary_destroy(&summary)
+	oldest, has := buffer.prune(&summary, 2)
 	testing.expect(t, has, "the buffer is not empty")
 	testing.expect_value(t, oldest, T + 3 * 60_000)
 	for i in 0 ..< 3 {testing.expectf(t, !segment_exists(f.dir, i), "seg%d.mp4 was kept", i)}
 	for i in 3 ..< 5 {testing.expectf(t, segment_exists(f.dir, i), "seg%d.mp4 was deleted", i)}
+	// The summary keeps what is left, for the snapshot it goes into.
+	testing.expect_value(t, len(summary.segments), 2)
+	testing.expect_value(t, summary.total_duration_secs, 120)
+	testing.expect_value(t, summary.oldest_ms, T + 3 * 60_000)
 
 	// Within the cap nothing more is deleted and the oldest start is still reported.
-	oldest, has = buffer.prune(f.dir, 2, &f.cache, false, T + 400_000)
+	oldest, has = buffer.prune(&summary, 2)
 	testing.expect(t, has, "the buffer is not empty")
 	testing.expect_value(t, oldest, T + 3 * 60_000)
 	testing.expect(t, segment_exists(f.dir, 3), "a segment within the cap was deleted")
@@ -400,7 +428,9 @@ prune_never_deletes_the_newest_segment :: proc(t: ^testing.T) {
 	defer fixture_destroy(&f)
 	if !write_minutes(t, f.dir, 2) {return}
 	// A rolling length below one minute counts as one, which even the newest segment alone fills.
-	oldest, has := buffer.prune(f.dir, 0, &f.cache, false, T + 400_000)
+	summary := scan_at(&f, false, T + 400_000)
+	defer buffer.summary_destroy(&summary)
+	oldest, has := buffer.prune(&summary, 0)
 	testing.expect(t, has, "the buffer is not empty")
 	testing.expect_value(t, oldest, T + 60_000)
 	testing.expect(t, !segment_exists(f.dir, 0), "the older segment was kept")
@@ -415,7 +445,9 @@ prune_keeps_the_active_segment :: proc(t: ^testing.T) {
 	if !write_minutes(t, f.dir, 3) {return}
 	// seg2.mp4 was written 1 s ago while OBS records, so it is active (and 59 s of wall clock long).
 	now := T + 3 * 60_000 - 1000
-	oldest, has := buffer.prune(f.dir, 1, &f.cache, true, now)
+	summary := scan_at(&f, true, now)
+	defer buffer.summary_destroy(&summary)
+	oldest, has := buffer.prune(&summary, 1)
 	testing.expect(t, has, "the buffer is not empty")
 	testing.expect_value(t, oldest, T + 2 * 60_000)
 	testing.expect(t, !segment_exists(f.dir, 1), "seg1.mp4 is over the cap")
@@ -439,7 +471,9 @@ prune_stops_at_a_file_it_cannot_delete :: proc(t: ^testing.T) {
 		nil,
 	)
 	if !testing.expect(t, locked != w.INVALID_HANDLE_VALUE, "could not lock seg1.mp4") {return}
-	oldest, has := buffer.prune(f.dir, 1, &f.cache, false, T + 400_000)
+	summary := scan_at(&f, false, T + 400_000)
+	defer buffer.summary_destroy(&summary)
+	oldest, has := buffer.prune(&summary, 1)
 	w.CloseHandle(locked)
 	testing.expect(t, has, "the buffer is not empty")
 	testing.expect_value(t, oldest, T + 60_000)
@@ -452,7 +486,9 @@ prune_of_an_empty_buffer_has_no_oldest :: proc(t: ^testing.T) {
 	f, ok := fixture_make(t)
 	if !ok {return}
 	defer fixture_destroy(&f)
-	_, has := buffer.prune(f.dir, 1, &f.cache, false, T)
+	summary := scan_at(&f, false, T)
+	defer buffer.summary_destroy(&summary)
+	_, has := buffer.prune(&summary, 1)
 	testing.expect(t, !has, "an empty buffer has no oldest segment")
 }
 
@@ -462,15 +498,20 @@ clear_deletes_everything_but_the_active_segment :: proc(t: ^testing.T) {
 	if !ok {return}
 	defer fixture_destroy(&f)
 	if !write_minutes(t, f.dir, 3) {return}
-	deleted := buffer.clear(f.dir, &f.cache, true, T + 3 * 60_000 - 1000)
+	summary := scan_at(&f, true, T + 3 * 60_000 - 1000)
+	deleted := buffer.clear(&summary)
+	buffer.summary_destroy(&summary)
 	testing.expect_value(t, deleted, 2)
 	testing.expect(t, !segment_exists(f.dir, 0) && !segment_exists(f.dir, 1), "a finished segment was kept")
 	testing.expect(t, segment_exists(f.dir, 2), "the active segment was deleted")
 
 	// Once OBS stops, the last segment goes too.
-	deleted = buffer.clear(f.dir, &f.cache, false, T + 3 * 60_000 - 1000)
+	summary = scan_at(&f, false, T + 3 * 60_000 - 1000)
+	defer buffer.summary_destroy(&summary)
+	deleted = buffer.clear(&summary)
 	testing.expect_value(t, deleted, 1)
 	testing.expect(t, !segment_exists(f.dir, 2), "the last segment was kept")
+	testing.expect_value(t, len(summary.segments), 0)
 }
 
 // A session's delete takes only the segments lying wholly inside its span (give or take RANGE_SLACK_MS):
@@ -482,42 +523,45 @@ delete_range_deletes_only_segments_inside :: proc(t: ^testing.T) {
 	defer fixture_destroy(&f)
 	if !write_minutes(t, f.dir, 4) {return}
 	// seg0 and seg2 straddle the range's ends, so only seg1 (60-120 s) goes.
-	deleted := buffer.delete_range(f.dir, &f.cache, false, T + 30_000, T + 150_000, T + 400_000)
+	summary := scan_at(&f, false, T + 400_000)
+	deleted := buffer.delete_range(&summary, T + 30_000, T + 150_000)
 	testing.expect_value(t, deleted, 1)
 	testing.expect(t, !segment_exists(f.dir, 1), "the segment inside was kept")
 	testing.expect(t, segment_exists(f.dir, 0) && segment_exists(f.dir, 2), "a straddling segment was deleted")
 
 	// Within the slack a segment still counts as inside.
-	deleted = buffer.delete_range(f.dir, &f.cache, false, T + 1500, T + 58_500, T + 400_000)
+	deleted = buffer.delete_range(&summary, T + 1500, T + 58_500)
+	buffer.summary_destroy(&summary)
 	testing.expect_value(t, deleted, 1)
 	testing.expect(t, !segment_exists(f.dir, 0), "seg0.mp4 is inside the slack")
 
 	// The active segment is never deleted, whatever the range.
+	summary = scan_at(&f, true, T + 4 * 60_000 - 1000)
+	defer buffer.summary_destroy(&summary)
 	everything_end := max(i64) - buffer.RANGE_SLACK_MS
-	deleted = buffer.delete_range(f.dir, &f.cache, true, 0, everything_end, T + 4 * 60_000 - 1000)
+	deleted = buffer.delete_range(&summary, 0, everything_end)
 	testing.expect_value(t, deleted, 1)
 	testing.expect(t, !segment_exists(f.dir, 2), "seg2.mp4 is inside the range")
 	testing.expect(t, segment_exists(f.dir, 3), "the active segment was deleted")
 }
 
-// segments_in_range counts what delete_range would delete, for the confirmation text.
+// segments_in_range counts what delete_range deletes, for the confirmation text.
 @(test)
 segments_in_range_matches_delete_range :: proc(t: ^testing.T) {
-	minute :: i64(60_000)
-	segments := []buffer.Segment {
-		{start_ms = 0, end_ms = minute, duration_secs = 60},
-		{start_ms = minute, end_ms = 2 * minute, duration_secs = 60},
-		{start_ms = 2 * minute, end_ms = 3 * minute, duration_secs = 60},
-		{start_ms = 3 * minute, end_ms = 4 * minute, duration_secs = 60, is_active = true},
-	}
-	count, secs := buffer.segments_in_range(segments, 30_000, 150_000)
-	testing.expect_value(t, count, 1)
-	testing.expect_value(t, secs, 60)
-	count, secs = buffer.segments_in_range(segments, 200_000, 230_000)
+	f, ok := fixture_make(t)
+	if !ok {return}
+	defer fixture_destroy(&f)
+	if !write_minutes(t, f.dir, 4) {return}
+	// seg3.mp4 was written 1 s ago while OBS records, so it is active and never counts.
+	summary := scan_at(&f, true, T + 4 * 60_000 - 1000)
+	defer buffer.summary_destroy(&summary)
+	count, secs := buffer.segments_in_range(summary.segments[:], 200_000, 230_000)
 	testing.expect_value(t, count, 0)
 	testing.expect_value(t, secs, 0)
-	count, _ = buffer.segments_in_range(segments, 0, 4 * minute)
-	testing.expect_value(t, count, 3)
+	count, secs = buffer.segments_in_range(summary.segments[:], T + 30_000, T + 4 * 60_000)
+	testing.expect_value(t, count, 2)
+	testing.expect_value(t, secs, 120)
+	testing.expect_value(t, buffer.delete_range(&summary, T + 30_000, T + 4 * 60_000), count)
 }
 
 @(test)
@@ -555,37 +599,62 @@ probe_cache_round_trips_and_drops_vanished_files :: proc(t: ^testing.T) {
 	// The scan caches failed probes of both files and remembers the folder.
 	summary := buffer.scan(f.dir, &f.cache, false, T + 100_000)
 	buffer.summary_destroy(&summary)
-	buffer.cache_put(&f.cache, "probed.mp4", 2048, T + 13_000, 3.25)
-	buffer.cache_put(&f.cache, "gone.mp4", 4096, T, 12.5)
+	streams := buffer.Streams {
+		known     = true,
+		has_audio = true,
+		width     = 1920,
+		height    = 1080,
+		rate_num  = 60,
+		rate_den  = 1,
+	}
+	buffer.cache_put(&f.cache, "probed.mp4", 2048, T + 13_000, {duration_secs = 3.25, streams = streams})
+	buffer.cache_put(&f.cache, "gone.mp4", 4096, T, {duration_secs = 12.5})
 
 	cache_path := path_in(f.dir, "probe_cache.json")
 	buffer.cache_save(&f.cache, cache_path)
 	testing.expect(t, os.exists(cache_path), "the cache was not saved")
 	testing.expect(t, !os.exists(path_in(f.dir, "probe_cache.json.tmp")), "the temp file was left behind")
-	testing.expect(t, !f.cache.changed, "a saved cache is unchanged")
 	_, cached := buffer.cache_get(&f.cache, "gone.mp4", 4096, T)
 	testing.expect(t, !cached, "the entry of a vanished file was kept")
 
 	loaded: buffer.Probe_Cache
+	buffer.cache_init(&loaded)
 	defer buffer.cache_destroy(&loaded)
 	buffer.cache_load(&loaded, cache_path)
-	testing.expect_value(t, len(loaded.entries), 2)
-	testing.expect(t, !loaded.changed, "loading is not a change")
-	secs: f64
-	secs, cached = buffer.cache_get(&loaded, "kept.mp4", 2048, T + 3000)
-	testing.expect(t, cached && secs == 0, "the failed probe did not round trip")
-	secs, cached = buffer.cache_get(&loaded, "probed.mp4", 2048, T + 13_000)
-	testing.expect(t, cached && secs == 3.25, "the duration did not round trip")
+	info: buffer.Media_Info
+	info, cached = buffer.cache_get(&loaded, "kept.mp4", 2048, T + 3000)
+	testing.expect(t, cached && info.duration_secs == 0, "the failed probe did not round trip")
+	info, cached = buffer.cache_get(&loaded, "probed.mp4", 2048, T + 13_000)
+	testing.expect(t, cached && info.duration_secs == 3.25, "the duration did not round trip")
+	testing.expectf(t, info.streams == streams, "the streams came back as %v", info.streams)
 	_, cached = buffer.cache_get(&loaded, "gone.mp4", 4096, T)
 	testing.expect(t, !cached, "the vanished file came back")
+	loaded_path := path_in(f.dir, "loaded.json")
+	buffer.cache_save(&loaded, loaded_path)
+	testing.expect(t, !os.exists(loaded_path), "loading is not a change")
 
 	// Saving an unchanged cache writes nothing; a change is written again.
 	testing.expect(t, os.remove(cache_path) == nil, "could not remove the saved cache")
 	buffer.cache_save(&f.cache, cache_path)
 	testing.expect(t, !os.exists(cache_path), "an unchanged cache was saved")
-	buffer.cache_put(&f.cache, "kept.mp4", 2048, T + 3000, 1.5)
+	buffer.cache_put(&f.cache, "kept.mp4", 2048, T + 3000, {duration_secs = 1.5})
 	buffer.cache_save(&f.cache, cache_path)
 	testing.expect(t, os.exists(cache_path), "a changed cache was not saved")
+}
+
+// A cache file written before the cache held streams still gives its durations, with the streams unknown.
+@(test)
+probe_cache_loads_durations_without_streams :: proc(t: ^testing.T) {
+	f, ok := fixture_make(t)
+	if !ok {return}
+	defer fixture_destroy(&f)
+	old := path_in(f.dir, "old.json")
+	text := `[{"filename": "a.mp4", "size_bytes": 2048, "modified_ms": 5, "duration_secs": 7.5}]`
+	if !testing.expect(t, os.write_entire_file(old, text) == nil, "could not write") {return}
+	buffer.cache_load(&f.cache, old)
+	info, cached := buffer.cache_get(&f.cache, "a.mp4", 2048, 5)
+	testing.expect(t, cached && info.duration_secs == 7.5, "the old duration was not loaded")
+	testing.expect(t, !info.streams.known, "an old entry knows no streams")
 }
 
 @(test)
@@ -594,12 +663,10 @@ probe_cache_load_ignores_a_missing_or_corrupt_file :: proc(t: ^testing.T) {
 	if !ok {return}
 	defer fixture_destroy(&f)
 	buffer.cache_load(&f.cache, path_in(f.dir, "missing.json"))
-	testing.expect_value(t, len(f.cache.entries), 0)
 	corrupt := path_in(f.dir, "corrupt.json")
 	if !testing.expect(t, os.write_entire_file(corrupt, "{not json") == nil, "could not write") {return}
 	buffer.cache_load(&f.cache, corrupt)
-	testing.expect_value(t, len(f.cache.entries), 0)
-	testing.expect(t, !f.cache.changed, "loading is not a change")
+	testing.expect(t, !cache_saves(&f), "a failed load added entries")
 }
 
 @(test)
@@ -612,7 +679,9 @@ prune_spares_kept_footage_and_leaves_it_out_of_the_cap :: proc(t: ^testing.T) {
 	// kept two do not count, so of the four rolling minutes the oldest two go (seg0 and seg3), the kept
 	// ones stay in the hole, and events are pruned before the oldest rolling segment left.
 	kept := []buffer.Kept{{start_ms = T + 60_000 + 5000, end_ms = T + 3 * 60_000 - 5000}}
-	oldest, has := buffer.prune(f.dir, 2, &f.cache, false, T + 400_000, kept)
+	summary := scan_at(&f, false, T + 400_000)
+	defer buffer.summary_destroy(&summary)
+	oldest, has := buffer.prune(&summary, 2, kept)
 	testing.expect(t, has, "the buffer is not empty")
 	testing.expect_value(t, oldest, T + 4 * 60_000)
 	want := [6]bool{false, true, true, false, true, true}
@@ -621,7 +690,7 @@ prune_spares_kept_footage_and_leaves_it_out_of_the_cap :: proc(t: ^testing.T) {
 	}
 
 	// Clear Buffer leaves the kept footage too.
-	deleted := buffer.clear(f.dir, &f.cache, false, T + 400_000, kept)
+	deleted := buffer.clear(&summary, kept)
 	testing.expect_value(t, deleted, 2)
 	testing.expect(t, segment_exists(f.dir, 1) && segment_exists(f.dir, 2), "Clear Buffer deleted kept footage")
 }
