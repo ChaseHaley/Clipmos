@@ -34,13 +34,9 @@ TOPBAR_ICON_FILE :: #load("../assets/clipmos.ico")
 @(private = "file")
 TOPBAR_ICON_KEY :: u64(0x0042_5241_4e44_0000)
 
-// The brand menu: open under `anchor`, the brand button, which the topbar reports every frame it draws it
-// (`seen`); a topbar no longer drawn, as in fullscreen, closes it. `icon_failed` stops retrying an icon that
-// would not decode. Everything else the topbar shows comes from the config, snapshot and GSI status.
+// `icon_failed` stops retrying an icon that would not decode. Everything else the topbar shows comes from the
+// config, snapshot and GSI status.
 Topbar :: struct {
-	menu_open:   bool,
-	menu_anchor: Rect,
-	menu_seen:   bool,
 	icon_failed: bool,
 	mode_slide:  ui.Motion,
 }
@@ -52,10 +48,6 @@ Topbar_Menu_Item :: enum {
 	Quit,
 }
 
-topbar_init :: proc(a: ^App) {}
-
-topbar_destroy :: proc(a: ^App) {}
-
 /*
 The floating merged topbar & titlebar: three frosted-glass capsules for app controls plus a compact 4th
 capsule on the far right for Minimize / Maximize / Close. Any open ambient space between or above the
@@ -64,7 +56,6 @@ into one capsule while keeping the window controls capsule separate on the right
 */
 topbar_draw :: proc(a: ^App, r: Rect) {
 	pal := palette(a)
-	live := !modal_open(a)
 	h := dp(a, TOPBAR_CONTROL)
 	y := r.y + math.round((r.height - h) / 2)
 	pad_x := dp(a, TOPBAR_PAD)
@@ -75,16 +66,13 @@ topbar_draw :: proc(a: ^App, r: Rect) {
 
 	// Register the open drag zone behind the capsules first so clicks on any capsule win.
 	drag_zone := Rect{0, 0, f32(a.width), r.y + r.height}
-	if live {
-		drag := interact(a, id_of("topbar.drag"), drag_zone)
-		if drag.double_clicked {
-			platform.window_caption_action(&a.desktop, a.window, .Maximize)
-		} else if drag.pressed {
-			window_begin_drag(a)
-		}
+	drag := interact(a, id_of("topbar.drag"), drag_zone)
+	if drag.double_clicked {
+		platform.window_caption_action(&a.desktop, a.window, .Maximize)
+	} else if drag.pressed {
+		window_begin_drag(a)
 	}
 
-	// Measure the 4th capsule: Minimize / Maximize / Close.
 	win_pad := dp(a, TOPBAR_WIN_PAD)
 	win_btn_w := dp(a, TOPBAR_WIN_BTN_W)
 	win_btn_gap := dp(a, TOPBAR_WIN_BTN_GAP)
@@ -92,7 +80,6 @@ topbar_draw :: proc(a: ^App, r: Rect) {
 	win_pill := Rect{r.x + r.width - win_w, r.y, win_w, r.height}
 	app_r := Rect{r.x, r.y, max(0, r.width - win_w - win_gap), r.height}
 
-	// Measure the left pill: Brand + Buffer | Editor (N).
 	tb := &a.topbar
 	icon := dp(a, TOPBAR_BRAND_ICON)
 	icon_gap, inset := dp(a, TOPBAR_BRAND_GAP), dp(a, TOPBAR_BRAND_INSET)
@@ -105,7 +92,6 @@ topbar_draw :: proc(a: ^App, r: Rect) {
 	seg_w := buffer_w + editor_w + seg_pad * 3
 	left_w := pad_x + brand_btn_w + gap + seg_w + pad_x
 
-	// Measure the centre pill: Auto-Record + OBS connect button with live dot + Record/Stop.
 	snapshot := services_snapshot(a)
 	auto_label := "Auto"
 	if a.config.auto_record && snapshot != nil && snapshot.detected_game != "" {
@@ -126,8 +112,6 @@ topbar_draw :: proc(a: ^App, r: Rect) {
 	record_w := button_width(a, record_label, record_glyph, record_kind)
 	center_w := pad_x + auto_w + gap + obs_w + gap + record_w + pad_x
 
-	// Measure the right pill: live game/GSI readout (only when active or errored), the event filter and the
-	// Settings gear.
 	status := a.services.gsi_status
 	gsi_fresh := status.last_packet_ms > 0 && a.now_ms - status.last_packet_ms < TOPBAR_GSI_FRESH_MS
 	gsi_dot := Dot.Muted
@@ -177,20 +161,17 @@ topbar_draw :: proc(a: ^App, r: Rect) {
 		right_x = app_r.x + app_r.width - right_w + pad_x
 	}
 
-	// Draw the 4th floating capsule: Minimize, Maximize/Restore, Close.
 	topbar_window_controls(a, win_pill, y, h, win_pad, win_btn_w, win_btn_gap)
 
-	// Left pill controls: Brand, Buffer | Editor (N).
 	x := left_x
 	brand := Rect{x, y, brand_btn_w, h}
-	brand_clicked, face, _ := button_face(a, id_of("topbar.brand"), brand, .Ghost, selected = tb.menu_open)
-	if brand_clicked && live {
-		open := !tb.menu_open
+	brand_id := id_of("topbar.brand")
+	brand_clicked, face, _ := button_face(a, brand_id, brand, .Ghost, selected = popup_is_open(a, brand_id))
+	if brand_clicked {
 		timeline_menu_close(a)
 		a.export_quality.open = false
-		tb.menu_open = open
+		popup_toggle(a, brand_id)
 	}
-	tb.menu_anchor, tb.menu_seen = brand, true
 	topbar_icon_draw(a, {face.x + inset, math.round(face.y + (face.height - icon) / 2), icon, icon})
 	text(a, {face.x + inset + icon + icon_gap, face.y, brand_w, face.height}, "Clipmos", .Strong, pal.text)
 	x += brand_btn_w + gap
@@ -209,12 +190,10 @@ topbar_draw :: proc(a: ^App, r: Rect) {
 		id_of("topbar.mode.editor"),
 		"Buffer",
 		editor_label,
-		live = live,
 	)
 	if pick_buf && a.mode != .Buffer {app_set_mode(a, .Buffer)}
 	if pick_ed && a.mode != .Editor {app_set_mode(a, .Editor)}
 
-	// Centre pill controls: Auto-Record, OBS connect (with status dot), Record/Stop.
 	x = center_x
 	auto_tip := "Auto-record rolling buffer whenever a watched game runs"
 	auto_clicked := button(
@@ -227,7 +206,7 @@ topbar_draw :: proc(a: ^App, r: Rect) {
 		selected = a.config.auto_record,
 		tooltip = auto_tip,
 	)
-	if auto_clicked && live {
+	if auto_clicked {
 		services_set_auto(a, !a.config.auto_record)
 	}
 	x += auto_w + gap
@@ -244,17 +223,16 @@ topbar_draw :: proc(a: ^App, r: Rect) {
 		tooltip = obs_tip,
 	)
 	topbar_dot_label(a, obs_face, obs_label, obs_dot, obs_ink)
-	if obs_clicked && live {
+	if obs_clicked {
 		services_connect_toggle(a)
 	}
 	x += obs_w + gap
 
 	if button(a, id_of("topbar.record"), {x, y, record_w, h}, record_label, record_kind, record_glyph,
-		   enabled = connected) && live {
+		   enabled = connected) {
 		services_record_toggle(a)
 	}
 
-	// Right pill controls: live game/GSI readout (when active), the event filter, Settings gear.
 	x = right_x
 	if gsi_label != "" {
 		gsi_r := Rect{x, y, gsi_w, h}
@@ -271,7 +249,7 @@ topbar_draw :: proc(a: ^App, r: Rect) {
 	event_filter_button(a, {x, y, h, h})
 	x += h + right_gap
 
-	if icon_button(a, id_of("topbar.settings"), {x, y, h, h}, .Gear, "Settings") && live {
+	if icon_button(a, id_of("topbar.settings"), {x, y, h, h}, .Gear, "Settings") {
 		settings_open(a)
 	}
 }
@@ -370,61 +348,38 @@ topbar_icon_draw :: proc(a: ^App, r: Rect) {
 /*
 Draws the open app menu under the brand button: Update, which installs the latest release while Clipmos runs
 (update.odin) and reads Updating… until it finishes; Restart, which quits and starts the installed Clipmos
-again; and Quit. A click chooses and closes; a press outside it (other than on the button, which toggles),
-Escape, a modal or the topbar going away closes it.
+again; and Quit. A click chooses and closes; the popup closes as every popup does (popup_begin).
 */
 topbar_menu_draw :: proc(a: ^App) {
-	tb := &a.topbar
-	seen := tb.menu_seen
-	tb.menu_seen = false
-	if !tb.menu_open {return}
-	if !seen || modal_open(a) || key_pressed(a, .Escape) {
-		tb.menu_open = false
-		return
-	}
-	pal := palette(a)
 	labels := [Topbar_Menu_Item]string {
 		.Update  = update_running(a) ? "Updating…" : "Update",
 		.Restart = "Restart",
 		.Quit    = "Quit",
 	}
-	pad, row_h, inset := dp(a, 5), dp(a, 26), dp(a, 10)
-	width := max(tb.menu_anchor.width, dp(a, 120))
-	for label in labels {width = max(width, pad * 2 + inset * 2 + text_width(a, label, .Body))}
-	height := pad * 2 + f32(len(labels)) * row_h
-	anchor := tb.menu_anchor
-	panel := Rect{anchor.x, math.round(anchor.y + anchor.height + dp(a, 4)), width, height}
-
-	layer_push(a, Rect{0, 0, f32(a.width), f32(a.height)})
-	defer layer_pop(a)
-	glass_popup(a, panel)
-	_ = interact(a, id_of("topbar.menu.panel"), panel)
-	body := rect_inset(panel, pad, pad)
+	width := dp(a, TOPBAR_MENU_MIN_WIDTH)
+	for label in labels {width = max(width, menu_width(a, label))}
+	panel, open := popup_begin(a, id_of("topbar.brand"), {width, menu_height(a, len(labels))})
+	if !open {return}
+	defer popup_end(a)
+	rows := menu_rows(a, panel)
 	for label, item in labels {
-		row := cut_top(&body, row_h)
-		hit := interact(a, id_of("topbar.menu.item", int(item)), row, .Hand)
-		if hit.hovered {
-			fill(a, row, pal.selection, ui.pill_radius(row))
+		if !menu_row(a, id_of("topbar.menu.item", int(item)), &rows, label) {continue}
+		popup_close(a)
+		switch item {
+		case .Update:
+			update_start(a)
+		case .Restart:
+			host.restart(&a.run)
+		case .Quit:
+			host.quit(&a.run)
 		}
-		text(a, rect_inset(row, inset, 0), label, .Body, pal.text)
-		if hit.clicked {
-			tb.menu_open = false
-			switch item {
-			case .Update:
-				update_start(a)
-			case .Restart:
-				host.restart(&a.run)
-			case .Quit:
-				host.quit(&a.run)
-			}
-			return
-		}
-	}
-	pressed := a.ui.mouse_pressed != {}
-	if pressed && !rect_contains(panel, a.ui.pointer) && !rect_contains(anchor, a.ui.pointer) {
-		tb.menu_open = false
+		return
 	}
 }
+
+// The brand menu's narrowest width, in DIPs.
+@(private = "file")
+TOPBAR_MENU_MIN_WIDTH :: 120
 
 // Draws a status dot and label centred inside `face`.
 @(private = "file")

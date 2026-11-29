@@ -14,14 +14,15 @@ import "cosmos:ui"
 // How long a panel slides in or out.
 @(private = "file")
 FULLSCREEN_SLIDE :: 150 * time.Millisecond
-// The space around and between the islands in DIPs: the dock's own padding, so every island sits as far
-// from the screen's edges as the dock does.
+// The space around and between the islands, which is also the pinned dock's padding above and below it, and
+// how far the dock stays from the screen's sides, in DIPs.
 @(private = "file")
-FULLSCREEN_GAP :: CENTER_PADDING_Y
+FULLSCREEN_GAP :: 8
+@(private = "file")
+FULLSCREEN_DOCK_SIDE :: 10
 // The widest the floating dock grows, in DIPs; on a wider screen it is centred.
 @(private = "file")
 FULLSCREEN_DOCK_MAX :: 1280
-// The glass constants live in glass.odin so fullscreen overlays and windowed islands share one material.
 
 Fullscreen_Panel :: enum {
 	Left,
@@ -72,7 +73,7 @@ app_toggle_fullscreen :: proc(a: ^App) {
 		on = !f.on,
 	}
 	// The cursor stays for the whole hide delay after the switch.
-	viewer_pointer_moved(a)
+	pointer_wake(a)
 	timeline_menu_close(a)
 	a.dirty = true
 }
@@ -162,7 +163,7 @@ fullscreen_panel_out :: proc(a: ^App) -> bool {
 // timeline is reachable without a rail coming out over it.
 fullscreen_panel_area :: proc(a: ^App, panel: Fullscreen_Panel) -> Rect {
 	w, h := f32(a.width), f32(a.height)
-	dock := dp(a, DOCK_HEIGHT) + 2 * dp(a, CENTER_PADDING_Y)
+	dock := dp(a, DOCK_HEIGHT) + 2 * dp(a, FULLSCREEN_GAP)
 	switch panel {
 	case .Left:
 		return {0, 0, dp(a, LEFT_RAIL_WIDTH), h - dock}
@@ -193,18 +194,18 @@ fullscreen_panel_rect :: proc(a: ^App, panel: Fullscreen_Panel) -> Rect {
 
 // Draws the fullscreen Buffer view: the video over the whole window, or above a pinned dock, then each panel
 // that shows, fading with its slide. A pinned dock is a bar along the bottom; every other panel is drawn as
-// islands of glass over the video (fullscreen_islands).
-fullscreen_draw :: proc(a: ^App, full: Rect) {
+// islands of glass over the video (fullscreen_islands). Returns where a toast covers no controls: above the
+// dock while it shows, else the whole window, and above the event ribbon.
+fullscreen_draw :: proc(a: ^App, full: Rect) -> (toast_area: Rect) {
 	f := &a.fullscreen
 	p := palette(a)
 	pinned := fullscreen_dock_pinned(a)
 	video := full
 	if pinned {video.height = fullscreen_panel_area(a, .Bottom).y}
 	viewer_draw(a, video)
-	// The toast sits above the dock while it shows, else near the window's bottom; so does the event ribbon.
-	if f.slide[.Bottom].value > 0 {toast_area_set(a, {0, 0, full.width, fullscreen_panel_rect(a, .Bottom).y})}
-	timeline_top := fullscreen_panel_rect(a, .Bottom).y if f.slide[.Bottom].value > 0 else full.height
-	event_ribbon_draw(a, video, timeline_top)
+	toast_area = full
+	if f.slide[.Bottom].value > 0 {toast_area.height = fullscreen_panel_rect(a, .Bottom).y}
+	event_ribbon_draw(a, video, toast_area.height)
 	order := [?]Fullscreen_Panel{.Bottom, .Left, .Right}
 	for panel in order {
 		t := f.slide[panel].value
@@ -215,7 +216,7 @@ fullscreen_draw :: proc(a: ^App, full: Rect) {
 		if panel == .Bottom && pinned {
 			fill(a, r, p.surface)
 			stroke(a, r, p.border)
-			dock_draw(a, rect_inset(r, dp(a, CENTER_PADDING_X), dp(a, CENTER_PADDING_Y)))
+			dock_draw(a, rect_inset(r, dp(a, FULLSCREEN_DOCK_SIDE), dp(a, FULLSCREEN_GAP)))
 		} else {
 			fullscreen_islands(a, panel, r)
 		}
@@ -226,6 +227,7 @@ fullscreen_draw :: proc(a: ^App, full: Rect) {
 			for &layer in a.list.layers[mark.layers:] {layer.blur *= t}
 		}
 	}
+	return event_ribbon_toast_area(a, toast_area)
 }
 
 // Draws `panel`, at `r`, as islands: the left rail as one, as tall as its content up to the space there is;
@@ -237,10 +239,6 @@ fullscreen_islands :: proc(a: ^App, panel: Fullscreen_Panel, r: Rect) {
 	gap := dp(a, FULLSCREEN_GAP)
 	switch panel {
 	case .Left:
-		p := palette(a)
-		raised := p.surface_raised
-		p.surface_raised = color_alpha(p.text, GLASS_CARD_ALPHA)
-		defer p.surface_raised = raised
 		scroll := &a.rails.left_scroll
 		content := scroll.content
 		island := Rect{r.x + gap, r.y + gap, r.width - gap, r.height - 2 * gap}
@@ -249,28 +247,18 @@ fullscreen_islands :: proc(a: ^App, panel: Fullscreen_Panel, r: Rect) {
 		left_rail_content(a, island)
 		if scroll.content != content {a.dirty = true}
 	case .Right:
-		p := palette(a)
-		raised := p.surface_raised
-		p.surface_raised = color_alpha(p.text, GLASS_CARD_ALPHA)
-		defer p.surface_raised = raised
 		scroll := &a.rails.montage_scroll
 		content := scroll.content
-		lists := Rect{r.x, r.y + gap, r.width - gap, r.height - 2 * gap}
-		height := math.round(lists.height * RIGHT_RAIL_MONTAGE_SHARE)
-		if content > 0 {height = min(height, dp(a, RAIL_HEAD_HEIGHT) + content)}
-		montage_r := cut_top(&lists, height)
-		_ = cut_top(&lists, gap)
+		rail := Rect{r.x, r.y + gap, r.width - gap, r.height - 2 * gap}
+		montage_max := dp(a, RAIL_HEAD_HEIGHT) + content if content > 0 else rail.height
+		montage_r, lists := right_rail_split(rail, gap, montage_max)
 		glass_overlay(a, montage_r)
 		glass_overlay(a, lists)
 		right_rail_montage(a, montage_r)
 		right_rail_lists(a, lists)
 		if scroll.content != content {a.dirty = true}
 	case .Bottom:
-		p := palette(a)
-		track := p.track
-		p.track = GLASS_TRACK
-		defer p.track = track
-		width := min(r.width - 2 * dp(a, CENTER_PADDING_X), dp(a, FULLSCREEN_DOCK_MAX))
+		width := min(r.width - 2 * dp(a, FULLSCREEN_DOCK_SIDE), dp(a, FULLSCREEN_DOCK_MAX))
 		island := Rect{r.x + math.round((r.width - width) / 2), r.y + gap, width, dp(a, DOCK_HEIGHT)}
 		glass_overlay(a, island)
 		dock_content(a, island)

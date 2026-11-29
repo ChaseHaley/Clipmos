@@ -33,29 +33,12 @@ Tray :: struct {
 }
 
 /*
-Adds the tray icon at startup when the config asks for it. With `--minimized` Clipmos stays hidden in the
-tray, or, with no icon, minimized on the taskbar; the window was created hidden, so it never flashes up. A
-window kept hidden by App_Options.hidden gets no icon either. Otherwise the window shows with its first
-frame (app_show).
-*/
-tray_start :: proc(a: ^App) {
-	tray_sync(a, host.clock_now(&a.clock))
-	if !a.options.minimized || a.options.hidden {return}
-	if a.tray.shown {
-		a.tray.hidden = true
-	} else {
-		platform.window_caption_action(&a.desktop, a.window, .Minimize)
-		a.shown = true
-	}
-}
-
-/*
 Keeps the icon in step with the config each turn: added while minimize_to_tray is on (retried every
 TRAY_RETRY after a failure), removed when it is turned off, and its menu rebuilt when Auto-Record changes.
 */
 tray_sync :: proc(a: ^App, now: time.Tick) {
 	t := &a.tray
-	if !a.config.minimize_to_tray || a.options.hidden {
+	if !a.config.minimize_to_tray {
 		if t.shown && platform.tray_destroy(&a.desktop) != .None {log.error("removing the tray icon failed")}
 		t.shown = false
 		t.retry_at = {}
@@ -83,25 +66,42 @@ tray_sync :: proc(a: ^App, now: time.Tick) {
 	}
 }
 
-/*
-Answers the window's close button (or Alt+F4) with minimize_to_tray on: the players pause and the window
-hides in the tray, or minimizes to the taskbar while the icon is missing, so recording goes on either way.
-False when the setting is off and the caller quits.
-*/
-tray_close_request :: proc(a: ^App) -> bool {
-	if !a.config.minimize_to_tray || a.options.hidden {return false}
-	if !a.tray.shown {
-		platform.window_caption_action(&a.desktop, a.window, .Minimize)
-		return true
-	}
-	viewer_set_playing(a, false)
-	editor_set_playing(a, false)
+// When a tray icon that failed to appear is tried again, while minimize_to_tray wants one.
+tray_deadline :: proc(a: ^App) -> (time.Tick, bool) {
+	t := &a.tray
+	return t.retry_at, a.config.minimize_to_tray && !t.shown && t.retry_at != {}
+}
+
+// Whether the window may draw: not while it is hidden in the tray.
+tray_drawable :: proc(a: ^App) -> bool {
+	return !a.tray.hidden
+}
+
+// Hides the window in the tray; false when there is no icon to bring it back from.
+tray_hide :: proc(a: ^App) -> bool {
+	if !a.tray.shown {return false}
 	if platform.window_hide(&a.desktop, a.window) != .None {
 		log.error("hiding the window failed")
 		return true
 	}
 	a.tray.hidden = true
 	return true
+}
+
+/*
+Answers the window's close button (or Alt+F4) with minimize_to_tray on: the players pause and the window
+hides in the tray, or minimizes to the taskbar while the icon is missing, so recording goes on either way.
+False when the setting is off and the caller quits.
+*/
+tray_close_request :: proc(a: ^App) -> bool {
+	if !a.config.minimize_to_tray {return false}
+	if !a.tray.shown {
+		platform.window_caption_action(&a.desktop, a.window, .Minimize)
+		return true
+	}
+	viewer_set_playing(a, false)
+	editor_set_playing(a, false)
+	return tray_hide(a)
 }
 
 // Shows the window again, as it was before it hid, restores it when minimized, and brings it to the front.

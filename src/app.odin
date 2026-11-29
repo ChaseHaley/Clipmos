@@ -29,9 +29,8 @@ Rect :: render.Rect
 App_Options :: struct {
 	paths:     config.Paths,
 	services:  bool,
-	// Never shows the window, for diagnosis harnesses on the real Win32 platform that must not appear on
-	// the user's desktop; it adds no tray icon either. The headless platform has no desktop to show it on.
-	hidden:    bool,
+	// The single-instance id (APP_ID); a test leaves it empty and takes one of its own (TEST_APP_ID).
+	app_id:    string,
 	// Starts hidden in the tray, or minimized when there is no tray icon (`--minimized`).
 	minimized: bool,
 }
@@ -52,10 +51,12 @@ App :: struct {
 	scale:            f32,
 	run:              host.Run,
 	clock:            host.Clock,
-	// Built by accent_update for the accent style showing, `accent`; `accent_set` once it has been.
+	// Built by accent_update for the accent style and the solid or glass surfaces showing; `theme_set` once
+	// it has been.
 	theme:            ui.Theme,
 	accent:           config.Glass_Accent,
-	accent_set:       bool,
+	opaque:           bool,
+	theme_set:        bool,
 	fonts:            ^font.System,
 	cache:            glyphs.Cache,
 	// The body text at 13 DIPs, which every Text_Kind derives from, and the monospaced family for

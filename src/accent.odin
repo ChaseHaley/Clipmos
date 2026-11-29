@@ -1,7 +1,6 @@
 package main
 
 import "core:math"
-import "clipmos:config"
 import "cosmos:render"
 import "cosmos:theme"
 import "cosmos:ui"
@@ -19,18 +18,13 @@ Each style sets the accent, selection, focus and text-selection colours of the t
 view and Cosmos widget follows it; event colours keep the theme's accent in Palette.event_accent.
 */
 
-// The accent style showing now: Aurora under Opaque, else the Glassy choice, from the Settings draft while
-// Settings is open so a change previews at once.
-accent_style :: proc(a: ^App) -> config.Glass_Accent {
-	if glass_is_opaque(a) {return .Aurora}
-	return settings_shown(a).glass_accent
-}
-
-// Brings the theme and palette to the accent style showing now; cheap when it has not changed.
+// Brings the theme and palette to the accent style and the surfaces showing now (appearance); cheap when
+// neither has changed.
 accent_update :: proc(a: ^App) {
-	style := accent_style(a)
-	if a.accent_set && style == a.accent {return}
-	a.accent, a.accent_set = style, true
+	look := appearance(a)
+	style := look.accent
+	if a.theme_set && style == a.accent && look.opaque == a.opaque {return}
+	a.accent, a.opaque, a.theme_set = style, look.opaque, true
 	// No lift and no rim light: Clipmos hovers with a flat fill, as its window controls do.
 	t := ui.theme_from(theme.default(), 0, 0)
 	event_accent := t.accent
@@ -48,7 +42,7 @@ accent_update :: proc(a: ^App) {
 	t.focus = color_alpha(t.accent, 0.5)
 	t.text_selection_text = nil
 	a.theme = t
-	a.colors = palette_from(t)
+	a.colors = palette_from(t, look.opaque)
 	a.colors.event_accent = event_accent
 }
 
@@ -151,7 +145,7 @@ accent_frosted :: proc(a: ^App, r: Rect, radius: f32, body: [4]f32) {
 	blurred := render.push_backdrop_blur(&a.list, r, dp(a, VIBRANCY_BLUR), radius, VIBRANCY_SATURATE) == .None
 	fill(a, r, body, radius)
 	stroke(a, r, {1, 1, 1, 0.14}, radius, 1)
-	if blurred {_ = render.push_layer(&a.list, a.ui.clips[a.ui.clip_depth])}
+	if blurred {layer_resume(a)}
 }
 
 // Vibrancy's blur, in DIPs, and the saturation it adds to what it blurs.
@@ -177,5 +171,5 @@ accent_gradient :: proc(a: ^App, r: Rect, radius: f32, from, to: [4]f32, vertica
 		strip := vertical ? Rect{r.x, p0, r.width, p1 - p0} : Rect{p0, r.y, p1 - p0, r.height}
 		fill(a, strip, c)
 	}
-	_ = render.push_layer(&a.list, a.ui.clips[a.ui.clip_depth])
+	layer_resume(a)
 }

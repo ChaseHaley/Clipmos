@@ -3,11 +3,10 @@ package main
 import win "core:sys/windows"
 import "cosmos:platform"
 
-foreign import comctl32 "system:Comctl32.lib"
+// The Win32 calls Cosmos has no API for: the window's minimum size and the topbar's native drag. The headless
+// platform gives windows no native handle, so there they do nothing.
 
-// The smallest client area the Buffer view lays out in without overlap (spec-buffer-ui 2.5), in DIPs.
-WINDOW_MIN_WIDTH :: 1120
-WINDOW_MIN_HEIGHT :: 640
+foreign import comctl32 "system:Comctl32.lib"
 
 // The subclass's id among any others on the window.
 @(private = "file")
@@ -22,34 +21,26 @@ foreign comctl32 {
 	) -> win.BOOL ---
 }
 
-// Keeps the window from being sized below the minimum client area. Cosmos has no minimum-size call, so
-// Clipmos subclasses its window and answers WM_GETMINMAXINFO itself, scaled to the window's current DPI. The
-// headless platform has no native window, so there this does nothing.
+// Keeps the window from being sized below WINDOW_MIN_WIDTH by WINDOW_MIN_HEIGHT: Clipmos subclasses its
+// window and answers WM_GETMINMAXINFO itself, scaled to the window's current DPI.
 window_min_install :: proc(a: ^App) {
-	when !platform.HEADLESS {
-		hwnd := win.HWND(platform.window_native_handle(&a.desktop, a.window))
-		if hwnd == nil {return}
-		win.SetWindowSubclass(hwnd, window_min_proc, WINDOW_MIN_SUBCLASS, 0)
-	}
+	hwnd := win.HWND(platform.window_native_handle(&a.desktop, a.window))
+	if hwnd == nil {return}
+	win.SetWindowSubclass(hwnd, window_min_proc, WINDOW_MIN_SUBCLASS, 0)
 }
 
-// Takes the subclass off again before the window goes.
 window_min_remove :: proc(a: ^App) {
-	when !platform.HEADLESS {
-		hwnd := win.HWND(platform.window_native_handle(&a.desktop, a.window))
-		if hwnd == nil {return}
-		_ = RemoveWindowSubclass(hwnd, window_min_proc, WINDOW_MIN_SUBCLASS)
-	}
+	hwnd := win.HWND(platform.window_native_handle(&a.desktop, a.window))
+	if hwnd == nil {return}
+	_ = RemoveWindowSubclass(hwnd, window_min_proc, WINDOW_MIN_SUBCLASS)
 }
 
 // Starts a native Win32 title-bar drag (Aero Snap, multi-monitor DPI) from an open topbar gap.
 window_begin_drag :: proc(a: ^App) {
-	when !platform.HEADLESS {
-		hwnd := win.HWND(platform.window_native_handle(&a.desktop, a.window))
-		if hwnd == nil {return}
-		_ = win.ReleaseCapture()
-		_ = win.SendMessageW(hwnd, win.WM_NCLBUTTONDOWN, win.HTCAPTION, 0)
-	}
+	hwnd := win.HWND(platform.window_native_handle(&a.desktop, a.window))
+	if hwnd == nil {return}
+	_ = win.ReleaseCapture()
+	_ = win.SendMessageW(hwnd, win.WM_NCLBUTTONDOWN, win.HTCAPTION, 0)
 }
 
 // Lets the window procedure fill the limits, then raises the minimum track size to the minimum client area

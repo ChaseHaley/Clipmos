@@ -55,6 +55,10 @@ Rails :: struct {
 	current_session:  int,
 	// Smooth slide (0 = Events, 1 = Clips) for the right rail's tab underline.
 	tab_slide:        ui.Motion,
+	// The questions Clear Buffer and a session's trash asked, and the sessions that one deletes (owned).
+	clear_question:   Confirm_Id,
+	delete_question:  Confirm_Id,
+	delete_ids:       []string,
 }
 
 rails_init :: proc(a: ^App) {
@@ -62,11 +66,30 @@ rails_init :: proc(a: ^App) {
 	a.rails.current_session = -1
 }
 
-// Frees the session marks, which a.buf owns.
+// Frees the session marks, which a.buf owns, and the sessions a question asks to delete.
 rails_destroy :: proc(a: ^App) {
 	services_unmark_sessions(a)
 	delete(a.buf.marked_sessions)
 	a.buf.marked_sessions = nil
+	left_rail_delete_ids_free(&a.rails)
+}
+
+@(private = "file")
+left_rail_delete_ids_free :: proc(r: ^Rails) {
+	for id in r.delete_ids {delete(id)}
+	delete(r.delete_ids)
+	r.delete_ids = nil
+}
+
+// Acts on the answers to the rail's questions.
+@(private = "file")
+left_rail_answers :: proc(a: ^App) {
+	r := &a.rails
+	if _, accepted := confirm_answer(a, &r.clear_question); accepted {services_clear_buffer(a)}
+	if answered, accepted := confirm_answer(a, &r.delete_question); answered {
+		if accepted {services_delete_sessions(a, r.delete_ids)}
+		left_rail_delete_ids_free(r)
+	}
 }
 
 // Draws the Buffer view's left rail: the "Sessions" head with Clear Buffer and Refresh, then the scrolling
@@ -85,6 +108,7 @@ left_rail_draw :: proc(a: ^App, r: Rect) {
 // island replaces.
 left_rail_content :: proc(a: ^App, r: Rect) {
 	area := r
+	left_rail_answers(a)
 	head := cut_top(&area, dp(a, RAIL_HEAD_HEIGHT))
 	// The body registers its hit areas first so the head, registered afterwards, sits on top of any card
 	// scrolled underneath it.
@@ -109,7 +133,7 @@ left_rail_head :: proc(a: ^App, head: Rect) {
 	can_clear := len(services_segments(a)) > 0 || len(a.event_store.events) > 0
 	tip := "Clear entire rolling buffer (keeps saved clips)"
 	if icon_button(a, id_of("left_rail.clear"), clear_r, .Trash, tip, can_clear) {
-		confirm_open(a, LEFT_RAIL_CLEAR_MESSAGE, "Clear Buffer", Confirm_Clear_Buffer{})
+		a.rails.clear_question = confirm_open(a, LEFT_RAIL_CLEAR_MESSAGE, "Clear Buffer", destructive = true)
 	}
 	if icon_button(a, id_of("left_rail.refresh"), refresh, .Refresh, "Refresh buffer") {
 		services_refresh(a)
@@ -123,7 +147,7 @@ left_rail_body :: proc(a: ^App, body: Rect) {
 	scroll_id := id_of("left_rail.scroll")
 	pad := dp(a, RAIL_PADDING)
 	gap := dp(a, RAIL_GAP)
-	origin := scroll_begin(a, scroll_id, scroll, body)
+	origin := scroll_begin(a, scroll, body)
 	x := body.x + pad
 	w := body.width - 2 * pad
 	card_h := left_rail_card_height(a)
@@ -213,10 +237,12 @@ left_rail_body :: proc(a: ^App, body: Rect) {
 			delete_tip = fmt.tprintf("Delete the %d marked sessions", len(ids))
 		}
 		if icon_button(a, id_of("left_rail.session_delete", i), trash, .Trash, delete_tip) {
-			owned := make([]string, len(ids))
-			for id, k in ids {owned[k] = strings.clone(id)}
+			left_rail_delete_ids_free(&a.rails)
+			a.rails.delete_ids = make([]string, len(ids))
+			for id, k in ids {a.rails.delete_ids[k] = strings.clone(id)}
 			label := "Delete Session" if len(ids) == 1 else "Delete Sessions"
-			confirm_open(a, services_delete_sessions_prompt(a, ids), label, Confirm_Delete_Sessions{owned})
+			prompt := services_delete_sessions_prompt(a, ids)
+			a.rails.delete_question = confirm_open(a, prompt, label, destructive = true)
 		}
 	}
 
@@ -306,7 +332,7 @@ left_rail_card :: proc(a: ^App, id: Id, r: Rect, clip: Rect, card: Left_Rail_Car
 	if card.selected || (interaction.hovered && !excluded) {
 		outline = pal.accent
 	}
-	fill(a, r, pal.selection if card.selected else color_alpha(pal.surface_raised, emphasis), radius)
+	fill(a, r, pal.selection if card.selected else color_alpha(pal.card, emphasis), radius)
 	accent_outline(a, r, color_alpha(outline, emphasis), radius)
 	pad_x := dp(a, RAIL_CARD_PAD_X)
 	pad_y := dp(a, RAIL_CARD_PAD_Y)
@@ -382,7 +408,7 @@ left_rail_rounds :: proc(a: ^App, session: ^events.Session_Block, area: Rect, cl
 			glow(a, tile, tag_color, radius, dp(a, 8))
 			fill(a, tile, pal.surface, radius)
 		}
-		fill(a, tile, pal.surface_raised, radius)
+		fill(a, tile, pal.card, radius)
 		// Won rounds are tinted green and lost ones red; a multikill tier's colour lies over that.
 		outcome_color := pal.border
 		switch round.outcome {

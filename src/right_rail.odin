@@ -6,9 +6,7 @@ import "clipmos:events"
 import "clipmos:montage"
 import "clipmos:timeline"
 
-// Right-rail metrics in DIPs (spec-buffer-ui 2.4 and 5): the Editor Clips section's share of the rail height
-// (the Events / Clips lists below take the rest), its cards, tabs, filter chips and list rows.
-RIGHT_RAIL_MONTAGE_SHARE :: 1.0 / 3
+// Right-rail metrics in DIPs (spec-buffer-ui 5): its cards, tabs, filter chips and list rows.
 RIGHT_RAIL_ROW_GAP :: 5
 RIGHT_RAIL_CARD_ROW :: 20
 RIGHT_RAIL_CHIP_HEIGHT :: 20
@@ -92,7 +90,7 @@ right_rail_queue :: proc(a: ^App, body: Rect) {
 	scroll_id := id_of("right_rail.montage_scroll")
 	pad := dp(a, RAIL_PADDING)
 	gap := dp(a, RAIL_GAP)
-	origin := scroll_begin(a, scroll_id, scroll, body)
+	origin := scroll_begin(a, scroll, body)
 	x := body.x + pad
 	w := body.width - 2 * pad
 	y := origin + pad
@@ -126,7 +124,7 @@ right_rail_queue :: proc(a: ^App, body: Rect) {
 		if _, visible := rect_clip(card, body); !visible {
 			continue
 		}
-		fill(a, card, pal.surface_raised, radius)
+		fill(a, card, pal.card, radius)
 		stroke(a, card, pal.border, radius)
 
 		// Row 1: "<i>. <label>", the output length, move up/down and remove.
@@ -293,7 +291,7 @@ right_rail_events :: proc(a: ^App, body: Rect, scoped: []events.Event) {
 		scroll.pinned_bottom = true
 	}
 	scroll.content = content
-	origin := scroll_begin(a, scroll_id, scroll, body)
+	origin := scroll_begin(a, scroll, body)
 	x := body.x + pad
 	w := body.width - 2 * pad
 	if count == 0 {
@@ -334,7 +332,7 @@ right_rail_clips :: proc(a: ^App, body: Rect) {
 	if count == 0 {
 		content = 2 * pad + dp(a, RAIL_LINE_SMALL)
 	}
-	origin := scroll_begin(a, scroll_id, scroll, body)
+	origin := scroll_begin(a, scroll, body)
 	x := body.x + pad
 	w := body.width - 2 * pad
 	if count == 0 {
@@ -379,7 +377,7 @@ right_rail_row :: proc(
 		interaction = interact(a, id, visible)
 	}
 	if interaction.hovered {
-		fill(a, row, pal.surface_raised, radius)
+		fill(a, row, pal.card, radius)
 	}
 	pad_x := dp(a, RIGHT_RAIL_LIST_PAD_X)
 	size := dp(a, RIGHT_RAIL_BADGE)
@@ -392,7 +390,7 @@ right_rail_row :: proc(
 		fill(a, badge_r, pal.surface, radius)
 	}
 	if badge {
-		fill(a, badge_r, pal.surface_raised, radius)
+		fill(a, badge_r, pal.card, radius)
 		fill(a, badge_r, color_alpha(color, 0.18), radius)
 	}
 	if glows {

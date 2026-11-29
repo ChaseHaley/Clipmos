@@ -126,10 +126,12 @@ editor_timeline_h :: proc(a: ^App, height: f32) -> f32 {
 	return math.round(clamp(wanted, height * EDITOR_TIMELINE_MIN_SHARE, height * EDITOR_TIMELINE_MAX_SHARE))
 }
 
-editor_draw :: proc(a: ^App, r: Rect) {
+// Draws the Editor in `r` and returns where a toast covers no controls: the preview, or the whole of `r`
+// while the Editor is empty.
+editor_draw :: proc(a: ^App, r: Rect) -> (toast_area: Rect) {
 	if len(a.montage.parts) == 0 {
 		editor_empty_draw(a, r)
-		return
+		return r
 	}
 	editor_keys(a)
 	body := r
@@ -146,6 +148,7 @@ editor_draw :: proc(a: ^App, r: Rect) {
 	editor_timeline_draw(a, timeline)
 	editor_master_popup_draw(a)
 	editor_menu_draw(a)
+	return body
 }
 
 // The output time as m:ss.t, floored; negative times read as 0.
@@ -392,9 +395,6 @@ editor_exported_secs :: proc(a: ^App) -> f64 {
 @(private = "file")
 editor_inspector_draw :: proc(a: ^App, r: Rect) {
 	pal := palette(a)
-	raised := pal.surface_raised
-	pal.surface_raised = color_alpha(pal.text, GLASS_CARD_ALPHA)
-	defer pal.surface_raised = raised
 	glass_island(a, r)
 	inner := rect_inset(r, dp(a, 12), dp(a, 10))
 	selection := true

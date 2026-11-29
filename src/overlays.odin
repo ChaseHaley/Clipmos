@@ -14,58 +14,40 @@ Notice_Kind :: enum {
 	Error,
 }
 
-// The confirmation that clears the whole rolling buffer.
-Confirm_Clear_Buffer :: struct {}
-
-// The confirmation that deletes sessions' spans of the buffer. The dialog owns `ids` and their strings.
-Confirm_Delete_Sessions :: struct {
-	ids: []string,
-}
-
-// The confirmation that restarts Clipmos into the build an update installed (update.odin).
-Confirm_Restart :: struct {}
-
-// What a confirmed dialog does.
-Confirm_Action :: union {
-	Confirm_Clear_Buffer,
-	Confirm_Delete_Sessions,
-	Confirm_Restart,
-}
+// A question confirm_open asked, which its caller keeps to take the answer with confirm_answer.
+Confirm_Id :: distinct u64
 
 // How long a toast shows.
 @(private = "file")
 TOAST_DURATION :: 3800 * time.Millisecond
 
+// The confirm dialog's modal surface.
+@(private = "file")
+CONFIRM_MODAL :: Id(0x636f_6e66_6972_6d00)
+
 // The floating surfaces over every view: one toast at a time and the modal confirm dialog. The tooltip's
 // state lives in the widget layer, which decides what the pointer rests on; it is drawn here.
 Overlays :: struct {
-	toast_text:    string,
-	toast_kind:    Notice_Kind,
-	toast_until:   time.Tick,
-	toast_shown:   bool,
-	confirm_shown: bool,
-	confirm_text:  string,
-	confirm_label: string,
-	confirm:       Confirm_Action,
-	// Where the frame being built lets the toast sit: centred along its width, just above its bottom, so
-	// it covers no controls. Each build sets it through toast_area_set; empty means the whole window.
-	toast_area:    Rect,
-}
-
-// Tells the toast where it may sit this frame: the views call it while they lay out (the Buffer view's video
-// slot, the Editor's preview column, fullscreen's video above the dock overlay).
-toast_area_set :: proc(a: ^App, r: Rect) {
-	a.overlays.toast_area = r
-}
-
-overlays_init :: proc(a: ^App) {
-	a.overlays = {}
+	// The toast while `toast_text` is not empty.
+	toast_text:          string,
+	toast_kind:          Notice_Kind,
+	toast_until:         time.Tick,
+	// The question asking while `confirm` is not 0, and the last one answered until its caller takes the
+	// answer. `asked` counts the questions, so each has an id of its own.
+	confirm:             Confirm_Id,
+	confirm_text:        string,
+	confirm_label:       string,
+	confirm_destructive: bool,
+	answered:            Confirm_Id,
+	accepted:            bool,
+	asked:               Confirm_Id,
 }
 
 overlays_destroy :: proc(a: ^App) {
 	o := &a.overlays
 	delete(o.toast_text)
-	confirm_release(a)
+	delete(o.confirm_text)
+	delete(o.confirm_label)
 	o^ = {}
 }
 
@@ -80,61 +62,83 @@ notify :: proc(a: ^App, kind: Notice_Kind, text: string) {
 	o.toast_text = strings.clone(text)
 	o.toast_kind = kind
 	o.toast_until = time.tick_add(host.clock_now(&a.clock), TOAST_DURATION)
-	o.toast_shown = true
 	a.dirty = true
 }
 
-// Asks before `action` runs: `message` above Cancel and the `confirm_label` button, destructive unless the
-// action is a restart. Copies the two strings; takes ownership of the strings inside `action`. A question
-// still open is dropped.
-confirm_open :: proc(a: ^App, message: string, confirm_label: string, action: Confirm_Action) {
-	confirm_release(a)
+/*
+Asks `message` in the modal dialog, above Cancel and the `confirm_label` button, which shows as a danger
+when the answer is `destructive`; the strings are copied. A question still asking is dropped, as declined.
+The caller keeps the id and acts once confirm_answer has the answer.
+*/
+confirm_open :: proc(a: ^App, message, confirm_label: string, destructive: bool) -> Confirm_Id {
 	o := &a.overlays
+	confirm_close(a, false)
+	o.asked += 1
+	o.confirm = o.asked
 	o.confirm_text = strings.clone(message)
 	o.confirm_label = strings.clone(confirm_label)
-	o.confirm = action
-	o.confirm_shown = true
+	o.confirm_destructive = destructive
+	modal_enter(a, CONFIRM_MODAL)
 	focus_clear(a)
 	a.dirty = true
+	return o.confirm
 }
 
-// Whether a modal surface has the input: the confirm dialog or the settings panel.
-modal_open :: proc(a: ^App) -> bool {
-	return a.overlays.confirm_shown || a.settings.open
-}
-
-// Frees the open question, if any.
-@(private = "file")
-confirm_release :: proc(a: ^App) {
+/*
+Takes the answer to `question`, once: `answered` when it is no longer asking, then `accepted` when the
+confirm button or Enter answered it, and the caller's id goes back to 0. Nothing for a 0 id.
+*/
+confirm_answer :: proc(a: ^App, question: ^Confirm_Id) -> (answered, accepted: bool) {
 	o := &a.overlays
+	if question^ == 0 || question^ == o.confirm {return}
+	accepted = o.answered == question^ && o.accepted
+	if o.answered == question^ {o.answered = 0}
+	question^ = 0
+	return true, accepted
+}
+
+// Whether a question is asking.
+confirm_asking :: proc(a: ^App) -> bool {
+	return a.overlays.confirm != 0
+}
+
+// Answers the question asking, if any, and lets its strings go.
+@(private = "file")
+confirm_close :: proc(a: ^App, accepted: bool) {
+	o := &a.overlays
+	if o.confirm == 0 {return}
+	o.answered, o.accepted = o.confirm, accepted
 	delete(o.confirm_text)
 	delete(o.confirm_label)
-	if v, ok := o.confirm.(Confirm_Delete_Sessions); ok {
-		for id in v.ids {delete(id)}
-		delete(v.ids)
-	}
-	o.confirm_text, o.confirm_label, o.confirm, o.confirm_shown = "", "", nil, false
+	o.confirm, o.confirm_text, o.confirm_label = 0, "", ""
+	modal_leave(a, CONFIRM_MODAL)
 }
 
 // Hides the toast once its time is up; true when it did.
 overlays_tick :: proc(a: ^App, now: time.Tick) -> bool {
 	o := &a.overlays
-	if !o.toast_shown || time.tick_diff(o.toast_until, now) < 0 {return false}
+	if o.toast_text == "" || time.tick_diff(o.toast_until, now) < 0 {return false}
 	delete(o.toast_text)
-	o.toast_text, o.toast_shown = "", false
+	o.toast_text = ""
 	return true
 }
 
 // When the toast leaves, if one shows.
 overlays_deadline :: proc(a: ^App) -> (time.Tick, bool) {
-	return a.overlays.toast_until, a.overlays.toast_shown
+	return a.overlays.toast_until, a.overlays.toast_text != ""
 }
 
-// Draws the confirm dialog, the tooltip and the toast, in that order, each on a layer of its own.
-overlays_draw :: proc(a: ^App) {
-	if a.overlays.confirm_shown {confirm_draw(a)}
+// Draws the confirm dialog, the tooltip and the toast, in that order, each on a layer of its own. The toast
+// sits at the bottom of `toast_area`, which the view's layout leaves free of controls; empty means the whole
+// window.
+overlays_draw :: proc(a: ^App, toast_area: Rect) {
+	if a.overlays.confirm != 0 {
+		modal_begin(a, CONFIRM_MODAL)
+		confirm_draw(a)
+		modal_end(a)
+	}
 	if tooltip_due(a) && !modal_open(a) {tooltip_draw(a)}
-	if a.overlays.toast_shown {toast_draw(a)}
+	if a.overlays.toast_text != "" {toast_draw(a, toast_area)}
 }
 
 // The dialog's width, inner padding and gaps, in DIPs.
@@ -148,10 +152,11 @@ CONFIRM_BUTTON_GAP :: 8
 @(private = "file")
 confirm_draw :: proc(a: ^App) {
 	o := &a.overlays
+	pal := palette(a)
 	full := Rect{0, 0, f32(a.width), f32(a.height)}
 	layer_push(a, full)
 	defer layer_pop(a)
-	fill(a, full, a.colors.scrim)
+	fill(a, full, pal.scrim)
 	_ = interact(a, id_of("confirm.scrim"), full)
 	padding := ui.DIALOG_PADDING * a.scale
 	width := min(dp(a, CONFIRM_WIDTH), f32(a.width) - 2 * padding)
@@ -168,11 +173,9 @@ confirm_draw :: proc(a: ^App) {
 	glass_popup(a, panel)
 	_ = interact(a, id_of("confirm.panel"), panel)
 	body := Rect{panel.x + padding, panel.y + padding, body_width, body_height}
-	_ = text_wrap(a, body, o.confirm_text, .Body, a.colors.text)
+	_ = text_wrap(a, body, o.confirm_text, .Body, pal.text)
 	row := Rect{panel.x + padding, panel.y + height - padding - button_height, body_width, button_height}
-	// Restarting into an update deletes nothing, so it is the primary action; the other questions delete.
-	_, restart := o.confirm.(Confirm_Restart)
-	kind := Button_Kind.Primary if restart else .Danger
+	kind := Button_Kind.Danger if o.confirm_destructive else .Primary
 	confirm_width := button_width(a, o.confirm_label, .None, kind)
 	confirm_rect := cut_right(&row, confirm_width)
 	_ = cut_right(&row, dp(a, CONFIRM_BUTTON_GAP))
@@ -181,27 +184,10 @@ confirm_draw :: proc(a: ^App) {
 	accept := button(a, id_of("confirm.accept"), confirm_rect, o.confirm_label, kind)
 	if key_pressed(a, .Escape) {cancel = true}
 	if key_pressed(a, .Enter) || key_pressed(a, .Numpad_Enter) {accept = true}
-	switch {
-	case accept:
-		confirm_run(a)
-	case cancel:
-		confirm_release(a)
+	if accept || cancel {
+		confirm_close(a, accept)
+		a.dirty = true
 	}
-	a.dirty = a.dirty || accept || cancel
-}
-
-// Runs the confirmed action, then lets the question go.
-@(private = "file")
-confirm_run :: proc(a: ^App) {
-	switch v in a.overlays.confirm {
-	case Confirm_Clear_Buffer:
-		services_clear_buffer(a)
-	case Confirm_Delete_Sessions:
-		services_delete_sessions(a, v.ids)
-	case Confirm_Restart:
-		host.restart(&a.run)
-	}
-	confirm_release(a)
 }
 
 // The tooltip's distance from the pointer, its widest before it wraps and its vertical padding, in DIPs.
@@ -238,7 +224,7 @@ tooltip_draw :: proc(a: ^App) {
 	glass_popup(a, card, ui.pill_radius(card) if single_tip else dp(a, CARD_RADIUS))
 	layer_push(a, card)
 	body := Rect{card.x + inset, card.y + (height - lines) / 2, content, lines}
-	overlay_text(a, body, label, .Small, a.colors.text, .Left)
+	overlay_text(a, body, label, .Small, palette(a).text, .Left)
 	layer_pop(a)
 }
 
@@ -257,16 +243,16 @@ TOAST_DOT_GAP :: 8
 @(private = "file")
 TOAST_SIDE_MARGIN :: 24
 
-// The toast over everything, modals included, centred just above the bottom of the area the view gave it: a
-// pill sized to its whole message, which wraps onto more lines (on a rounded card) once it would pass the
-// area's side margins.
+// The toast over everything, modals included, centred just above the bottom of `area`: a pill sized to its
+// whole message, which wraps onto more lines (on a rounded card) once it would pass the area's side margins.
 @(private = "file")
-toast_draw :: proc(a: ^App) {
+toast_draw :: proc(a: ^App, toast_area: Rect) {
 	o := &a.overlays
+	pal := palette(a)
 	dot := o.toast_kind != .Info
 	padding_x := dp(a, TOAST_PADDING_X)
 	lead := dot ? dp(a, TOAST_DOT + TOAST_DOT_GAP) : 0
-	area := a.overlays.toast_area
+	area := toast_area
 	if area.width <= 0 || area.height <= 0 {area = {0, 0, f32(a.width), f32(a.height)}}
 	room := area.width - 2 * dp(a, TOAST_SIDE_MARGIN) - 2 * padding_x - lead
 	content, lines := overlay_measure(a, o.toast_text, .Body, room)
@@ -287,12 +273,12 @@ toast_draw :: proc(a: ^App) {
 		size := dp(a, TOAST_DOT)
 		line := a.ui.styles[.Body].line_height
 		mark := Rect{x, math.round(card.y + dp(a, TOAST_PADDING_Y) + (line - size) / 2), size, size}
-		color := o.toast_kind == .Error ? a.colors.danger : a.colors.success
+		color := o.toast_kind == .Error ? pal.danger : pal.success
 		fill(a, mark, color, ui.pill_radius(mark))
 	}
 	layer_push(a, card)
 	body := Rect{x + lead, card.y + dp(a, TOAST_PADDING_Y), content, lines}
-	overlay_text(a, body, o.toast_text, .Body, a.colors.text, .Center)
+	overlay_text(a, body, o.toast_text, .Body, pal.text, .Center)
 	layer_pop(a)
 }
 

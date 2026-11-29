@@ -252,7 +252,7 @@ timeline_draw :: proc(a: ^App, r: Rect) {
 	tl := &a.timeline
 	pal := palette(a)
 	radius := ui.RADIUS_CONTROL * a.scale
-	fill(a, r, pal.track, radius)
+	fill(a, r, pal.glass_track, radius)
 	stroke(a, r, pal.border, radius, 1)
 	inner := rect_inset(r, 1, 1)
 	bar := cut_bottom(&inner, dp(a, 6))
@@ -765,7 +765,7 @@ timeline_popover_draw :: proc(a: ^App) {
 	_ = interact(a, id_of("timeline.popover"), panel)
 	body := rect_inset(panel, pad, pad)
 	scroll_id := id_of("timeline.popover.scroll")
-	origin := scroll_begin(a, scroll_id, &tl.popover_scroll, body)
+	origin := scroll_begin(a, &tl.popover_scroll, body)
 	tl.group_hover_row = -1
 	chosen: i64
 	has_choice := false

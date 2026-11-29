@@ -78,7 +78,7 @@ run_tray :: proc(t: ^testing.T, root: string) {
 	// Started hidden in the tray, with its menu.
 	testing.expect(t, a.desktop.record.tray_shown, "no tray icon")
 	testing.expect_value(t, a.desktop.record.tray_tooltip, "Clipmos")
-	testing.expect(t, a.tray.hidden, "the window is not hidden in the tray")
+	testing.expect(t, !app.tray_drawable(a), "the window is not hidden in the tray")
 	testing.expect(t, !platform.window_is_focused(&a.desktop, a.window), "the hidden window has focus")
 	titles := [?]string{"Open Clipmos", "Auto-Record: On", "", "Quit"}
 	if testing.expect_value(t, len(a.desktop.record.tray_menu), len(titles)) {
@@ -91,19 +91,19 @@ run_tray :: proc(t: ^testing.T, root: string) {
 	// A click on the icon shows and focuses the window.
 	app.app_event(a, platform.Tray_Event{})
 	pump(a, 2)
-	testing.expect(t, !a.tray.hidden, "the icon click left the window hidden")
+	testing.expect(t, app.tray_drawable(a), "the icon click left the window hidden")
 	testing.expect(t, platform.window_is_focused(&a.desktop, a.window), "the shown window has no focus")
 
 	// Closing hides it again and Clipmos keeps running.
 	app.app_event(a, platform.Close_Request_Event{a.window})
 	pump(a, 2)
 	testing.expect(t, host.running(a.run), "closing quit Clipmos")
-	testing.expect(t, a.tray.hidden, "closing did not hide the window in the tray")
+	testing.expect(t, !app.tray_drawable(a), "closing did not hide the window in the tray")
 	testing.expect(t, !platform.window_is_focused(&a.desktop, a.window), "the hidden window has focus")
 
 	// Open Clipmos shows it.
 	app.app_event(a, platform.Tray_Menu_Event{menu_id(a, "Open Clipmos")})
-	testing.expect(t, !a.tray.hidden, "Open Clipmos left the window hidden")
+	testing.expect(t, app.tray_drawable(a), "Open Clipmos left the window hidden")
 	focused := platform.window_is_focused(&a.desktop, a.window)
 	testing.expect(t, focused, "Open Clipmos did not focus the window")
 
@@ -116,7 +116,7 @@ run_tray :: proc(t: ^testing.T, root: string) {
 	// A second launch asks the primary to show itself; hidden in the tray, it comes back.
 	app.app_event(a, platform.Close_Request_Event{a.window})
 	app.app_event(a, platform.Activate_Request_Event{})
-	testing.expect(t, !a.tray.hidden, "a second launch left the window hidden")
+	testing.expect(t, app.tray_drawable(a), "a second launch left the window hidden")
 
 	// Quit ends the loop.
 	app.app_event(a, platform.Tray_Menu_Event{menu_id(a, "Quit")})
@@ -143,7 +143,7 @@ run_tray_off :: proc(t: ^testing.T, root: string) {
 
 	// Without the tray, --minimized leaves the window minimized on the taskbar.
 	testing.expect(t, !a.desktop.record.tray_shown, "a tray icon with the tray turned off")
-	testing.expect(t, !a.tray.hidden, "the window is hidden in a tray that is off")
+	testing.expect(t, app.tray_drawable(a), "the window is hidden in a tray that is off")
 	testing.expect_value(t, a.width, 0)
 
 	// Turning the tray on adds the icon on the next turn; turning it off removes it.

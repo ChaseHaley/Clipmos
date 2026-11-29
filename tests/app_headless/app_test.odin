@@ -161,12 +161,23 @@ run_scenario :: proc(t: ^testing.T, root, media: string, scenario: Scenario) {
 		app.settings_open(a)
 		settings_typing(t, a, name)
 	case .Confirm:
-		app.confirm_open(
-			a,
-			"Delete all completed segments and events in your rolling buffer? (Saved clips are untouched.)",
-			"Clear Buffer",
-			app.Confirm_Clear_Buffer{},
-		)
+		// Escape declines a question and Enter accepts one; the capture shows a third one asking.
+		message :=
+			"Delete all completed segments and events in your rolling buffer? (Saved clips are untouched.)"
+		answers := [?]struct {
+			key:      input.Key,
+			accepted: bool,
+		}{{.Escape, false}, {.Enter, true}}
+		for want in answers {
+			question := app.confirm_open(a, message, "Clear Buffer", destructive = true)
+			testing.expectf(t, app.modal_open(a), "%s: the question is not modal", name)
+			app.app_event(a, input.Key_Event{window = a.window, key = want.key, pressed = true})
+			pump(a, 2, nil)
+			answered, accepted := app.confirm_answer(a, &question)
+			testing.expectf(t, answered && accepted == want.accepted, "%s: %v answered %v", name, want.key, accepted)
+			testing.expectf(t, !app.modal_open(a), "%s: the answered question is still modal", name)
+		}
+		_ = app.confirm_open(a, message, "Clear Buffer", destructive = true)
 	case .Buffer_Loaded, .Timeline_Menu, .Zoomed, .Fullscreen, .Timeline_Dense, .Session_Zoom, .Event_Filter,
 	     .Frame_Key_Hold, .Timeline_Thumbnail, .Event_Ribbon, .Dock_Narrow, .Clip_Marks:
 		if !load_scene(t, a, media) {return}

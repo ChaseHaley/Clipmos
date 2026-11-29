@@ -295,7 +295,7 @@ library_progress_draw :: proc(a: ^App, r: Rect) {
 	stage := a.jobs.stage if a.jobs.stage != "" else "Downloading..."
 	text(a, cut_top(&row, row.height - dp(a, 8)), stage, .Small, pal.muted)
 	bar := Rect{row.x, row.y + dp(a, 2), row.width, dp(a, 4)}
-	fill(a, bar, pal.surface_raised, ui.pill_radius(bar))
+	fill(a, bar, pal.card, ui.pill_radius(bar))
 	done := bar
 	done.width *= f32(clamp(a.jobs.fraction, 0, 1))
 	if done.width > 0 {accent_bar(a, done, pal.accent, ui.pill_radius(done))}
@@ -310,7 +310,7 @@ library_list_draw :: proc(a: ^App, r: Rect) {
 	radius := ui.RADIUS_CONTROL * a.scale
 	use, remove := -1, -1
 	scroll_id := id_of("library.scroll")
-	y := scroll_begin(a, scroll_id, &lib.scroll, r)
+	y := scroll_begin(a, &lib.scroll, r)
 	for item, i in a.library {
 		row := Rect{r.x, y + f32(i) * row_h, r.width, row_h}
 		if row.y + row.height <= r.y || row.y >= r.y + r.height {continue}
@@ -328,7 +328,7 @@ library_list_draw :: proc(a: ^App, r: Rect) {
 		if active {
 			fill(a, row, pal.selection, radius)
 		} else if it.hovered {
-			fill(a, row, pal.surface_raised, radius)
+			fill(a, row, pal.card, radius)
 		}
 		tooltip_set(a, id_of(item.serve_name), visible, item.filename)
 

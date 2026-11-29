@@ -26,8 +26,8 @@ shortcuts_frame :: proc(a: ^App) {
 			timeline_menu_close(a)
 		case a.export_quality.open:
 			a.export_quality.open = false
-		case a.topbar.menu_open:
-			a.topbar.menu_open = false
+		case a.ui.popup != 0:
+			popup_close(a)
 		case app_fullscreen(a):
 			app_toggle_fullscreen(a)
 		case viewer_previewing(a):

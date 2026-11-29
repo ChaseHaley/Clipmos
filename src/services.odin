@@ -198,8 +198,6 @@ services_poll :: proc(a: ^App) {
 		clear(&s.gsi_batch)
 	}
 	services_install_poll(a)
-	obs_setup_poll(a)
-	settings_poll(a)
 
 	if s.sessions_dirty {services_rebuild_sessions(a, now)}
 	if now >= s.clips_at {

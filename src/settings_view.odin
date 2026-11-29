@@ -84,6 +84,7 @@ settings_open :: proc(a: ^App) {
 	ui.motion_target(&s.accent_slide, 1 if s.draft.glass_accent == .Aurora else 0, 0, .Decelerate, false)
 	s.scroll = {}
 	s.open = true
+	modal_enter(a, SETTINGS_MODAL)
 	focus_clear(a)
 	a.dirty = true
 }
@@ -109,6 +110,9 @@ settings_config_changed :: proc(a: ^App, old: ^config.Config) {
 	}
 	a.dirty = true
 }
+// The settings panel's modal surface.
+@(private = "file")
+SETTINGS_MODAL :: Id(0x7365_7474_696e_6773)
 
 // Puts the path a Browse dialog chose into its field once the dialog closes (none = cancelled).
 settings_poll :: proc(a: ^App) {
@@ -134,6 +138,8 @@ save keeps the panel open with the draft.
 settings_draw :: proc(a: ^App) {
 	s := &a.settings
 	if !s.open {return}
+	modal_begin(a, SETTINGS_MODAL)
+	defer modal_end(a)
 	pal := palette(a)
 	window := Rect{0, 0, f32(a.width), f32(a.height)}
 	layer_push(a, window)
@@ -257,7 +263,7 @@ settings_form :: proc(a: ^App, r: Rect, submit: ^bool) {
 	s := &a.settings
 	scroll_id := id_of("settings.scroll")
 	pad_y := dp(a, SETTINGS_PAD_Y)
-	origin := scroll_begin(a, scroll_id, &s.scroll, r)
+	origin := scroll_begin(a, &s.scroll, r)
 	pad_x := dp(a, SETTINGS_PAD_X)
 	f := Settings_Form{r.x + pad_x, origin + pad_y, r.width - 2 * pad_x, dp(a, SETTINGS_GRID_GAP), 0}
 	field_h := settings_field_h(a)
@@ -656,6 +662,7 @@ settings_close :: proc(a: ^App) {
 	}
 	s.open = false
 	config.config_destroy(&s.draft)
+	modal_leave(a, SETTINGS_MODAL)
 	games_menu_close(&s.games_menu)
 	focus_clear(a)
 	a.dirty = true
