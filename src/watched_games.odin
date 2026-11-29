@@ -99,7 +99,7 @@ games_menu_draw :: proc(a: ^App) {
 		text(a, rect_inset(list, dp(a, 8), 0), "No running apps found", .Small, pal.muted)
 	} else {
 		list_id := id_of("settings.games_menu.list")
-		origin := scroll_begin(a, list_id, &m.scroll, list)
+		origin := scroll_begin(a, &m.scroll, list)
 		for name, i in m.choices {
 			row := Rect{list.x, origin + f32(i) * row_h, list.width, row_h}
 			if games_menu_row(a, id_of("settings.games_menu.running", i), row, name, "") {chosen = name}

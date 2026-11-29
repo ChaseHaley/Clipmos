@@ -13,9 +13,9 @@ import "cosmos:render"
 import app "../../src"
 
 // Clipmos on the headless platform and WARP, on temporary folders without the recorder or the GSI server: the
-// brand button opens the app menu, Escape and a second click close it, its Update says a test build is not
-// installed and starts nothing, and its Restart and Quit end the loop as a restart and a quit. The open menu
-// is captured to build/test/captures/topbar_menu.png for review.
+// brand button opens the app menu, and a second click, Escape, a press elsewhere or Settings opening closes it;
+// its Update says a test build is not installed and starts nothing, and its Restart and Quit end the loop as
+// a restart and a quit. The open menu is captured to build/test/captures/topbar_menu.png for review.
 
 @(private = "file")
 CAPTURES :: "build/test/captures"
@@ -43,38 +43,67 @@ run_menu :: proc(t: ^testing.T, root: string) {
 	defer app.app_destroy(a)
 	if !testing.expect(t, started, "Clipmos did not start") {return}
 	pump(a, 3)
-	brand := a.topbar.menu_anchor
-	if !testing.expect(t, brand.width > 0, "the brand button was not drawn") {return}
-	brand_at := [2]f32{brand.x + brand.width / 2, brand.y + brand.height / 2}
+	brand_id := app.id_of("topbar.brand")
+	brand, drawn := control_rect(a, brand_id)
+	if !testing.expect(t, drawn, "the brand button was not drawn") {return}
+	brand_at := centre(brand)
 
-	// A click opens the menu, a second closes it, and Escape closes it too.
+	// A click opens the menu; a second click, Escape, a press elsewhere and Settings opening close it.
 	click(a, brand_at)
-	testing.expect(t, a.topbar.menu_open, "a click on the brand did not open the menu")
+	testing.expect(t, app.popup_is_open(a, brand_id), "a click on the brand did not open the menu")
 	capture(t, a, "topbar_menu")
 	click(a, brand_at)
-	testing.expect(t, !a.topbar.menu_open, "a second click on the brand did not close the menu")
+	testing.expect(t, !app.popup_is_open(a, brand_id), "a second click on the brand did not close the menu")
 	click(a, brand_at)
 	key(a, .Escape)
-	testing.expect(t, !a.topbar.menu_open, "Escape did not close the menu")
-
-	// The rows sit under the brand: Update, Restart, then Quit. A test build has no update.ps1 beside it.
-	pad, row_h := app.dp(a, 5), app.dp(a, 26)
-	first_row := brand.y + brand.height + app.dp(a, 4) + pad + row_h / 2
+	testing.expect(t, !app.popup_is_open(a, brand_id), "Escape did not close the menu")
 	click(a, brand_at)
-	click(a, {brand.x + brand.width / 2, first_row})
+	// The window's bottom-left corner, in the gap around the islands, holds no control.
+	click(a, {2, f32(a.height) - 2})
+	testing.expect(t, !app.popup_is_open(a, brand_id), "a press elsewhere did not close the menu")
+	click(a, brand_at)
+	app.settings_open(a)
+	pump(a, 2)
+	testing.expect(t, !app.popup_is_open(a, brand_id), "Settings opening did not close the menu")
+	key(a, .Escape)
+	testing.expect(t, !app.modal_open(a), "Escape did not close Settings")
+
+	// Update, Restart, then Quit. A test build has no update.ps1 beside it.
+	choose(t, a, brand_at, 0)
 	testing.expect_value(t, a.overlays.toast_text, "Only an installed Clipmos updates itself")
 	testing.expect(t, a.update.run == nil, "Update started an updater in a build that is not installed")
 	testing.expect_value(t, a.run, host.Run.Running)
 
-	click(a, brand_at)
-	click(a, {brand.x + brand.width / 2, first_row + row_h})
+	choose(t, a, brand_at, 1)
 	testing.expect_value(t, a.run, host.Run.Restart)
-	testing.expect(t, !a.topbar.menu_open, "Restart left the menu open")
+	testing.expect(t, !app.popup_is_open(a, brand_id), "Restart left the menu open")
 
 	a.run = .Running
-	click(a, brand_at)
-	click(a, {brand.x + brand.width / 2, first_row + 2 * row_h})
+	choose(t, a, brand_at, 2)
 	testing.expect_value(t, a.run, host.Run.Quit)
+}
+
+// Opens the brand menu at `brand_at` and clicks its row `row`.
+@(private = "file")
+choose :: proc(t: ^testing.T, a: ^app.App, brand_at: [2]f32, row: int) {
+	click(a, brand_at)
+	item, drawn := control_rect(a, app.id_of("topbar.menu.item", row))
+	if !testing.expectf(t, drawn, "the menu's row %d was not drawn", row) {return}
+	click(a, centre(item))
+}
+
+// Where the last frame drew control `id`.
+@(private = "file")
+control_rect :: proc(a: ^app.App, id: app.Id) -> (r: app.Rect, found: bool) {
+	for region in a.ui.regions {
+		if region.id == id {return region.rect, true}
+	}
+	return
+}
+
+@(private = "file")
+centre :: proc(r: app.Rect) -> [2]f32 {
+	return {r.x + r.width / 2, r.y + r.height / 2}
 }
 
 @(private = "file")

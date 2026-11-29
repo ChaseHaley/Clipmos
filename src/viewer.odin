@@ -144,10 +144,9 @@ Viewer :: struct {
 	// counted from while the playhead leads up to it.
 	event_ms:           i64,
 	has_event:          bool,
-	// Whether the pointer was on the bare video (no control or popup over it) at the last viewer_draw, and
-	// when it last moved: resting there for config.cursor_hide_ms hides it (viewer_cursor_hidden).
+	// Whether the pointer was on the bare video (no control or popup over it) at the last viewer_draw:
+	// resting there (Ui.pointer_moved) for config.cursor_hide_ms hides it (viewer_cursor_hidden).
 	hovered:            bool,
-	pointer_moved_at:   time.Tick,
 	// Play clip is playing the clip range: playback pauses at its end. Any seek or play change ends it.
 	playing_clip:       bool,
 }
@@ -413,22 +412,17 @@ viewer_draw :: proc(a: ^App, slot: Rect) {
 	}
 }
 
-// Notes pointer movement, which brings a hidden cursor back.
-viewer_pointer_moved :: proc(a: ^App) {
-	a.viewer.pointer_moved_at = host.clock_now(&a.clock)
-}
-
 // Whether the cursor hides now: it has rested on the video for the Hide Cursor setting.
 viewer_cursor_hidden :: proc(a: ^App) -> bool {
 	delay, ok := viewer_cursor_delay(a)
-	return ok && time.tick_diff(a.viewer.pointer_moved_at, a.ui.now) >= delay
+	return ok && time.tick_diff(a.ui.pointer_moved, a.ui.now) >= delay
 }
 
 // When the resting cursor hides, so the loop wakes for it with nothing else to do.
 viewer_cursor_deadline :: proc(a: ^App) -> (deadline: time.Tick, found: bool) {
 	delay := viewer_cursor_delay(a) or_return
 	if viewer_cursor_hidden(a) {return}
-	return time.tick_add(a.viewer.pointer_moved_at, delay), true
+	return time.tick_add(a.ui.pointer_moved, delay), true
 }
 
 // How long the pointer must rest before it hides, windowed or fullscreen. Not ok when it never hides: the

@@ -20,7 +20,6 @@ import "clipmos:timeline"
 import "cosmos:font"
 import "cosmos:glyphs"
 import "cosmos:host"
-import "cosmos:input"
 import "cosmos:platform"
 import "cosmos:render"
 import "cosmos:ui"
@@ -37,20 +36,6 @@ HEARTBEAT :: time.Second
 @(private = "file")
 MONO_FAMILIES :: [?]string{"Cascadia Mono", "Consolas", "Courier New"}
 
-// The layout, in DIPs (spec-buffer-ui 2); fullscreen.odin lays its overlay panels out with the same sizes.
-@(private = "file")
-TOPBAR_HEIGHT :: 38
-@(private)
-LEFT_RAIL_WIDTH :: 204
-@(private)
-RIGHT_RAIL_WIDTH :: 276
-@(private)
-CENTER_PADDING_X :: 10
-@(private)
-CENTER_PADDING_Y :: 8
-@(private)
-DOCK_HEIGHT :: 128
-
 main :: proc() {
 	context.logger = log.create_console_logger(.Info)
 	args, args_ok := startup.parse_args(os.args[1:])
@@ -65,6 +50,7 @@ main :: proc() {
 	a: App
 	options := App_Options {
 		services  = true,
+		app_id    = APP_ID,
 		minimized = args.minimized,
 	}
 	if args.data_dir != "" {options.paths = config.paths_at(args.data_dir, args.videos_dir)}
@@ -99,9 +85,10 @@ app_relaunch :: proc(args: startup.Args) {
 }
 
 // The single-instance app id. The headless platform holds the same named mutex as a windowed run, so a
-// headless test sharing the id would keep the owner's Clipmos from starting while it runs; test builds take
-// one of their own.
-APP_ID :: "Clipmos.Headless" when platform.HEADLESS else "Clipmos"
+// headless test sharing the id would keep the owner's Clipmos from starting while it runs; tests take
+// TEST_APP_ID.
+APP_ID :: "Clipmos"
+TEST_APP_ID :: "Clipmos.Headless"
 
 // Starts Clipmos: the window, hidden until its first frame; the user's data and every area, while the
 // graphics device and the system fonts are made on threads of their own (App_Preload); then the surface, the
@@ -114,7 +101,8 @@ app_init :: proc(a: ^App, driver: render.Driver, options: App_Options) -> bool {
 	a.paths = options.paths
 	a.options.paths = {}
 	if a.paths.data_dir == "" {a.paths = config.paths_resolve()}
-	if platform.init(&a.desktop, APP_ID) != .Primary {return false}
+	app_id := options.app_id if options.app_id != "" else TEST_APP_ID
+	if platform.init(&a.desktop, app_id) != .Primary {return false}
 	// Logging goes to the log file from here on, also on the threads started below, which inherit it.
 	a.telemetry.logger = telemetry_logger(a.paths, true)
 	context.logger = a.telemetry.logger
@@ -157,22 +145,22 @@ app_init :: proc(a: ^App, driver: render.Driver, options: App_Options) -> bool {
 	a.loaded = true
 	event_filter_load(a)
 
-	overlays_init(a)
-	jobs_init(a)
-	waveform_init(a)
-	// The recorder scans the buffer at once, so the first frame usually shows it.
-	services_init(a)
+	// The areas start here, on their zero value, and app_destroy stops them in the reverse order, those that
+	// need no start too.
 	viewer_init(a)
 	timeline_init(a)
 	rails_init(a)
-	topbar_init(a)
-	settings_init(a)
 	editor_init(a)
+	waveform_init(a)
+	jobs_init(a)
+	// The recorder scans the buffer at once, so the first frame usually shows it.
+	services_init(a)
 	a.started = true
 	telemetry_start(a)
 	services_refresh_clips(a)
+	tray_sync(a, host.clock_now(&a.clock))
 	// With `--minimized` the window stays hidden in the tray, or minimized, and never draws until opened.
-	tray_start(a)
+	if a.options.minimized && !tray_hide(a) {app_show(a, minimized = true)}
 
 	app_preload_end(a, &preload)
 	if preload.device_error != .None || preload.fonts_error != .None {return false}
@@ -288,7 +276,6 @@ app_destroy :: proc(a: ^App) {
 		waveform_destroy(a)
 		editor_destroy(a)
 		settings_destroy(a)
-		topbar_destroy(a)
 		rails_destroy(a)
 		timeline_destroy(a)
 		thumbnail_destroy(a)
@@ -342,23 +329,34 @@ app_set_mode :: proc(a: ^App, mode: View_Mode) {
 
 // Whether anything on screen moves without input, so the loop keeps drawing at the display's pace.
 app_animating :: proc(a: ^App) -> bool {
-	return viewer_wants_frames(a) || thumbnail_wants_frames(a) || editor_wants_frames(a) || ui_animating(a) ||
+	return viewer_wants_frames(a) || thumbnail_wants_frames(a) || editor_wants_frames(a) || a.ui.animating ||
 		jobs_busy(a)
 }
 
-// Sleeps until an OS event, a worker's wake, the swap chain's room for a wanted frame or the next timer:
-// the tooltip, the caret, the toast, the resting cursor's hide over the video, a fullscreen flash's end and
-// the heartbeat.
+// The next moment something changes without input: the tooltip, the caret, the toast, the resting cursor's
+// hide over the video, a fullscreen flash's end, the tray icon's retry and the heartbeat.
+@(private = "file")
+app_deadline :: proc(a: ^App) -> (deadline: time.Tick) {
+	timers := [?]proc(a: ^App) -> (time.Tick, bool) {
+		ui_deadline,
+		overlays_deadline,
+		viewer_cursor_deadline,
+		fullscreen_flash_deadline,
+		tray_deadline,
+	}
+	deadline = a.heartbeat
+	for timer in timers {
+		if t, ok := timer(a); ok && time.tick_diff(t, deadline) < 0 {deadline = t}
+	}
+	return
+}
+
+// Sleeps until an OS event, a worker's wake, the swap chain's room for a wanted frame or the next timer.
 app_wait :: proc(a: ^App) {
 	waits: host.Frame_Waits
-	drawable := a.width > 0 && a.height > 0 && !a.tray.hidden
+	drawable := a.width > 0 && a.height > 0 && tray_drawable(a)
 	host.frame_waits_add(&waits, a.surface, drawable, a.dirty, app_animating(a))
-	deadline, found := ui_deadline(a)
-	if t, ok := overlays_deadline(a); ok {deadline, found = host.earliest(deadline, found, t)}
-	if t, ok := viewer_cursor_deadline(a); ok {deadline, found = host.earliest(deadline, found, t)}
-	if t, ok := fullscreen_flash_deadline(a); ok {deadline, found = host.earliest(deadline, found, t)}
-	deadline, found = host.earliest(deadline, found, a.heartbeat)
-	timeout := host.frame_wait_ms(waits, deadline, found, host.clock_now(&a.clock))
+	timeout := host.frame_wait_ms(waits, app_deadline(a), true, host.clock_now(&a.clock))
 	if host.frame_wait(&a.desktop, &waits, timeout) != .None {log.error("waiting for events failed")}
 }
 
@@ -367,28 +365,27 @@ app_wait :: proc(a: ^App) {
 @(private = "file")
 MODAL_FRAME_WAIT_MS :: 20
 
-// One turn of the loop: OS events, timers, the services' and players' news, then a frame when something
-// changed or moves. `wait_frames` waits for the swap chain's room, as a tick inside Windows' size/move loop
-// must; the main loop already waited in app_wait.
+// One turn of the loop: OS events, timers, every area's news, then a frame when something changed or moves.
+// `wait_frames` waits for the swap chain's room, as a tick inside Windows' size/move loop must; the main
+// loop already waited in app_wait.
 app_tick :: proc(a: ^App, wait_frames := false) {
 	polled, _ := platform.poll_events(&a.desktop)
 	for event in polled {app_event(a, event)}
 	now := host.clock_now(&a.clock)
+	if time.tick_diff(app_deadline(a), now) >= 0 {a.dirty = true}
+	if time.tick_diff(a.heartbeat, now) >= 0 {a.heartbeat = time.tick_add(now, HEARTBEAT)}
 	if ui_tick(a, now) {a.dirty = true}
 	if overlays_tick(a, now) {a.dirty = true}
-	if t, ok := viewer_cursor_deadline(a); ok && time.tick_diff(t, now) >= 0 {a.dirty = true}
-	if t, ok := fullscreen_flash_deadline(a); ok && time.tick_diff(t, now) >= 0 {a.dirty = true}
-	if time.tick_diff(a.heartbeat, now) >= 0 {
-		a.dirty = true
-		a.heartbeat = time.tick_add(now, HEARTBEAT)
-	}
 	services_poll(a)
+	obs_setup_poll(a)
+	settings_poll(a)
 	jobs_poll(a)
 	update_poll(a)
 	waveform_poll(a)
 	viewer_poll(a)
 	thumbnail_poll(a)
 	editor_poll(a)
+	library_poll(a)
 	history_poll(a)
 	tray_sync(a, now)
 	_, settle_error := host.surface_settle(&a.surface, a.device, platform.window_sizing(&a.desktop, a.window))
@@ -439,9 +436,6 @@ app_event :: proc(a: ^App, event: platform.Event) {
 			log.error("loading the interface font at the new DPI failed")
 		}
 		ui_styles_rebuild(a)
-	case input.Mouse_Move_Event:
-		viewer_pointer_moved(a)
-		ui_event(a, event)
 	case:
 		ui_event(a, event)
 	}
@@ -450,7 +444,7 @@ app_event :: proc(a: ^App, event: platform.Event) {
 // Whether the window can draw, making a missing surface first; a lost device is made again.
 @(private = "file")
 app_surface_ready :: proc(a: ^App) -> bool {
-	if a.width <= 0 || a.height <= 0 || a.tray.hidden {return false}
+	if a.width <= 0 || a.height <= 0 || !tray_drawable(a) {return false}
 	switch _ in a.surface {
 	case ^render.Surface:
 		return true
@@ -535,6 +529,7 @@ app_frame :: proc(a: ^App, wait := false) {
 	shortcuts_frame(a)
 	fullscreen_update(a)
 	built := host.frame_build(&a.list, a.device, a, app_build)
+	// Over the bare video the resting cursor hides, whatever the widget layer chose.
 	if viewer_cursor_hidden(a) {a.ui.cursor = .Hidden}
 	ui_frame_end(a)
 	if !built {
@@ -555,15 +550,37 @@ app_frame :: proc(a: ^App, wait := false) {
 }
 
 // Shows the window once its first frame is on it, so it never appears blank, and brings it to the front as
-// a newly started app may. One more frame follows, presented while the window is visible.
-@(private = "file")
-app_show :: proc(a: ^App) {
+// a newly started app may. One more frame follows, presented while the window is visible. Started
+// `minimized` with no tray icon, the window goes to the taskbar instead, before any frame.
+app_show :: proc(a: ^App, minimized := false) {
 	a.shown = true
-	if a.options.hidden {return}
+	if minimized {
+		platform.window_caption_action(&a.desktop, a.window, .Minimize)
+		return
+	}
 	if platform.window_show_inactive(&a.desktop, a.window) != .None {return}
 	_ = platform.window_focus(&a.desktop, a.window)
 	a.dirty = true
 }
+
+// The window's islands, in DIPs (spec-buffer-ui 2): the gap around and between them, the topbar's height,
+// the rails' widths, the dock's height and the share of the right rail that its Editor Clips island takes.
+// Fullscreen lays its panels out with the same sizes.
+ISLAND_GAP :: 10
+@(private = "file")
+TOPBAR_HEIGHT :: 38
+LEFT_RAIL_WIDTH :: 204
+RIGHT_RAIL_WIDTH :: 276
+DOCK_HEIGHT :: 128
+RIGHT_RAIL_MONTAGE_SHARE :: 1.0 / 3
+// The smallest centre column and video the Buffer view lays out without overlap, and the smallest client
+// area that leaves them, in DIPs (spec-buffer-ui 2.5).
+@(private = "file")
+CENTER_MIN_WIDTH :: 600
+@(private = "file")
+VIDEO_MIN_HEIGHT :: 434
+WINDOW_MIN_WIDTH :: 4 * ISLAND_GAP + LEFT_RAIL_WIDTH + CENTER_MIN_WIDTH + RIGHT_RAIL_WIDTH
+WINDOW_MIN_HEIGHT :: 4 * ISLAND_GAP + TOPBAR_HEIGHT + VIDEO_MIN_HEIGHT + DOCK_HEIGHT
 
 // Where the window's floating islands go this frame, in pixels.
 @(private = "file")
@@ -587,30 +604,37 @@ app_layout :: proc(a: ^App) -> (l: App_Layout) {
 	_ = cut_left(&rest, gap)
 	right := cut_right(&rest, dp(a, RIGHT_RAIL_WIDTH))
 	_ = cut_right(&rest, gap)
-	montage_h := math.round((right.height - gap) * RIGHT_RAIL_MONTAGE_SHARE)
-	l.right_montage = cut_top(&right, montage_h)
-	_ = cut_top(&right, gap)
-	l.right_lists = right
+	l.right_montage, l.right_lists = right_rail_split(right, gap)
 	l.dock = cut_bottom(&rest, dp(a, DOCK_HEIGHT))
 	_ = cut_bottom(&rest, gap)
 	l.video = rest
 	return
 }
 
+// Splits the right rail `r` into the Editor Clips island over the Events / Clips island, `gap` apart: the
+// first takes RIGHT_RAIL_MONTAGE_SHARE of the room, or `montage_max` when that is less.
+right_rail_split :: proc(r: Rect, gap: f32, montage_max: f32 = math.F32_MAX) -> (montage, lists: Rect) {
+	lists = r
+	montage = cut_top(&lists, min(math.round((r.height - gap) * RIGHT_RAIL_MONTAGE_SHARE), montage_max))
+	_ = cut_top(&lists, gap)
+	return
+}
+
 // The draw list of one frame, built in drawing order: the topbar, the mode's view, then the floating
-// surfaces over everything. An atlas reset builds it again; the widget layer then redraws without acting
-// on the input twice. Fullscreen Buffer has no topbar: the video fills the window under its panels.
+// surfaces over everything, the modal ones last. An atlas reset builds it again; the widget layer then
+// redraws without acting on the input twice. Fullscreen Buffer has no topbar: the video fills the window
+// under its panels.
 @(private = "file")
 app_build :: proc(a: ^App) {
 	accent_update(a)
 	ui_build_begin(a)
-	toast_area_set(a, {})
 	full := Rect{0, 0, f32(a.width), f32(a.height)}
 	if render.push_layer(&a.list, full) != .None {return}
+	toast_area: Rect
 	if a.mode == .Buffer && a.fullscreen.on {
-		fullscreen_draw(a, full)
+		toast_area = fullscreen_draw(a, full)
 	} else {
-		app_build_windowed(a, full)
+		toast_area = app_build_windowed(a, full)
 	}
 	layer_push(a, full)
 	thumbnail_draw(a)
@@ -618,61 +642,32 @@ app_build :: proc(a: ^App) {
 	export_quality_popup_draw(a)
 	topbar_menu_draw(a)
 	layer_pop(a)
-	a.ui.in_modal = true
 	settings_draw(a)
-	overlays_draw(a)
+	overlays_draw(a, toast_area)
 }
 
 // The windowed views: the ambient video glow behind the window, then the floating glass topbar pills and
-// workspace islands.
+// workspace islands. Returns where a toast covers no controls.
 @(private = "file")
-app_build_windowed :: proc(a: ^App, full: Rect) {
+app_build_windowed :: proc(a: ^App, full: Rect) -> (toast_area: Rect) {
 	l := app_layout(a)
-	p := palette(a)
 	glass_backdrop(a, full)
 	topbar_draw(a, l.topbar)
 	switch a.mode {
 	case .Buffer:
-		{
-			raised := p.surface_raised
-			p.surface_raised = color_alpha(p.text, GLASS_CARD_ALPHA)
-			defer p.surface_raised = raised
-			glass_island(a, l.left)
-			left_rail_content(a, l.left)
-		}
+		glass_island(a, l.left)
+		left_rail_content(a, l.left)
 		viewer_draw(a, l.video)
-		toast_area_set(a, l.video)
-		{
-			track := p.track
-			p.track = GLASS_TRACK
-			defer p.track = track
-			glass_island(a, l.dock)
-			dock_content(a, l.dock)
-		}
-		{
-			raised := p.surface_raised
-			p.surface_raised = color_alpha(p.text, GLASS_CARD_ALPHA)
-			defer p.surface_raised = raised
-			glass_island(a, l.right_montage)
-			glass_island(a, l.right_lists)
-			right_rail_montage(a, l.right_montage)
-			right_rail_lists(a, l.right_lists)
-		}
+		glass_island(a, l.dock)
+		dock_content(a, l.dock)
+		glass_island(a, l.right_montage)
+		glass_island(a, l.right_lists)
+		right_rail_montage(a, l.right_montage)
+		right_rail_lists(a, l.right_lists)
 		event_ribbon_draw(a, a.viewer.box, a.viewer.box.y + a.viewer.box.height)
+		return event_ribbon_toast_area(a, l.video)
 	case .Editor:
-		editor_draw(a, l.body)
-		toast_area_set(a, app_editor_toast_area(a, l.body))
+		return editor_draw(a, l.body)
 	}
-}
-
-// The Editor's preview column above its transport row, laid out as editor_draw lays out its body; the
-// empty Editor (no parts) has no controls at its bottom, so the whole body.
-@(private = "file")
-app_editor_toast_area :: proc(a: ^App, body: Rect) -> Rect {
-	if len(a.montage.parts) == 0 {return body}
-	inner := body
-	gap := dp(a, ISLAND_GAP)
-	_ = cut_bottom(&inner, editor_timeline_h(a, body.height) + gap + dp(a, EDITOR_TRANSPORT_H) + gap)
-	_ = cut_right(&inner, dp(a, EDITOR_INSPECTOR_W) + gap)
-	return inner
+	return full
 }

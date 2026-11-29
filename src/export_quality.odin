@@ -39,7 +39,7 @@ export_quality_toggle :: proc(a: ^App, source: Export_Source, target: Export_Tar
 		return
 	}
 	timeline_menu_close(a)
-	a.topbar.menu_open = false
+	popup_close(a)
 	q.open, q.source, q.target = true, source, target
 	q.sizes = jobs_export_sizes(a, source)
 	q.limit = jobs_copy_limit(a) if target == .Copy else 0

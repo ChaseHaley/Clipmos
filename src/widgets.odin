@@ -133,24 +133,26 @@ format_bytes :: proc(bytes: i64, allocator := context.temp_allocator) -> string 
 }
 
 // The semantic colours the views draw with, taken from the family theme's roles and the accent style
-// (accent_update). `track` is the timeline viewport's background: the pane colour, except on fullscreen's
-// glass. `event_accent` is the theme's own accent, which some event colours mix in whatever the style.
+// (accent_update). `card` is a card on a glass island and `glass_track` a groove sunk into one; with the
+// Opaque style they are the theme's raised surface and window colour. `event_accent` is the theme's own
+// accent, which some event colours mix in whatever the style.
 Palette :: struct {
-	window, surface, surface_raised, text, muted, faint, accent, accent_text, border, selection: [4]f32,
-	success, warning, danger, info, scrim, video_bg, track, event_accent:                        [4]f32,
+	window, surface, surface_raised, card, text, muted, faint, accent, accent_text, border, selection: [4]f32,
+	success, warning, danger, info, scrim, video_bg, glass_track, event_accent:                        [4]f32,
 }
 
 palette :: proc(a: ^App) -> ^Palette {
 	return &a.colors
 }
 
-// Maps the theme's roles onto the palette: the rails sit on the pane colour, cards and dialogs on the
-// surface colour; video letterboxing is always black.
-palette_from :: proc(t: ui.Theme) -> Palette {
+// Maps the theme's roles onto the palette: the rails sit on the pane colour, dialogs on the surface colour;
+// video letterboxing is always black.
+palette_from :: proc(t: ui.Theme, opaque: bool) -> Palette {
 	return {
 		window = t.window,
 		surface = t.pane,
 		surface_raised = t.surface,
+		card = t.surface if opaque else color_alpha(t.text, GLASS_CARD_ALPHA),
 		text = t.text,
 		muted = t.muted,
 		faint = t.faint,
@@ -164,7 +166,7 @@ palette_from :: proc(t: ui.Theme) -> Palette {
 		info = t.info,
 		scrim = t.scrim,
 		video_bg = {0, 0, 0, 1},
-		track = t.pane,
+		glass_track = t.window if opaque else GLASS_TRACK,
 	}
 }
 
@@ -216,6 +218,12 @@ layer_pop :: proc(a: ^App) {
 		u.clip_depth -= 1
 		_ = render.clip_pop(&a.list, scope)
 	}
+}
+
+// Starts a new layer on the current clip, over everything drawn so far: after a backdrop blur or a shaped
+// clip of the render layer, what follows draws on the widget layer's clip again.
+layer_resume :: proc(a: ^App) {
+	_ = render.push_layer(&a.list, a.ui.clips[a.ui.clip_depth])
 }
 
 // What text looks like. Caption is the section-heading weight; Mono sets timecodes in the monospaced family
@@ -364,10 +372,11 @@ Ui_Tooltip :: struct {
 
 // The widget layer's state: the input gathered since the last frame, the pointer's owners and the focus.
 Ui :: struct {
-	// The pointer in window pixels, the modifiers held, and the buttons held, pressed and released since the
-	// last frame. Views may read these without consuming anything.
+	// The pointer in window pixels and when it last moved, the modifiers held, and the buttons held, pressed
+	// and released since the last frame. Views may read these without consuming anything.
 	pointer:        [2]f32,
 	pointer_inside: bool,
+	pointer_moved:  time.Tick,
 	modifiers:      input.Modifiers,
 	mouse_down:     input.Mouse_Buttons,
 	mouse_pressed:  input.Mouse_Buttons,
@@ -394,8 +403,14 @@ Ui :: struct {
 	focus:          Id,
 	focus_seen:     bool,
 	blink:          host.Blink,
-	// True while the modal surfaces build: only they take input while one is open.
-	in_modal:       bool,
+	// The open modal surfaces, oldest first: only the newest takes input, and only while it builds between
+	// modal_begin and modal_end (`modal_scope`).
+	modals:         [4]Id,
+	modal_count:    int,
+	modal_scope:    Id,
+	// The anchor of the one open popup (0 for none), and the frame it opened in, whose presses opened it.
+	popup:          Id,
+	popup_opened:   u64,
 	// True on the second build of a frame after an atlas reset: the first build already acted on the input.
 	replay:         bool,
 	attempt:        int,
@@ -444,6 +459,7 @@ ui_event :: proc(a: ^App, event: platform.Event) {
 	case input.Mouse_Move_Event:
 		u.pointer, u.pointer_inside = {f32(e.x), f32(e.y)}, true
 		u.modifiers, u.mouse_down = e.modifiers, e.buttons
+		pointer_wake(a)
 	case input.Mouse_Button_Event:
 		u.pointer, u.pointer_inside, u.modifiers = {f32(e.x), f32(e.y)}, true, e.modifiers
 		append(&u.buttons, Ui_Button{e.button, e.pressed, u.pointer, e.time_ns, e.modifiers, false})
@@ -494,7 +510,7 @@ ui_frame_begin :: proc(a: ^App, frame: ui.Frame_Time, now: time.Tick) {
 	u.animations = platform.client_animations_enabled()
 	u.animating = false
 	// Input taken before the build (the shortcuts) is live and outside any modal surface.
-	u.replay, u.in_modal = false, false
+	u.replay, u.modal_scope = false, 0
 	u.clip_depth = 0
 	u.clips[0] = {0, 0, f32(a.width), f32(a.height)}
 	u.tooltip.shown = tooltip_due(a)
@@ -509,7 +525,7 @@ ui_build_begin :: proc(a: ^App) {
 	clear(&u.regions)
 	u.clip_depth = 0
 	u.clips[0] = {0, 0, f32(a.width), f32(a.height)}
-	u.in_modal = false
+	u.modal_scope = 0
 	u.focus_seen = false
 	u.cursor = .Arrow
 	u.tooltip.offered = 0
@@ -561,15 +577,161 @@ ui_tick :: proc(a: ^App, now: time.Tick) -> bool {
 	return changed
 }
 
-// Whether a control eases its hover or press, so the loop keeps drawing.
-ui_animating :: proc(a: ^App) -> bool {
-	return a.ui.animating
+// Restarts the pointer's rest, as its moving does, so whatever hides while it rests shows again.
+pointer_wake :: proc(a: ^App) {
+	a.ui.pointer_moved = host.clock_now(&a.clock)
 }
 
-// Controls under an open modal take no input; the modal surfaces build with in_modal set.
+// Opens modal surface `id` over everything open: from now on only it takes input, while it builds between
+// modal_begin and modal_end, until modal_leave. A popup closes under it.
+modal_enter :: proc(a: ^App, id: Id) {
+	u := &a.ui
+	modal_leave(a, id)
+	if u.modal_count == len(u.modals) {return}
+	u.modals[u.modal_count] = id
+	u.modal_count += 1
+}
+
+// Closes modal surface `id`; the one under it, if any, takes the input again.
+modal_leave :: proc(a: ^App, id: Id) {
+	u := &a.ui
+	kept := 0
+	for m in u.modals[:u.modal_count] {
+		if m == id {continue}
+		u.modals[kept] = m
+		kept += 1
+	}
+	u.modal_count = kept
+}
+
+// Whether a modal surface is open.
+modal_open :: proc(a: ^App) -> bool {
+	return a.ui.modal_count > 0
+}
+
+// Builds modal surface `id` until modal_end: its controls take input while it is the newest one open.
+modal_begin :: proc(a: ^App, id: Id) {
+	a.ui.modal_scope = id
+}
+
+modal_end :: proc(a: ^App) {
+	a.ui.modal_scope = 0
+}
+
+// Controls outside the newest open modal surface take no input.
 @(private = "file")
 ui_blocked :: proc(a: ^App) -> bool {
-	return !a.ui.in_modal && modal_open(a)
+	u := &a.ui
+	return u.modal_count > 0 && u.modal_scope != u.modals[u.modal_count - 1]
+}
+
+// Opens the popup anchored on control `anchor`, closing any other.
+popup_open :: proc(a: ^App, anchor: Id) {
+	a.ui.popup, a.ui.popup_opened = anchor, a.ui.build
+	a.dirty = true
+}
+
+popup_close :: proc(a: ^App) {
+	a.ui.popup = 0
+}
+
+// Opens the popup of `anchor`, or closes it when it is the one open.
+popup_toggle :: proc(a: ^App, anchor: Id) {
+	if popup_is_open(a, anchor) {popup_close(a)} else {popup_open(a, anchor)}
+}
+
+popup_is_open :: proc(a: ^App, anchor: Id) -> bool {
+	return anchor != 0 && a.ui.popup == anchor
+}
+
+// Which side of its anchor a popup opens on.
+Popup_Side :: enum {
+	Below,
+	Above,
+}
+
+// The gap between a popup and its anchor, in DIPs.
+@(private = "file")
+POPUP_GAP :: 4
+
+/*
+Starts the open popup of `anchor`: a `size` panel on `side` of the anchor's rect as the last frame registered
+it, kept inside the window, on glass on a layer over everything; it takes the pointer from what is under it.
+False when that popup is not open, or closes now: on a press outside it and its anchor (but those of the
+frame it opened in), Escape, a modal surface or its anchor no longer drawn. A true return is closed by
+popup_end.
+*/
+popup_begin :: proc(a: ^App, anchor: Id, size: [2]f32, side := Popup_Side.Below) -> (panel: Rect, ok: bool) {
+	u := &a.ui
+	if !popup_is_open(a, anchor) {return}
+	at, drawn := ui_region_prev(a, anchor)
+	if !drawn || ui_blocked(a) || key_pressed(a, .Escape) {
+		popup_close(a)
+		return
+	}
+	gap := dp(a, POPUP_GAP)
+	x := clamp(at.x, 0, max(0, f32(a.width) - size.x))
+	y := math.round(at.y + at.height + gap) if side == .Below else math.round(at.y - gap - size.y)
+	panel = {x, y, size.x, size.y}
+	if !u.replay && u.popup_opened != u.build {
+		for b in u.buttons {
+			if b.pressed && !rect_contains(panel, b.pos) && !rect_contains(at, b.pos) {
+				popup_close(a)
+				return
+			}
+		}
+	}
+	layer_push(a, {0, 0, f32(a.width), f32(a.height)})
+	glass_popup(a, panel)
+	_ = interact(a, Id(u64(anchor) ~ 0x7f4a7c159e3779b9), panel)
+	return panel, true
+}
+
+// Ends the popup popup_begin started.
+popup_end :: proc(a: ^App) {
+	layer_pop(a)
+}
+
+// Where control `id` was registered in the last frame; not found when that frame did not draw it.
+@(private = "file")
+ui_region_prev :: proc(a: ^App, id: Id) -> (r: Rect, found: bool) {
+	#reverse for region in a.ui.regions_prev {
+		if region.id == id {return region.rect, true}
+	}
+	return
+}
+
+// A menu's padding around its rows, each row's height and its label's inset, in DIPs.
+@(private = "file")
+MENU_PAD :: 5
+@(private = "file")
+MENU_ROW :: 26
+@(private = "file")
+MENU_INSET :: 10
+
+// The width a menu needs to show `label` on one of its rows.
+menu_width :: proc(a: ^App, label: string) -> f32 {
+	return math.ceil(2 * dp(a, MENU_PAD) + 2 * dp(a, MENU_INSET) + text_width(a, label, .Body))
+}
+
+// The height of a menu of `rows` rows.
+menu_height :: proc(a: ^App, rows: int) -> f32 {
+	return 2 * dp(a, MENU_PAD) + f32(rows) * dp(a, MENU_ROW)
+}
+
+// Where a menu's rows go in its popup `panel`; menu_row takes them from the top.
+menu_rows :: proc(a: ^App, panel: Rect) -> Rect {
+	return rect_inset(panel, dp(a, MENU_PAD), dp(a, MENU_PAD))
+}
+
+// Draws the next row of a menu, taken off the top of `rows`: `label`, over the selection while hovered. True
+// when it was clicked.
+menu_row :: proc(a: ^App, id: Id, rows: ^Rect, label: string) -> bool {
+	row := cut_top(rows, dp(a, MENU_ROW))
+	hit := interact(a, id, row, .Hand)
+	if hit.hovered {fill(a, row, palette(a).selection, ui.pill_radius(row))}
+	text(a, rect_inset(row, dp(a, MENU_INSET), 0), label, .Body, palette(a).text)
+	return hit.clicked
 }
 
 @(private = "file")
@@ -719,19 +881,16 @@ segment_pair :: proc(
 	left_id, right_id: Id,
 	left_label, right_label: string,
 	bordered := false,
-	live := true,
 ) -> (
 	clicked_left, clicked_right: bool,
 ) {
 	pal := palette(a)
-	track := pal.window if glass_is_opaque(a) else GLASS_TRACK
-	fill(a, group, track, ui.pill_radius(group))
+	fill(a, group, pal.glass_track, ui.pill_radius(group))
 	if bordered {stroke(a, group, pal.border, ui.pill_radius(group), 1)}
 
 	hit_l := interact(a, left_id, left_r, .Hand)
 	hit_r := interact(a, right_id, right_r, .Hand)
-	clicked_left = hit_l.clicked && live
-	clicked_right = hit_r.clicked && live
+	clicked_left, clicked_right = hit_l.clicked, hit_r.clicked
 
 	t := slide_step(a, slide, 1 if selected_right else 0)
 	indicator := Rect {
@@ -740,10 +899,10 @@ segment_pair :: proc(
 		math.lerp(left_r.width, right_r.width, t),
 		left_r.height,
 	}
-	if hit_l.hovered && selected_right && live {
+	if hit_l.hovered && selected_right {
 		fill(a, left_r, color_alpha(pal.text, GLASS_CARD_ALPHA), ui.pill_radius(left_r))
 	}
-	if hit_r.hovered && !selected_right && live {
+	if hit_r.hovered && !selected_right {
 		fill(a, right_r, color_alpha(pal.text, GLASS_CARD_ALPHA), ui.pill_radius(right_r))
 	}
 	ink_on := accent_surface(a, indicator, ui.pill_radius(indicator), pal.accent, 0, 0)
@@ -947,16 +1106,17 @@ PILL_DOT :: 6
 PILL_GLYPH :: 12
 
 dot_color :: proc(a: ^App, dot: Dot) -> [4]f32 {
+	pal := palette(a)
 	switch dot {
 	case .None:
 	case .Ok:
-		return a.colors.success
+		return pal.success
 	case .Warning:
-		return a.colors.warning
+		return pal.warning
 	case .Danger:
-		return a.colors.danger
+		return pal.danger
 	case .Muted:
-		return a.colors.faint
+		return pal.faint
 	}
 	return {}
 }
@@ -971,10 +1131,10 @@ pill_width :: proc(a: ^App, label: string, dot: Dot = .None, glyph: Glyph = .Non
 
 // An inert status pill: a rounded capsule with an optional status dot or glyph and a label.
 pill :: proc(a: ^App, r: Rect, label: string, dot: Dot = .None, tooltip := "", glyph: Glyph = .None) {
+	pal := palette(a)
 	if tooltip != "" {tooltip_set(a, id_of("pill", int(r.x) * 65536 + int(r.y)), r, tooltip)}
-	bg := a.colors.surface_raised if glass_is_opaque(a) else color_alpha(a.colors.text, GLASS_CARD_ALPHA)
-	fill(a, r, bg, ui.pill_radius(r))
-	stroke(a, r, a.colors.border, ui.pill_radius(r), 1)
+	fill(a, r, pal.card, ui.pill_radius(r))
+	stroke(a, r, pal.border, ui.pill_radius(r), 1)
 	x := r.x + BUTTON_PADDING * a.scale
 	if dot != .None {
 		size := PILL_DOT * a.scale
@@ -984,11 +1144,11 @@ pill :: proc(a: ^App, r: Rect, label: string, dot: Dot = .None, tooltip := "", g
 	}
 	if glyph != .None {
 		size := PILL_GLYPH * a.scale
-		glyph_draw(a, glyph, {math.round(x), r.y, size, r.height}, a.colors.muted)
+		glyph_draw(a, glyph, {math.round(x), r.y, size, r.height}, pal.muted)
 		x += size + BUTTON_GAP * a.scale
 	}
 	right := r.x + r.width - BUTTON_PADDING * a.scale
-	text(a, {math.round(x), r.y, max(0, right - x), r.height}, label, .Small, a.colors.text)
+	text(a, {math.round(x), r.y, max(0, right - x), r.height}, label, .Small, pal.text)
 }
 
 // A checkbox with its label; true when the click changed `value`.
@@ -998,7 +1158,7 @@ checkbox :: proc(a: ^App, id: Id, r: Rect, label: string, value: ^bool) -> bool 
 	if it.hovered {glow(a, box, a.theme.hover, ui.RADIUS_CONTROL * a.scale, dp(a, 2))}
 	ui.checkbox_draw(&a.list, box, value^, a.theme, a.scale)
 	x := box.x + box.width + ui.SPACE_2 * a.scale
-	text(a, {x, r.y, max(0, r.x + r.width - x), r.height}, label, .Body, a.colors.text)
+	text(a, {x, r.y, max(0, r.x + r.width - x), r.height}, label, .Body, palette(a).text)
 	if !it.clicked {return false}
 	value^ = !value^
 	return true
@@ -1007,6 +1167,7 @@ checkbox :: proc(a: ^App, id: Id, r: Rect, label: string, value: ^bool) -> bool 
 // A horizontal slider from `lo` to `hi` in steps of `step` (0 for continuous); true when a drag changed
 // `value`. Pressing anywhere on it jumps the thumb there.
 slider :: proc(a: ^App, id: Id, r: Rect, value: ^f64, lo, hi, step: f64) -> bool {
+	pal := palette(a)
 	it := interact(a, id, r, .Hand)
 	thumb := ui.SLIDER_THUMB * a.scale
 	left := r.x + thumb / 2
@@ -1025,19 +1186,19 @@ slider :: proc(a: ^App, id: Id, r: Rect, value: ^f64, lo, hi, step: f64) -> bool
 	share := hi > lo ? f32(clamp((value^ - lo) / (hi - lo), 0, 1)) : 0
 	groove_height := dp(a, 4)
 	groove := Rect{left, math.round(r.y + (r.height - groove_height) / 2), span, groove_height}
-	fill(a, groove, a.colors.border, ui.pill_radius(groove))
+	fill(a, groove, pal.border, ui.pill_radius(groove))
 	done := Rect{groove.x, groove.y, span * share, groove.height}
-	accent_bar(a, done, a.colors.accent, ui.pill_radius(groove))
+	accent_bar(a, done, pal.accent, ui.pill_radius(groove))
 	centre := [2]f32{left + span * share, r.y + r.height / 2}
 	knob := Rect{math.round(centre.x - thumb / 2), math.round(centre.y - thumb / 2), thumb, thumb}
 	h, _ := ui_motion(a, id, it.hovered || it.dragging, it.dragging)
 	if h > 0 {
-		halo := a.colors.accent
+		halo := pal.accent
 		halo.a *= 0.3 * h
 		glow(a, knob, halo, ui.pill_radius(knob), dp(a, 3))
 	}
-	fill(a, knob, a.colors.text, ui.pill_radius(knob))
-	stroke(a, knob, a.colors.border, ui.pill_radius(knob), 1)
+	fill(a, knob, pal.text, ui.pill_radius(knob))
+	stroke(a, knob, pal.border, ui.pill_radius(knob), 1)
 	return changed
 }
 
@@ -1207,7 +1368,6 @@ field_hit :: proc(box: ui.Field_Box, f: ^Field, password: bool, x: f32) -> int {
 	return len(value)
 }
 
-// Blurs the focused field.
 focus_clear :: proc(a: ^App) {
 	a.ui.focus = 0
 }
@@ -1227,7 +1387,7 @@ Scroll :: struct {
 
 // Starts a scrolling list in `r`: what is drawn until scroll_end is clipped to `r`. Returns the y where the
 // content starts.
-scroll_begin :: proc(a: ^App, id: Id, s: ^Scroll, r: Rect) -> (origin_y: f32) {
+scroll_begin :: proc(a: ^App, s: ^Scroll, r: Rect) -> (origin_y: f32) {
 	room := max(0, s.content - r.height)
 	if s.pinned_bottom {s.offset = room}
 	s.offset = clamp(s.offset, 0, room)

@@ -83,7 +83,7 @@ event_filter_button :: proc(a: ^App, r: Rect) {
 	if icon_button(a, id_of("topbar.filter"), r, .Filter, tip, true, .Ghost, selected) {
 		open := !m.filter_open
 		timeline_menu_close(a)
-		a.topbar.menu_open = false
+		popup_close(a)
 		a.export_quality.open = false
 		m.filter_open = open
 	}

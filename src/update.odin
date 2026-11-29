@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:os"
 import "core:strings"
 import "clipmos:process"
+import "cosmos:host"
 import "cosmos:platform"
 
 /*
@@ -16,6 +17,8 @@ App_Update :: struct {
 	run: ^platform.Program_Run,
 	// The updater's log, owned, whose last line is the message it leaves for the user.
 	log: string,
+	// The question that asks to restart into an installed build.
+	restart: Confirm_Id,
 }
 
 // The release this build is, such as 0.2.0, which build.ps1 passes for a clean checkout of a release tag;
@@ -90,10 +93,12 @@ update_running :: proc(a: ^App) -> bool {
 
 /*
 Acts on the updater's result once it exits; a finished updater wakes the loop itself. A newer build installed
-asks to restart into it, unless another question is open, which is kept and the toast says it instead.
+asks to restart into it, unless another question is open, which is kept and the toast says it instead. Then
+restarts when that question is answered yes.
 */
 update_poll :: proc(a: ^App) {
 	u := &a.update
+	if _, accepted := confirm_answer(a, &u.restart); accepted {host.restart(&a.run)}
 	if u.run == nil {return}
 	code, finished := platform.program_run_finished(u.run)
 	if !finished {return}
@@ -102,11 +107,12 @@ update_poll :: proc(a: ^App) {
 	a.dirty = true
 	switch code {
 	case UPDATE_INSTALLED:
-		if a.overlays.confirm_shown {
+		if confirm_asking(a) {
 			notify(a, .Success, fmt.tprintf("%s Restart Clipmos to use it.", message))
 			return
 		}
-		confirm_open(a, fmt.tprintf("%s Restart Clipmos now to use it?", message), "Restart", Confirm_Restart{})
+		question := fmt.tprintf("%s Restart Clipmos now to use it?", message)
+		u.restart = confirm_open(a, question, "Restart", destructive = false)
 	case UPDATE_CURRENT:
 		notify(a, .Info, message)
 	case:

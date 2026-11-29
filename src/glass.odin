@@ -6,7 +6,6 @@ import "cosmos:render"
 
 // Shared frosted-glass and ambient-glow parameters, in DIPs. Both windowed islands and fullscreen overlays
 // draw with the same material so the whole app speaks one visual language.
-ISLAND_GAP :: 10
 ISLAND_RADIUS :: 14
 CARD_RADIUS :: 10
 GLASS_BLUR :: 24
@@ -26,23 +25,43 @@ AMBIENT_SATURATE :: 0.75
 @(private = "file")
 AMBIENT_CROP :: 0.06
 
-// The active glass levels: live from the Settings draft while Settings is open so controls preview in real
-// time, else from the saved config. Opaque style turns the ambient glow off and makes islands solid (0%,
-// 100%, 100%).
-@(private = "file")
-glass_levels :: proc(a: ^App) -> (brightness, softness, frost: f32) {
-	if a.settings.open {
-		if a.settings.style_opaque {return 0, 1, 1}
-		brightness = clamp(f32(a.settings.ambient_brightness), 0, 100) / 100
-		softness = clamp(f32(a.settings.ambient_softness), 0, 100) / 100
-		frost = clamp(f32(a.settings.glass_frost), f32(config.GLASS_FROST_MIN), 100) / 100
-		return
+// How the window looks, as the Settings set it: from the draft while Settings is open, so a change previews
+// at once, else from the saved config, whose loading clamped it. `opaque` when the surfaces are solid, under
+// the Opaque style or glass at full frost; `accent` is the style showing, Aurora when opaque. The levels run
+// from 0 to 1; the Opaque style turns the ambient glow off.
+Appearance :: struct {
+	opaque:                      bool,
+	accent:                      Accent_Style,
+	brightness, softness, frost: f32,
+}
+
+appearance :: proc(a: ^App) -> Appearance {
+	if s := &a.settings; s.open {
+		opaque, accent := s.style_opaque, s.glass_accent
+		return appearance_from(opaque, accent, s.ambient_brightness, s.ambient_softness, s.glass_frost)
 	}
-	if a.config.appearance_style == config.STYLE_OPAQUE {return 0, 1, 1}
-	brightness = clamp(f32(a.config.ambient_brightness), 0, 100) / 100
-	softness = clamp(f32(a.config.ambient_softness), 0, 100) / 100
-	frost = clamp(f32(a.config.glass_frost), f32(config.GLASS_FROST_MIN), 100) / 100
-	return
+	c := &a.config
+	return appearance_from(
+		c.appearance_style == config.STYLE_OPAQUE,
+		accent_style_from_name(c.glass_accent),
+		f64(c.ambient_brightness),
+		f64(c.ambient_softness),
+		f64(c.glass_frost),
+	)
+}
+
+// The appearance of a style, an accent choice and the three levels, in percent.
+@(private = "file")
+appearance_from :: proc(opaque: bool, accent: Accent_Style, brightness, softness, frost: f64) -> Appearance {
+	if opaque {return {opaque = true, accent = .Aurora, brightness = 0, softness = 1, frost = 1}}
+	look := Appearance {
+		accent     = accent,
+		brightness = f32(brightness) / 100,
+		softness   = f32(softness) / 100,
+		frost      = f32(frost) / 100,
+	}
+	if look.frost >= 1 {look.opaque, look.accent = true, .Aurora}
+	return look
 }
 
 // Draws the windowed ambient backdrop over `full`: a blurred, saturated mirror of the active video texture
@@ -53,7 +72,8 @@ glass_backdrop :: proc(a: ^App, full: Rect) {
 	p := palette(a)
 	fill(a, full, p.window)
 	if a.driver == .Warp {return}
-	brightness, softness, _ := glass_levels(a)
+	look := appearance(a)
+	brightness, softness := look.brightness, look.softness
 	if brightness <= 0 {return}
 	key, size, ok := glass_ambient_source(a)
 	if !ok || full.width <= 0 || full.height <= 0 {return}
@@ -111,17 +131,16 @@ glass_cover_uv :: proc(dst: Rect, src: [2]int) -> Rect {
 	return {u0 + du, v0 + dv, (u1 - u0) - 2 * du, (v1 - v0) - 2 * dv}
 }
 
-// Whether the active appearance style is solid Opaque (no ambient glow, 100% opaque surfaces).
+// Whether the surfaces are solid (Appearance.opaque).
 glass_is_opaque :: proc(a: ^App) -> bool {
-	_, _, frost := glass_levels(a)
-	return frost >= 1
+	return appearance(a).opaque
 }
 
 // Draws a frosted-glass island at `island` over the windowed ambient backdrop (already blurred once by
 // glass_backdrop, so each island avoids a redundant full blur pass).
 glass_island :: proc(a: ^App, island: Rect, radius: f32 = -1) {
 	p := palette(a)
-	_, _, frost := glass_levels(a)
+	frost := appearance(a).frost
 	rad := dp(a, ISLAND_RADIUS) if radius < 0 else radius
 	fill(a, island, color_alpha(p.surface, frost), rad)
 	stroke(a, island, p.border, rad)
@@ -132,16 +151,14 @@ glass_island :: proc(a: ^App, island: Rect, radius: f32 = -1) {
 // Content drawn after it lands on the enclosing clip so popovers can still rise outside the island.
 glass_overlay :: proc(a: ^App, island: Rect, radius: f32 = -1) {
 	p := palette(a)
-	_, _, frost := glass_levels(a)
+	frost := appearance(a).frost
 	rad := dp(a, ISLAND_RADIUS) if radius < 0 else radius
 	if frost < 1 {
 		_ = render.push_backdrop_blur(&a.list, island, dp(a, GLASS_BLUR), rad, GLASS_SATURATE)
 	}
 	fill(a, island, color_alpha(p.surface, frost), rad)
 	stroke(a, island, p.border, rad)
-	if frost < 1 {
-		_ = render.push_layer(&a.list, a.ui.clips[a.ui.clip_depth])
-	}
+	if frost < 1 {layer_resume(a)}
 }
 
 // Draws a floating popup/menu/popover card: a soft shadow behind a frosted-glass overlay.

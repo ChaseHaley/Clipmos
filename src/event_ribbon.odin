@@ -74,8 +74,16 @@ event_ribbon_stops :: proc(a: ^App) -> []Event_Ribbon_Stop {
 	return stops[:n]
 }
 
+// The part of `area` above the ribbon event_ribbon_draw drew this frame, so the toast stacks above the ribbon
+// rather than over it.
+event_ribbon_toast_area :: proc(a: ^App, area: Rect) -> Rect {
+	strip := a.event_ribbon.rect
+	if strip.height <= 0 {return area}
+	return {area.x, area.y, area.width, max(0, min(area.height, strip.y - area.y))}
+}
+
 // Draws the ribbon centred on `video` with its bottom `bottom_y`, when a jump's event is still ahead or just
-// past, and keeps the toast above it.
+// past.
 event_ribbon_draw :: proc(a: ^App, video: Rect, bottom_y: f32) {
 	r := &a.event_ribbon
 	r.rect = {}
@@ -128,11 +136,6 @@ event_ribbon_draw :: proc(a: ^App, video: Rect, bottom_y: f32) {
 		outer,
 	}
 	r.rect = strip
-	// The toast stacks above the ribbon rather than over it.
-	area := a.overlays.toast_area
-	if area.width <= 0 || area.height <= 0 {area = {0, 0, f32(a.width), f32(a.height)}}
-	toast_area_set(a, {area.x, area.y, area.width, max(0, min(area.height, strip.y - area.y))})
-
 	radius := ui.pill_radius(strip)
 	mark := render.draw_mark(&a.list)
 	layer_push(a, {0, 0, f32(a.width), f32(a.height)})
