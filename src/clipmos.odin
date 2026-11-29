@@ -304,7 +304,7 @@ app_destroy :: proc(a: ^App) {
 app_set_mode :: proc(a: ^App, mode: View_Mode) {
 	if a.mode == mode {return}
 	if a.fullscreen.on {app_toggle_fullscreen(a)}
-	timeline_menu_close(a)
+	popup_close(a)
 	focus_clear(a)
 	switch mode {
 	case .Editor:
@@ -630,7 +630,10 @@ app_build :: proc(a: ^App) {
 	}
 	layer_push(a, full)
 	thumbnail_draw(a)
+	timeline_popover_draw(a)
 	timeline_menu_draw(a)
+	dock_popups_draw(a)
+	event_filter_popup_draw(a)
 	export_quality_popup_draw(a)
 	topbar_menu_draw(a)
 	layer_pop(a)

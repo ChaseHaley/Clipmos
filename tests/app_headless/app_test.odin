@@ -229,11 +229,12 @@ run_scenario :: proc(t: ^testing.T, root, media: string, scenario: Scenario) {
 			testing.expectf(t, hidden_all, "%s: Show all did not hide every event", name)
 			app.event_filter_toggle_all(a)
 			testing.expectf(t, len(app.services_scoped_events(a)) > 0, "%s: Show all did not show them again", name)
-			// Rounds hidden from both the timeline and the Events list, with the timeline's popup open.
+			// Rounds hidden from both the timeline and the Events list, with the topbar's Filter popup open.
 			app.event_filter_toggle(a, .Rounds)
-			a.menu.filter_open = true
+			filter := app.id_of("topbar.filter")
+			app.popup_open(a, filter)
 			pump(a, 3, nil)
-			testing.expectf(t, a.menu.filter_open, "%s: the filter popup closed", name)
+			testing.expectf(t, app.popup_is_open(a, filter), "%s: the filter popup closed", name)
 			for e in app.services_scoped_events(a) {
 				testing.expectf(t, e.kind != .Round_Start && e.kind != .Round_End, "%s: a round event shows", name)
 			}
@@ -507,7 +508,8 @@ buffer_exports_clip :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	plans := a.export_quality.plans
 	testing.expectf(t, plans[.Original].expected_bytes > 0, "%s: the clip's plans are %v", name, plans)
 	tap(a, .Enter)
-	testing.expectf(t, !a.export_quality.open, "%s: Enter left the quality popup open", name)
+	closed := !app.export_quality_showing(a, .Clip, .Save)
+	testing.expectf(t, closed, "%s: Enter left the quality popup open", name)
 	idle :: proc(a: ^app.App) -> bool {return !app.jobs_busy(a)}
 	if !testing.expectf(t, pump(a, 3000, idle), "%s: the export never finished", name) {return}
 	files, _ := os.read_all_directory_by_path(a.config.clips_dir, context.temp_allocator)
@@ -1348,12 +1350,13 @@ copy_too_large :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	q.highlight = .Original
 	pump(a, 3, nil)
 	tap(a, .Enter)
-	refused := q.open && !app.jobs_busy(a)
+	refused := app.export_quality_showing(a, .Clip, .Copy) && !app.jobs_busy(a)
 	job := app.jobs_status(a).kind
 	testing.expectf(t, refused, "%s: Enter on a quality too long to copy started a %v job", name, job)
 	tap(a, .Arrow_Down)
 	testing.expectf(t, q.highlight == .Compact, "%s: Down went to %v, not the Compact that fits", name, q.highlight)
 	capture(t, a, fmt.tprintf("%s_copy", name))
 	tap(a, .Escape)
-	testing.expectf(t, !q.open, "%s: Escape left the Copy popup open", name)
+	closed := !app.export_quality_showing(a, .Clip, .Copy)
+	testing.expectf(t, closed, "%s: Escape left the Copy popup open", name)
 }

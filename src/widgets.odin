@@ -412,9 +412,11 @@ Ui :: struct {
 	modals:         [4]Id,
 	modal_count:    int,
 	modal_scope:    Id,
-	// The anchor of the one open popup (0 for none), and the frame it opened in, whose presses opened it.
+	// The anchor of the one open popup (0 for none), the frame it opened in, whose presses opened it, and the
+	// last frame that built it: a popup no frame builds any more is closed.
 	popup:          Id,
 	popup_opened:   u64,
+	popup_built:    u64,
 	// True on the second build of a frame after an atlas reset: the first build already acted on the input.
 	replay:         bool,
 	attempt:        int,
@@ -559,6 +561,7 @@ ui_frame_end :: proc(a: ^App) {
 	u.wheel, u.wheel_taken = {}, false
 	u.mouse_pressed, u.mouse_released = {}, {}
 	if u.focus != 0 && !u.focus_seen {u.focus = 0}
+	if u.popup != 0 && u.popup_built != u.build && u.popup_opened != u.build {u.popup = 0}
 	tooltip_commit(a)
 	if u.pointer_inside || u.active[.Left] != 0 || u.active[.Right] != 0 {
 		_ = platform.window_set_cursor(&a.desktop, a.window, u.cursor)
@@ -663,10 +666,21 @@ popup_is_open :: proc(a: ^App, anchor: Id) -> bool {
 	return anchor != 0 && a.ui.popup == anchor
 }
 
+// Whether any popup is open. An open popup has Escape and the arrow keys.
+popup_any_open :: proc(a: ^App) -> bool {
+	return a.ui.popup != 0
+}
+
 // Which side of its anchor a popup opens on.
 Popup_Side :: enum {
 	Below,
 	Above,
+}
+
+// Which edge of its anchor a popup lines up with: the left or the right.
+Popup_Align :: enum {
+	Start,
+	End,
 }
 
 // The gap between a popup and its anchor, in DIPs.
@@ -674,41 +688,85 @@ Popup_Side :: enum {
 POPUP_GAP :: 4
 
 /*
-Starts the open popup of `anchor`: a `size` panel on `side` of the anchor's rect as the last frame registered
-it, kept inside the window, on glass on a layer over everything; it takes the pointer from what is under it.
-False when that popup is not open, or closes now: on a press outside it and its anchor (but those of the
-frame it opened in), Escape, a modal surface or its anchor no longer drawn. A true return is closed by
-popup_end.
+Starts the open popup of `anchor`: a `size` panel, at least as wide as the anchor's rect as the last frame
+registered it, on `side` of that rect (on the other side when only that one has room), lined up with its
+`align` edge and kept inside the window; `pill` rounds its ends. It is drawn on glass on a layer over
+everything and takes the pointer from what is under it. False when that popup is not open, or closes now:
+on a press outside it and its anchor (but those of the frame it opened in), Escape, a modal surface or its
+anchor no longer drawn. Opened this frame by a shortcut before its anchor was ever drawn (under a hidden
+panel), it shows from the next frame. A true return is closed by popup_end.
 */
-popup_begin :: proc(a: ^App, anchor: Id, size: [2]f32, side := Popup_Side.Below) -> (panel: Rect, ok: bool) {
+popup_begin :: proc(
+	a: ^App,
+	anchor: Id,
+	size: [2]f32,
+	side := Popup_Side.Below,
+	align := Popup_Align.Start,
+	pill := false,
+) -> (
+	panel: Rect,
+	ok: bool,
+) {
+	at := popup_live(a, anchor) or_return
+	width, height := max(size.x, at.width), size.y
+	gap := dp(a, POPUP_GAP)
+	below := math.round(at.y + at.height + gap)
+	above := math.round(at.y - gap - height)
+	y := below if side == .Below else above
+	if side == .Below && below + height > f32(a.height) && above >= 0 {y = above}
+	if side == .Above && above < 0 && below + height <= f32(a.height) {y = below}
+	x := at.x if align == .Start else at.x + at.width - width
+	return popup_show(a, anchor, {x, y, width, height}, at, pill)
+}
+
+// Starts the open popup of `anchor` as popup_begin does, but at window position `pos`, as a menu opens at the
+// pointer: any press outside the panel closes it, also one on its anchor.
+popup_begin_at :: proc(a: ^App, anchor: Id, pos: [2]f32, size: [2]f32) -> (panel: Rect, ok: bool) {
+	_ = popup_live(a, anchor) or_return
+	return popup_show(a, anchor, {pos.x, pos.y, size.x, size.y}, {}, false)
+}
+
+// Ends the popup popup_begin started.
+popup_end :: proc(a: ^App) {
+	layer_pop(a)
+}
+
+// The rect of open popup `anchor`'s anchor in the last frame, or false when the popup is not open or closes
+// on Escape, a modal surface or its anchor gone.
+@(private = "file")
+popup_live :: proc(a: ^App, anchor: Id) -> (at: Rect, ok: bool) {
 	u := &a.ui
 	if !popup_is_open(a, anchor) {return}
-	at, drawn := ui_region_prev(a, anchor)
-	if !drawn || ui_blocked(a) || key_pressed(a, .Escape) {
+	u.popup_built = u.build
+	drawn: bool
+	at, drawn = ui_region_prev(a, anchor)
+	if ui_blocked(a) || key_pressed(a, .Escape) || (!drawn && u.popup_opened != u.build) {
 		popup_close(a)
 		return
 	}
-	gap := dp(a, POPUP_GAP)
-	x := clamp(at.x, 0, max(0, f32(a.width) - size.x))
-	y := math.round(at.y + at.height + gap) if side == .Below else math.round(at.y - gap - size.y)
-	panel = {x, y, size.x, size.y}
+	return at, drawn
+}
+
+// Shows the popup of `anchor` at `panel`, moved inside the window, unless a press outside it and `keep`
+// closes it.
+@(private = "file")
+popup_show :: proc(a: ^App, anchor: Id, panel: Rect, keep: Rect, pill: bool) -> (shown: Rect, ok: bool) {
+	u := &a.ui
+	shown = panel
+	shown.x = math.round(clamp(panel.x, 0, max(0, f32(a.width) - panel.width)))
+	shown.y = math.round(clamp(panel.y, 0, max(0, f32(a.height) - panel.height)))
 	if !u.replay && u.popup_opened != u.build {
 		for b in u.buttons {
-			if b.pressed && !rect_contains(panel, b.pos) && !rect_contains(at, b.pos) {
+			if b.pressed && !rect_contains(shown, b.pos) && !rect_contains(keep, b.pos) {
 				popup_close(a)
 				return
 			}
 		}
 	}
 	layer_push(a, {0, 0, f32(a.width), f32(a.height)})
-	glass_popup(a, panel)
-	_ = interact(a, Id(u64(anchor) ~ 0x7f4a7c159e3779b9), panel)
-	return panel, true
-}
-
-// Ends the popup popup_begin started.
-popup_end :: proc(a: ^App) {
-	layer_pop(a)
+	glass_popup(a, shown, ui.pill_radius(shown) if pill else -1)
+	_ = interact(a, Id(u64(anchor) ~ 0x7f4a7c159e3779b9), shown)
+	return shown, true
 }
 
 // Where control `id` was registered in the last frame; not found when that frame did not draw it.
@@ -720,17 +778,35 @@ ui_region_prev :: proc(a: ^App, id: Id) -> (r: Rect, found: bool) {
 	return
 }
 
-// A menu's padding around its rows, each row's height and its label's inset, in DIPs.
+// A menu's padding around its rows, each row's height and its content's inset, the column of a row's glyph
+// or check mark and the gap after it, a check mark's size, and the room before a shortcut, in DIPs.
 @(private = "file")
 MENU_PAD :: 5
 @(private = "file")
 MENU_ROW :: 26
 @(private = "file")
 MENU_INSET :: 10
+@(private = "file")
+MENU_MARK :: 16
+@(private = "file")
+MENU_MARK_GAP :: 8
+@(private = "file")
+MENU_CHECK :: 14
+@(private = "file")
+MENU_SHORTCUT_GAP :: 24
 
-// The width a menu needs to show `label` on one of its rows.
-menu_width :: proc(a: ^App, label: string) -> f32 {
-	return math.ceil(2 * dp(a, MENU_PAD) + 2 * dp(a, MENU_INSET) + text_width(a, label, .Body))
+// The width of a menu whose rows' content is `content` wide.
+menu_panel_width :: proc(a: ^App, content: f32) -> f32 {
+	return math.ceil(2 * dp(a, MENU_PAD) + 2 * dp(a, MENU_INSET) + content)
+}
+
+// The width a menu needs to show `label` on one of its rows, after a glyph or check mark when `mark`, with
+// `shortcut` at its end.
+menu_width :: proc(a: ^App, label: string, mark := false, shortcut := "") -> f32 {
+	content := text_width(a, label, .Body)
+	if mark {content += dp(a, MENU_MARK) + dp(a, MENU_MARK_GAP)}
+	if shortcut != "" {content += dp(a, MENU_SHORTCUT_GAP) + text_width(a, shortcut, .Small)}
+	return menu_panel_width(a, content)
 }
 
 // The height of a menu of `rows` rows.
@@ -743,14 +819,74 @@ menu_rows :: proc(a: ^App, panel: Rect) -> Rect {
 	return rect_inset(panel, dp(a, MENU_PAD), dp(a, MENU_PAD))
 }
 
-// Draws the next row of a menu, taken off the top of `rows`: `label`, over the selection while hovered. True
-// when it was clicked.
-menu_row :: proc(a: ^App, id: Id, rows: ^Rect, label: string) -> bool {
+// Takes the next row of a menu off the top of `rows`, for a caller that draws its content: it lies on the
+// selection while `lit`, or, when `lit` is not given, while hovered and `enabled`. Returns where the content
+// goes and what the input did to the row.
+menu_row_take :: proc(
+	a: ^App,
+	id: Id,
+	rows: ^Rect,
+	enabled := true,
+	lit: Maybe(bool) = nil,
+) -> (
+	content: Rect,
+	hit: Interaction,
+) {
 	row := cut_top(rows, dp(a, MENU_ROW))
-	hit := interact(a, id, row, .Hand)
-	if hit.hovered {fill(a, row, palette(a).selection, ui.pill_radius(row))}
-	text(a, rect_inset(row, dp(a, MENU_INSET), 0), label, .Body, palette(a).text)
+	hit = interact(a, id, row, .Hand if enabled else .Arrow)
+	on, given := lit.?
+	if !given {on = hit.hovered && enabled}
+	if on {fill(a, row, palette(a).selection, ui.pill_radius(row))}
+	return rect_inset(row, dp(a, MENU_INSET), 0), hit
+}
+
+// Draws the next row of a menu, taken off the top of `rows`: `glyph` (red for a `danger`ous action; none
+// leaves no room for it), `label` and `shortcut` at its end, over the selection while hovered. True when it
+// was clicked.
+menu_row :: proc(
+	a: ^App,
+	id: Id,
+	rows: ^Rect,
+	label: string,
+	glyph := Glyph.None,
+	shortcut := "",
+	danger := false,
+) -> bool {
+	pal := palette(a)
+	content, hit := menu_row_take(a, id, rows)
+	if glyph != .None {
+		glyph_draw(a, glyph, menu_mark(a, &content, MENU_MARK), pal.danger if danger else pal.muted)
+	}
+	if shortcut != "" {
+		text(a, cut_right(&content, text_width(a, shortcut, .Small)), shortcut, .Small, pal.faint, .Right)
+	}
+	text(a, content, label, .Body, pal.text)
 	return hit.clicked
+}
+
+// Draws the next row of a menu with a check mark before `label` while `checked`. A `box` row is a checkbox:
+// the mark sits in a box and the label dims while unchecked. True when it was clicked.
+menu_check_row :: proc(a: ^App, id: Id, rows: ^Rect, label: string, checked: bool, box := false) -> bool {
+	pal := palette(a)
+	content, hit := menu_row_take(a, id, rows)
+	mark := menu_mark(a, &content, MENU_CHECK)
+	if box {
+		stroke(a, mark, pal.accent if checked else pal.border, dp(a, 3), 1)
+		mark = rect_inset(mark, dp(a, 2), dp(a, 2))
+	}
+	if checked {glyph_draw(a, .Check, mark, pal.accent)}
+	text(a, content, label, .Body, pal.muted if box && !checked else pal.text)
+	return hit.clicked
+}
+
+// Takes a row's mark column off the left of its `content` and returns a `size` DIPs square in it, centred
+// on the row.
+@(private = "file")
+menu_mark :: proc(a: ^App, content: ^Rect, size: f32) -> Rect {
+	column := cut_left(content, dp(a, MENU_MARK))
+	_ = cut_left(content, dp(a, MENU_MARK_GAP))
+	side := dp(a, size)
+	return {column.x, math.round(column.y + (column.height - side) / 2), side, side}
 }
 
 @(private = "file")

@@ -74,7 +74,7 @@ app_toggle_fullscreen :: proc(a: ^App) {
 	}
 	// The cursor stays for the whole hide delay after the switch.
 	pointer_wake(a)
-	timeline_menu_close(a)
+	popup_close(a)
 	a.dirty = true
 }
 
@@ -137,7 +137,7 @@ fullscreen_wanted :: proc(a: ^App, panel: Fullscreen_Panel) -> bool {
 	if panel == .Bottom && fullscreen_dock_pinned(a) {return true}
 	// The dock's popups (the group popover, the menus) float above it, over the rails' areas: the pointer on
 	// them keeps the dock and brings no rail out.
-	dock_popup := timeline_menu_is_open(a) || a.export_quality.open
+	dock_popup := dock_popup_open(a)
 	if panel == .Bottom && dock_popup {return true}
 	in_area := u.pointer_inside && rect_contains(fullscreen_panel_area(a, panel), u.pointer)
 	if in_area && !(panel != .Bottom && dock_popup) {return true}

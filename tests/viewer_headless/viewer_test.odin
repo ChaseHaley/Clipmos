@@ -243,8 +243,8 @@ check_start_button :: proc(t: ^testing.T, a: ^app.App) {
 @(private = "file")
 check_volume :: proc(t: ^testing.T, a: ^app.App) {
 	pump(a, 3, nil)
-	r := a.menu.volume_slider
-	if !testing.expect(t, r.width > 0, "the inline volume slider is not shown") {return}
+	r, shown := region(a, "dock.volume_slider")
+	if !testing.expect(t, shown, "the inline volume slider is not shown") {return}
 	thumb := ui.SLIDER_THUMB * a.scale
 	at := [2]f32{r.x + thumb / 2 + (r.width - thumb) * 0.3, r.y + r.height / 2}
 	move(a, at)
@@ -266,7 +266,7 @@ check_volume :: proc(t: ^testing.T, a: ^app.App) {
 	pump(a, 10, nil)
 	testing.expectf(t, reaches(a), "after the buffer reload mpv's volume is %v", mpv_double(a, "volume"))
 
-	speaker := a.menu.volume_anchor
+	speaker, _ := region(a, "dock.volume")
 	centre := [2]f32{speaker.x + speaker.width / 2, speaker.y + speaker.height / 2}
 	move(a, centre)
 	click(a, centre, 23_000_000_000)

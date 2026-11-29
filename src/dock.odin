@@ -180,7 +180,7 @@ dock_controls_row :: proc(a: ^App, r: Rect) {
 		}
 		export_short = export_label
 	}
-	slider_w := dp(a, 5) + dp(a, DOCK_VOLUME_SLIDER)
+	slider_w := volume_slider_room(a)
 	group_gap := dp(a, 12)
 	middle_icons := [?]Buffer_Action{.Bookmark, .Play_Clip, .Copy_Clip}
 
@@ -254,13 +254,11 @@ dock_controls_row :: proc(a: ^App, r: Rect) {
 		copy_r = cut_left(&middle, button_width(a, label, .Copy))
 		dock_button_action(a, "dock.copy", copy_r, .Copy_Clip, label, selected = copy_open)
 	}
-	export_quality_anchor(a, .Clip, .Copy, copy_r)
 	_ = cut_left(&middle, gap)
 	label := export_short if fold >= .Icons else export_label
 	export_r := cut_left(&middle, button_width(a, label, .Scissors, .Hero))
 	export_open := export_quality_showing(a, .Clip, .Save)
 	dock_button_action(a, "dock.export", export_r, .Export_Clip, label, .Hero, selected = export_open)
-	export_quality_anchor(a, .Clip, .Save, export_r)
 }
 
 // How far the dock's controls row is folded to fit, least first; each step keeps the ones before it.
@@ -316,7 +314,7 @@ dock_transport :: proc(a: ^App, row: ^Rect, fold: Dock_Fold) {
 		dock_icon_action(a, ids[action], cut_left(row, h), action, .Normal)
 		_ = cut_left(row, gap)
 	}
-	dock_volume(a, row, fold >= .Volume_Popup)
+	volume_control_draw(a, .Viewer, row, fold >= .Volume_Popup)
 	speed_w := dock_speed_width(a)
 	if fold >= .No_Speed || gap + speed_w > row.width {return}
 	_ = cut_left(row, gap)
@@ -324,71 +322,51 @@ dock_transport :: proc(a: ^App, row: ^Rect, fold: Dock_Fold) {
 	label := fmt.tprintf("%gx", viewer_speed(a))
 	actions := &BUFFER_ACTIONS
 	tip := fmt.tprintf("Playback speed (%s / %s)", actions[.Slower].hint, actions[.Faster].hint)
-	if button(a, id_of("dock.speed_menu"), speed_r, label, .Normal, .Gauge, selected = a.menu.speed_open,
-		   tooltip = tip) {
-		speed_menu_toggle(a, speed_r)
+	speed_id := id_of(DOCK_SPEED)
+	open := popup_is_open(a, speed_id)
+	if button(a, speed_id, speed_r, label, .Normal, .Gauge, selected = open, tooltip = tip) {
+		popup_toggle(a, speed_id)
 	}
-	speed_menu_anchor(a, speed_r)
 }
 
-// DOCK_VOLUME_SLIDER is the inline volume slider's width in DIPs; VOLUME_WHEEL_STEP how many percent one
-// wheel notch (or Arrow Up/Down) moves the volume.
-DOCK_VOLUME_SLIDER :: 80
-VOLUME_WHEEL_STEP :: 5
-
-// volume_nudge moves the volume `steps` VOLUME_WHEEL_STEPs.
-volume_nudge :: proc(a: ^App, steps: int) {
-	viewer_set_volume(a, viewer_volume(a) + steps * VOLUME_WHEEL_STEP)
-}
-
-// volume_glyph is the speaker icon for the current level: muted or silent shows the muted speaker.
-volume_glyph :: proc(a: ^App) -> Glyph {
-	return .Mute if viewer_muted(a) || viewer_volume(a) == 0 else .Volume
-}
-
-// volume_slider_draw draws a 0-100 volume slider in `r` with the level in its tooltip; a click or drag sets
-// the volume and the wheel over it moves it by VOLUME_WHEEL_STEP a notch. It records `r` for tests.
-volume_slider_draw :: proc(a: ^App, id: Id, r: Rect) {
-	value := f64(viewer_volume(a))
-	if slider(a, id, r, &value, 0, 100, 1) {
-		viewer_set_volume(a, int(math.round(value)))
-	}
-	tooltip_set(a, id, r, fmt.tprintf("Volume %d%%", viewer_volume(a)))
-	if notches, _ := wheel_take(a, r); notches != 0 {
-		volume_nudge(a, int(math.round(notches)))
-	}
-	a.menu.volume_slider = r
-}
-
-// dock_volume draws the speaker button and, unless `folded`, the inline slider after it. The button mutes
-// and unmutes; folded, it opens the volume popup instead. The wheel over the button moves the volume too.
+// The speed button's control, which anchors the speed popup.
 @(private = "file")
-dock_volume :: proc(a: ^App, row: ^Rect, folded: bool) {
-	h := row.height
-	a.menu.volume_slider = {}
-	if h > row.width {
+DOCK_SPEED :: "dock.speed_menu"
+// The speed popup's narrowest width, in DIPs.
+@(private = "file")
+DOCK_SPEED_MENU_MIN_WIDTH :: 96
+
+// Whether a popup of the dock's is open (the speed, volume and quality popups, the timeline's menu or a
+// group popover), which keeps the fullscreen dock out.
+dock_popup_open :: proc(a: ^App) -> bool {
+	controls := popup_is_open(a, id_of(DOCK_SPEED)) || volume_popup_open(a, .Viewer)
+	quality := export_quality_showing(a, .Clip, .Copy) || export_quality_showing(a, .Clip, .Save)
+	return controls || quality || timeline_menu_is_open(a) || timeline_group_open(a)
+}
+
+// Draws the dock's open popup over everything: the volume popup or the speed popup.
+dock_popups_draw :: proc(a: ^App) {
+	volume_popup_draw(a, .Viewer)
+	dock_speed_menu_draw(a)
+}
+
+// The playback speed popup above the speed button: every speed, fastest at the top as the list opens upward,
+// the current one checked. A click selects and closes.
+@(private = "file")
+dock_speed_menu_draw :: proc(a: ^App) {
+	speeds := VIEWER_SPEEDS
+	width := dp(a, DOCK_SPEED_MENU_MIN_WIDTH)
+	for speed in speeds {width = max(width, menu_width(a, fmt.tprintf("%gx", speed), true))}
+	panel, open := popup_begin(a, id_of(DOCK_SPEED), {width, menu_height(a, len(speeds))}, .Above)
+	if !open {return}
+	defer popup_end(a)
+	rows := menu_rows(a, panel)
+	current := viewer_speed(a)
+	#reverse for speed, i in speeds {
+		label := fmt.tprintf("%gx", speed)
+		if !menu_check_row(a, id_of("speed_menu.item", i), &rows, label, speed == current) {continue}
+		popup_close(a)
+		viewer_set_speed(a, speed)
 		return
 	}
-	icon_r := cut_left(row, h)
-	actions := &BUFFER_ACTIONS
-	tip := "Unmute" if viewer_muted(a) else "Mute"
-	if folded {tip = fmt.tprintf("Volume (%s / %s)", actions[.Volume_Up].hint, actions[.Volume_Down].hint)}
-	selected := folded && a.menu.volume_open
-	if icon_button(a, id_of("dock.volume"), icon_r, volume_glyph(a), tip, true, .Normal, selected) {
-		if folded {
-			volume_menu_toggle(a, icon_r)
-		} else {
-			viewer_toggle_mute(a)
-		}
-	}
-	volume_menu_anchor(a, icon_r)
-	if notches, _ := wheel_take(a, icon_r); notches != 0 {
-		volume_nudge(a, int(math.round(notches)))
-	}
-	slider_w := dp(a, DOCK_VOLUME_SLIDER)
-	if folded || slider_w + dp(a, 5) > row.width {
-		return
-	}
-	_ = cut_left(row, dp(a, 5))
-	volume_slider_draw(a, id_of("dock.volume_slider"), cut_left(row, slider_w))
 }

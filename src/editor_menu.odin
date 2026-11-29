@@ -1,7 +1,5 @@
 package main
 
-import "core:math"
-import "cosmos:ui"
 import "clipmos:montage"
 
 // What the Editor's right-click menu acts on.
@@ -12,82 +10,60 @@ Editor_Menu_Kind :: enum {
 }
 
 // The Editor's right-click menu: open at `pos` for the part, audio clip or track with id `id`.
-// `just_opened` keeps the press that opened it from closing it the same frame.
 Editor_Menu :: struct {
-	open:        bool,
-	kind:        Editor_Menu_Kind,
-	id:          u64,
-	pos:         [2]f32,
-	just_opened: bool,
+	kind: Editor_Menu_Kind,
+	id:   u64,
+	pos:  [2]f32,
+}
+
+// The menu's narrowest width, in DIPs.
+@(private = "file")
+EDITOR_MENU_MIN_WIDTH :: 180
+
+// The menu's anchor: the timeline's lanes, whose going away closes it.
+@(private = "file")
+editor_menu_anchor :: proc() -> Id {
+	return id_of("editor.lanes")
 }
 
 editor_menu_open :: proc(a: ^App, pos: [2]f32, kind: Editor_Menu_Kind, id: u64) {
-	a.editor.menu = {open = true, kind = kind, id = id, pos = pos, just_opened = true}
+	a.editor.menu = {kind, id, pos}
+	popup_open(a, editor_menu_anchor())
 }
 
 editor_menu_close :: proc(a: ^App) {
-	a.editor.menu = {}
+	if popup_is_open(a, editor_menu_anchor()) {popup_close(a)}
 }
 
-// Draws the open menu over the Editor in the timeline menu's style, with each item's shortcut, and runs
-// the chosen item. A press outside it, Escape, or its part, clip or track going away closes it.
+// Draws the open menu over the Editor, with each item's shortcut, and runs the chosen item. It closes as
+// every popup does (popup_begin_at), and when its part, clip or track goes away.
 editor_menu_draw :: proc(a: ^App) {
 	menu := &a.editor.menu
-	if !menu.open {return}
-	if modal_open(a) || key_pressed(a, .Escape) {
-		editor_menu_close(a)
-		return
-	}
+	anchor := editor_menu_anchor()
+	if !popup_is_open(a, anchor) {return}
 	items, ok := editor_menu_items(a)
 	if !ok {
-		editor_menu_close(a)
+		popup_close(a)
 		return
 	}
-	pal := palette(a)
-	pad, gap, row_h := dp(a, 5), dp(a, 2), dp(a, 26)
-	icon := dp(a, 16)
-	width := dp(a, 180)
+	width := dp(a, EDITOR_MENU_MIN_WIDTH)
 	for action in items {
 		info := editor_actions[action]
-		w := pad * 2 + dp(a, 10) + icon + dp(a, 8) + text_width(a, info.label, .Body) + dp(a, 24) +
-			text_width(a, info.shortcut, .Small) + dp(a, 10)
-		width = max(width, w)
+		width = max(width, menu_width(a, info.label, true, info.shortcut))
 	}
-	height := pad * 2 + f32(len(items)) * (row_h + gap) - gap
-	x := clamp(menu.pos.x, 0, max(0, f32(a.width) - width))
-	y := clamp(menu.pos.y, 0, max(0, f32(a.height) - height))
-	panel := Rect{math.round(x), math.round(y), width, height}
-
-	layer_push(a, Rect{0, 0, f32(a.width), f32(a.height)})
-	defer layer_pop(a)
-	glass_popup(a, panel)
-	_ = interact(a, id_of("editor_menu.panel"), panel)
-	body := rect_inset(panel, pad, pad)
-	chosen := -1
-	for action, i in items {
-		row := cut_top(&body, row_h)
-		if i < len(items) - 1 {_ = cut_top(&body, gap)}
-		hit := interact(a, id_of("editor_menu.item", int(action)), row, .Hand)
-		if hit.hovered {fill(a, row, pal.selection, ui.pill_radius(row))}
+	panel, open := popup_begin_at(a, anchor, menu.pos, {width, menu_height(a, len(items))})
+	if !open {return}
+	defer popup_end(a)
+	rows := menu_rows(a, panel)
+	for action in items {
 		info := editor_actions[action]
-		content := rect_inset(row, dp(a, 10), 0)
-		color := pal.danger if action == .Delete || action == .Delete_Track else pal.muted
-		glyph_draw(a, info.glyph, {content.x, math.round(row.y + (row.height - icon) / 2), icon, icon}, color)
-		_ = cut_left(&content, icon + dp(a, 8))
-		keys := info.shortcut
-		if keys != "" {text(a, cut_right(&content, text_width(a, keys, .Small)), keys, .Small, pal.faint, .Right)}
-		text(a, content, info.label, .Body, pal.text)
-		if hit.clicked {chosen = int(action)}
-	}
-	if chosen >= 0 {
-		target := menu.id
-		editor_menu_close(a)
-		editor_act(a, Editor_Action(chosen), target)
+		danger := action == .Delete || action == .Delete_Track
+		id := id_of("editor_menu.item", int(action))
+		if !menu_row(a, id, &rows, info.label, info.glyph, info.shortcut, danger) {continue}
+		popup_close(a)
+		editor_act(a, action, menu.id)
 		return
 	}
-	outside := a.ui.mouse_pressed != {} && !rect_contains(panel, a.ui.pointer)
-	if outside && !menu.just_opened {editor_menu_close(a)}
-	menu.just_opened = false
 }
 
 // The actions for the menu's target, in the temp allocator; false when the target is gone.

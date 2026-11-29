@@ -13,9 +13,10 @@ import "cosmos:render"
 import app "../../src"
 
 // Clipmos on the headless platform and WARP, on temporary folders without the recorder or the GSI server: the
-// brand button opens the app menu, and a second click, Escape, a press elsewhere or Settings opening closes it;
-// its Update says a test build is not installed and starts nothing, and its Restart and Quit end the loop as
-// a restart and a quit. The open menu is captured to build/test/captures/topbar_menu.png for review.
+// brand button opens the app menu, and a second click, Escape, a press elsewhere, Settings opening or the Filter
+// popup opening closes it; its Update says a test build is not installed and starts nothing, and its Restart and
+// Quit end the loop as a restart and a quit. The open menu is captured to build/test/captures/topbar_menu.png
+// for review.
 
 @(private = "file")
 CAPTURES :: "build/test/captures"
@@ -67,6 +68,17 @@ run_menu :: proc(t: ^testing.T, root: string) {
 	testing.expect(t, !app.popup_is_open(a, brand_id), "Settings opening did not close the menu")
 	key(a, .Escape)
 	testing.expect(t, !app.modal_open(a), "Escape did not close Settings")
+
+	// One popup is open at a time: opening the Filter popup closes the menu.
+	filter_id := app.id_of("topbar.filter")
+	filter, filter_drawn := control_rect(a, filter_id)
+	if !testing.expect(t, filter_drawn, "the Filter button was not drawn") {return}
+	click(a, brand_at)
+	click(a, centre(filter))
+	testing.expect(t, app.popup_is_open(a, filter_id), "a click on Filter did not open its popup")
+	testing.expect(t, !app.popup_is_open(a, brand_id), "the Filter popup left the menu open")
+	key(a, .Escape)
+	testing.expect(t, !app.popup_is_open(a, filter_id), "Escape did not close the Filter popup")
 
 	// Update, Restart, then Quit. A test build has no update.ps1 beside it.
 	choose(t, a, brand_at, 0)

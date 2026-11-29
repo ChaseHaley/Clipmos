@@ -13,6 +13,7 @@ import "clipmos:config"
 import "clipmos:montage"
 import "clipmos:recorder"
 import "clipmos:mpv"
+import "cosmos:input"
 import app "../../src"
 
 // The Editor preview cuts between montage parts of long-GOP footage (a keyframe every 250 frames, as OBS
@@ -109,6 +110,7 @@ run :: proc(t: ^testing.T, root, media: string) {
 	}
 
 	check_master_volume(t, a, root)
+	check_popup_escape(t, a)
 
 	// The last part plays to the end of the montage and stops there.
 	total := montage.total_out_secs(a.montage)
@@ -117,6 +119,29 @@ run :: proc(t: ^testing.T, root, media: string) {
 	app.editor_toggle_play(a)
 	testing.expect(t, wait_for(a, stopped), "the montage never finished playing")
 	testing.expectf(t, a.editor.out_secs == total, "stopped at %.3f of %.3f", a.editor.out_secs, total)
+}
+
+// In the Editor, Escape closes an open popup (here the topbar's Filter popup) and keeps the selection; the next
+// Escape clears the selection.
+@(private = "file")
+check_popup_escape :: proc(t: ^testing.T, a: ^app.App) {
+	part := a.montage.parts[0].id
+	app.editor_select(a, part)
+	filter := app.id_of("topbar.filter")
+	app.popup_open(a, filter)
+	pump(a, 2, nil)
+	if !testing.expect(t, app.popup_is_open(a, filter), "the Filter popup did not open in the Editor") {return}
+	escape :: proc(a: ^app.App) {
+		app.app_event(a, input.Key_Event{window = a.window, key = .Escape, pressed = true})
+		pump(a, 2, nil)
+		app.app_event(a, input.Key_Event{window = a.window, key = .Escape, pressed = false})
+		pump(a, 2, nil)
+	}
+	escape(a)
+	testing.expect(t, !app.popup_is_open(a, filter), "Escape left the Filter popup open in the Editor")
+	testing.expect_value(t, a.editor.selected, part)
+	escape(a)
+	testing.expect_value(t, a.editor.selected, u64(0))
 }
 
 // The master volume scales the preview only: the active video player and the audio track's player get the

@@ -19,14 +19,11 @@ shortcuts_frame :: proc(a: ^App) {
 		_ = viewer_space_key(a, false, false)
 		return
 	}
-	if key_pressed(a, .Escape) {
+	// An open popup has Escape (popup_begin).
+	if !popup_any_open(a) && key_pressed(a, .Escape) {
 		switch {
-		case timeline_menu_is_open(a):
-			timeline_menu_close(a)
-		case a.export_quality.open:
-			a.export_quality.open = false
-		case a.ui.popup != 0:
-			popup_close(a)
+		case timeline_group_open(a):
+			timeline_group_close(a)
 		case app_fullscreen(a):
 			app_toggle_fullscreen(a)
 		case viewer_previewing(a):
