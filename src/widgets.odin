@@ -9,6 +9,7 @@ import "core:math"
 import "core:strings"
 import "core:time"
 import "core:unicode/utf8"
+import "cosmos:font"
 import "cosmos:host"
 import "cosmos:input"
 import "cosmos:platform"
@@ -36,6 +37,9 @@ TOOLTIP_BYTES :: 256
 // The modifiers shortcuts compare; the side and lock flags are left out.
 @(private = "file")
 SHORTCUT_MODIFIERS :: input.Modifiers{.Shift, .Control, .Alt, .Super}
+// The monospaced families timecodes prefer, in order.
+@(private = "file")
+MONO_FAMILIES :: [?]string{"Cascadia Mono", "Consolas", "Courier New"}
 
 // The FNV-1a hash of `label` followed by the eight bytes of `index`, for rows that share a label.
 id_of :: proc(label: string, index: int = 0) -> Id {
@@ -142,7 +146,7 @@ Palette :: struct {
 }
 
 palette :: proc(a: ^App) -> ^Palette {
-	return &a.colors
+	return &a.look.colors
 }
 
 // Maps the theme's roles onto the palette: the rails sit on the pane colour, dialogs on the surface colour;
@@ -254,7 +258,7 @@ ui_styles_rebuild :: proc(a: ^App) {
 	s[.Strong] = ui.text_styled(&a.text, .Strong)
 	s[.Caption] = s[.Strong]
 	s[.Title] = ui.text_styled(&a.text, .Title)
-	s[.Mono] = ui.text_mono(&a.text, a.mono_family)
+	s[.Mono] = ui.text_mono(&a.text, a.ui.mono_family)
 }
 
 // One line of `s` in `r`, centred vertically, aligned horizontally and elided where it does not fit.
@@ -419,6 +423,8 @@ Ui :: struct {
 	clip_depth:     int,
 	cursor:         platform.Cursor_Shape,
 	styles:         [Text_Kind]ui.Text,
+	// The family Mono text sets timecodes in: the body family when no monospaced font is installed.
+	mono_family:    font.Family,
 	motions:        map[Id]Ui_Motion,
 	frame:          ui.Frame_Time,
 	now:            time.Tick,
@@ -438,6 +444,13 @@ ui_init :: proc(a: ^App) {
 	strings.builder_init(&u.typed)
 	strings.builder_init(&u.key_text)
 	u.pointer = {-1, -1}
+	u.mono_family = a.text.family
+	for name in MONO_FAMILIES {
+		if family, err := font.family_load(a.fonts, name); err == .None {
+			u.mono_family = family
+			break
+		}
+	}
 	ui_styles_rebuild(a)
 }
 
@@ -989,7 +1002,7 @@ button_surface :: proc(
 	face: Rect,
 	ink: [4]f32,
 ) {
-	t := a.theme
+	t := a.look.theme
 	// Every button hovers as the window controls do: a flat wash of ink, without lift, seat or rim light.
 	t.hover = color_alpha(t.text, HOVER_FILL_ALPHA)
 	pointer := a.ui.pointer
@@ -1153,8 +1166,8 @@ pill :: proc(a: ^App, id: Id, r: Rect, label: string, dot: Dot, tooltip: string)
 checkbox :: proc(a: ^App, id: Id, r: Rect, label: string, value: ^bool) -> bool {
 	it := interact(a, id, r)
 	box := ui.checkbox_rect(r.x, r.y, r.height, a.scale)
-	if it.hovered {glow(a, box, a.theme.hover, ui.RADIUS_CONTROL * a.scale, dp(a, 2))}
-	ui.checkbox_draw(&a.list, box, value^, a.theme, a.scale)
+	if it.hovered {glow(a, box, a.look.theme.hover, ui.RADIUS_CONTROL * a.scale, dp(a, 2))}
+	ui.checkbox_draw(&a.list, box, value^, a.look.theme, a.scale)
 	x := box.x + box.width + ui.SPACE_2 * a.scale
 	text(a, {x, r.y, max(0, r.x + r.width - x), r.height}, label, .Body, palette(a).text)
 	if !it.clicked {return false}
@@ -1275,8 +1288,8 @@ text_field :: proc(
 		masked = field_masked(&f.edit)
 		box.field = &masked
 	}
-	ui.box_draw(&a.list, r, a.theme, focused, a.scale)
-	t := a.theme
+	ui.box_draw(&a.list, r, a.look.theme, focused, a.scale)
+	t := a.look.theme
 	if !host.blink_visible(u.blink) {t.caret.a = 0}
 	_ = ui.field_box_draw(box, &a.list, t, ui.field_box_baseline(box), focused, placeholder)
 	if password {f.edit.caret = masked.caret}
@@ -1423,7 +1436,7 @@ scroll_end :: proc(a: ^App, id: Id, s: ^Scroll, r: Rect, content_height: f32, wh
 		state := ui.scrollbar_state(it.hovered, s.drag)
 		extent.offset = int(s.offset)
 		shown, visible := ui.scrollbar_layout(r, extent, state, a.scale)
-		if visible {ui.scrollbar_draw(&a.list, a.theme, shown, state)}
+		if visible {ui.scrollbar_draw(&a.list, a.look.theme, shown, state)}
 	} else {
 		s.drag = {}
 	}

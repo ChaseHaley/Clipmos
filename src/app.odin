@@ -52,20 +52,11 @@ App :: struct {
 	scale:            f32,
 	run:              host.Run,
 	clock:            host.Clock,
-	// Built by accent_update for the accent style and the solid or glass surfaces showing; `theme_set` once
-	// it has been.
-	theme:            ui.Theme,
-	accent:           config.Glass_Accent,
-	opaque:           bool,
-	theme_set:        bool,
+	look:             Look,
 	fonts:            ^font.System,
 	cache:            glyphs.Cache,
-	// The body text at 13 DIPs, which every Text_Kind derives from, and the monospaced family for
-	// timecodes (the body family when no monospaced font is installed).
+	// The body text at 13 DIPs, which every Text_Kind derives from.
 	text:             ui.Text,
-	mono_family:      font.Family,
-	// The semantic colours the views draw with, derived from `theme`.
-	colors:           Palette,
 	// Whether the window has something new to show; the loop draws only then or while animating.
 	dirty:            bool,
 	// The window was shown, once its first frame was on it (app_show).

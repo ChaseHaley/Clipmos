@@ -32,9 +32,6 @@ WINDOW_HEIGHT :: 900
 // How often the window redraws with nothing else to show, so clocks and the live buffer keep moving.
 @(private = "file")
 HEARTBEAT :: time.Second
-// The monospaced families timecodes prefer, in order.
-@(private = "file")
-MONO_FAMILIES :: [?]string{"Cascadia Mono", "Consolas", "Courier New"}
 
 main :: proc() {
 	context.logger = log.create_console_logger(.Info)
@@ -168,13 +165,6 @@ app_init :: proc(a: ^App, driver: render.Driver, options: App_Options) -> bool {
 	render.set_text_gamma(a.device, font.text_gamma(a.fonts))
 	glyphs.init(&a.cache, a.fonts, a.device)
 	if !ui.text_init(&a.text, a.fonts, &a.cache, BODY_DIPS * a.scale) {return false}
-	a.mono_family = a.text.family
-	for name in MONO_FAMILIES {
-		if family, err := font.family_load(a.fonts, name); err == .None {
-			a.mono_family = family
-			break
-		}
-	}
 	accent_update(a)
 	a.list = render.draw_list_init()
 	ui_init(a)
@@ -538,7 +528,7 @@ app_frame :: proc(a: ^App, wait := false) {
 		a.dirty = true
 		return
 	}
-	#partial switch err := render.frame_render(a.device, surface, &a.list, a.theme.window); err {
+	#partial switch err := render.frame_render(a.device, surface, &a.list, a.look.theme.window); err {
 	case .None:
 		host.frame_end(surface, frame, presented = true, moved = app_animating(a))
 		if !a.shown {app_show(a)}
