@@ -128,3 +128,77 @@ worker_free :: proc(w: ^Worker($Req, $Res)) {
 	host.inbox_destroy(&w.inbox, w.free_result)
 	free(w)
 }
+
+/*
+A run-once background task: task_start runs one request on a Worker of its own, and task_poll hands its
+result over once, then joins the thread and lets the worker go. Idle (the zero value) until started and
+again once its result is taken.
+*/
+Task :: struct($Req, $Res: typeid) {
+	worker: ^Worker(Task_Run(Req, Res), Res),
+}
+
+// The request with what runs it and what frees it (nil when it owns nothing).
+Task_Run :: struct($Req, $Res: typeid) {
+	request:      Req,
+	run:          proc(request: ^Req) -> Res,
+	free_request: proc(request: ^Req),
+}
+
+/*
+Runs `request` with `run` on a thread of its own; `t` must be idle. The task takes `request` over and frees
+it with `free_request` (nil when it owns nothing); a result that is never taken is freed with
+`free_result`. False, the request freed, when the thread could not start.
+*/
+@(require_results)
+task_start :: proc(
+	t: ^Task($Req, $Res),
+	request: Req,
+	run: proc(request: ^Req) -> Res,
+	free_request: proc(request: ^Req),
+	free_result: proc(result: ^Res),
+	waker: host.Waker,
+) -> bool {
+	assert(t.worker == nil)
+	task_run: proc(w: ^Worker(Task_Run(Req, Res), Res), r: ^Task_Run(Req, Res)) = task_run_request
+	task_free: proc(r: ^Task_Run(Req, Res)) = task_free_request
+	// One request runs, so the queue order does not matter.
+	t.worker = worker_create(Task_Run(Req, Res), Res, task_run, task_free, free_result, .Fifo, waker)
+	if t.worker == nil {
+		r := Task_Run(Req, Res){request, run, free_request}
+		task_free_request(&r)
+		return false
+	}
+	worker_submit(t.worker, Task_Run(Req, Res){request, run, free_request})
+	return true
+}
+
+task_running :: proc(t: ^Task($Req, $Res)) -> bool {
+	return t.worker != nil
+}
+
+// The task's result once it has come: the caller owns it, and the task is idle again.
+task_poll :: proc(t: ^Task($Req, $Res)) -> (result: Res, ok: bool) {
+	if t.worker == nil {return}
+	results := make([dynamic]Res, context.temp_allocator)
+	if !worker_take(t.worker, &results) {return}
+	worker_destroy(t.worker)
+	t.worker = nil
+	return results[0], true
+}
+
+// Waits for a task still running and frees it, an untaken result included. Accepts an idle task.
+task_destroy :: proc(t: ^Task($Req, $Res)) {
+	worker_destroy(t.worker)
+	t.worker = nil
+}
+
+@(private = "file")
+task_run_request :: proc(w: ^Worker(Task_Run($Req, $Res), Res), r: ^Task_Run(Req, Res)) {
+	worker_post(w, r.run(&r.request))
+}
+
+@(private = "file")
+task_free_request :: proc(r: ^Task_Run($Req, $Res)) {
+	if r.free_request != nil {r.free_request(&r.request)}
+}
