@@ -44,9 +44,9 @@ EDITOR_EDGE_SCROLL_ZONE :: 24
 EDITOR_EDGE_SCROLL :: 0.015
 // How far one wheel notch scrolls the track rows, in DIPs.
 EDITOR_ROWS_NOTCH :: 40
-// How far apart labelled ruler ticks are at least, in DIPs, and the steps they are chosen from, in seconds.
+// How far apart labelled ruler ticks are at least, and the minor ticks between them, in DIPs.
 EDITOR_TICK_MIN :: 72
-EDITOR_TICK_STEPS :: [?]f64{0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800, 3600}
+EDITOR_TICK_MINOR_MIN :: 10
 // The width of one waveform column in DIPs, and the most columns one clip draws.
 EDITOR_WAVE_COLUMN :: 2
 EDITOR_WAVE_MAX :: 4096
@@ -123,15 +123,12 @@ Editor_Drag :: struct {
 	snap_secs:  f64,
 }
 
-// The timeline's view and pointer state. `px_per_sec` and `start_secs` place output time on the lanes;
-// `fit` keeps the whole montage in view until the user zooms or scrolls, and the playback follow leaves a
-// view the user moved (`detached`) alone until the playhead is back in it. `slots` hold where each part's
-// block is drawn while a reorder eases (D-069).
+// The timeline's view and pointer state. `view` places output time on the lanes, its zoom in pixels per
+// second (editor_scale): it fits the whole montage until the user zooms or scrolls, and the playback follow
+// leaves a view the user moved alone until the playhead is back in it. `slots` hold where each part's block
+// is drawn while a reorder eases (D-069).
 Editor_Timeline :: struct {
-	px_per_sec:   f64,
-	start_secs:   f64,
-	fit:          bool,
-	detached:     bool,
+	view:         timeline.View,
 	scroll_y:     f32,
 	drag:         Editor_Drag,
 	slots:        map[u64]ui.Motion,
@@ -140,8 +137,9 @@ Editor_Timeline :: struct {
 	rename:       u64,
 	rename_field: Bound_Field,
 	wave:         [EDITOR_WAVE_MAX]f32,
-	// The lanes' rect as last laid out, which presses and zooms map against.
+	// The lanes' rect and the view's scale as last laid out, which presses and zooms map against.
 	lanes:        Rect,
+	scale:        timeline.Scale,
 }
 
 // One row of the timeline: its header and lane, in window pixels.
@@ -167,7 +165,7 @@ Editor_Box :: struct {
 
 editor_timeline_init :: proc(a: ^App) {
 	tl := &a.editor.timeline
-	tl.fit = true
+	tl.view = {fit = true}
 	tl.slots = make(map[u64]ui.Motion)
 }
 
@@ -192,27 +190,19 @@ editor_content_secs :: proc(a: ^App) -> f64 {
 	return content
 }
 
-// Zooms by `factor` keeping output time `anchor` where it is, unless it is off screen; zooming out as far
-// as the whole montage fits goes back to following its length.
+// Zooms by `factor` about output time `anchor` (timeline.view_zoom); zooming out as far as the whole montage
+// fits goes back to following its length.
 editor_zoom :: proc(a: ^App, factor: f64, anchor: f64) {
 	tl := &a.editor.timeline
-	lanes := tl.lanes.width
-	if lanes <= 0 {return}
-	fit := editor_fit_px_per_sec(a, lanes)
-	next := clamp(tl.px_per_sec * factor, fit, EDITOR_MAX_PX_PER_SEC)
-	visible := f64(lanes) / tl.px_per_sec
-	at := anchor
-	if at < tl.start_secs || at > tl.start_secs + visible {at = tl.start_secs + visible / 2}
-	tl.start_secs = at - (at - tl.start_secs) * tl.px_per_sec / next
-	tl.px_per_sec = next
-	tl.fit = next <= fit * 1.0001
-	tl.detached = true
+	if tl.lanes.width <= 0 {return}
+	timeline.view_zoom(&tl.view, editor_scale(a, tl.lanes.width), factor, anchor)
+	tl.view.detached = true
 }
 
 // Shows the whole montage again.
 editor_zoom_fit :: proc(a: ^App) {
-	tl := &a.editor.timeline
-	tl.fit, tl.detached = true, false
+	v := &a.editor.timeline.view
+	v.fit, v.detached = true, false
 }
 
 // The montage changed under the timeline (undo, redo): drags and the rename stop.
@@ -313,10 +303,19 @@ editor_timeline_draw :: proc(a: ^App, r: Rect) {
 	editor_scrollbar(a, bar, modal)
 }
 
-// The scale at which the whole montage, and its audio, fits `width`.
+// The scale of the timeline on lanes `width` wide: its zoom in pixels per second of output time, from where
+// the whole montage and its audio fit up to EDITOR_MAX_PX_PER_SEC, with EDITOR_TAIL_SHARE of room after
+// them.
 @(private = "file")
-editor_fit_px_per_sec :: proc(a: ^App, width: f32) -> f64 {
-	return f64(width) / max(editor_content_secs(a) * 1.02, 1)
+editor_scale :: proc(a: ^App, width: f32) -> timeline.Scale {
+	content := editor_content_secs(a)
+	return {
+		unit_secs = f64(width),
+		min_zoom = f64(width) / max(content * 1.02, 1),
+		max_zoom = EDITOR_MAX_PX_PER_SEC,
+		content_secs = content,
+		tail = EDITOR_TAIL_SHARE,
+	}
 }
 
 // Brings the view up to date: the fit scale while fitting (not while a drag edits, so what is dragged
@@ -324,46 +323,28 @@ editor_fit_px_per_sec :: proc(a: ^App, width: f32) -> f64 {
 // playback.
 @(private = "file")
 editor_view_update :: proc(a: ^App, width: f32) {
-	e := &a.editor
-	tl := &e.timeline
-	if width <= 0 {return}
-	fit := editor_fit_px_per_sec(a, width)
-	editing := tl.drag.kind != .None && tl.drag.kind != .Scrub && tl.drag.kind != .Thumb
-	if !editing {
-		if tl.fit || tl.px_per_sec <= fit {
-			tl.px_per_sec, tl.start_secs, tl.fit = fit, 0, true
-		}
-	}
-	tl.px_per_sec = clamp(tl.px_per_sec, min(fit, EDITOR_MAX_PX_PER_SEC), EDITOR_MAX_PX_PER_SEC)
-	editor_view_clamp(a, width)
-	visible := f64(width) / tl.px_per_sec
-	playhead := e.out_secs
-	inside := playhead >= tl.start_secs && playhead <= tl.start_secs + visible
-	if tl.detached && inside {tl.detached = false}
-	if editor_playing(a) && !tl.detached && !inside && tl.drag.kind == .None {
-		tl.start_secs = playhead - visible * 0.1
-		editor_view_clamp(a, width)
-	}
-}
-
-// Keeps the visible span inside the content and the tail after it.
-@(private = "file")
-editor_view_clamp :: proc(a: ^App, width: f32) {
 	tl := &a.editor.timeline
-	visible := f64(width) / tl.px_per_sec
-	extent := editor_content_secs(a) + visible * EDITOR_TAIL_SHARE
-	tl.start_secs = clamp(tl.start_secs, 0, max(0, extent - visible))
-	if tl.fit {tl.start_secs = 0}
+	if width <= 0 {return}
+	tl.scale = editor_scale(a, width)
+	editing := tl.drag.kind != .None && tl.drag.kind != .Scrub && tl.drag.kind != .Thumb
+	timeline.view_clamp(&tl.view, tl.scale, hold_zoom = editing)
+	following := editor_playing(a) && tl.drag.kind == .None
+	timeline.view_follow(&tl.view, tl.scale, a.editor.out_secs, following)
 }
 
 // The window x of output time `secs` on lanes starting at `lanes.x`.
 editor_x :: proc(tl: ^Editor_Timeline, lanes: Rect, secs: f64) -> f32 {
-	return lanes.x + f32((secs - tl.start_secs) * tl.px_per_sec)
+	return lanes.x + timeline.view_x(tl.view, tl.scale, lanes.width, secs)
 }
 
 // The output time at window x on lanes starting at `lanes.x`.
 editor_secs_at :: proc(tl: ^Editor_Timeline, lanes: Rect, x: f32) -> f64 {
-	return tl.start_secs + f64(x - lanes.x) / tl.px_per_sec
+	return timeline.view_sec(tl.view, tl.scale, lanes.width, x - lanes.x)
+}
+
+// How many pixels a second of output time takes on the lanes.
+editor_px_per_sec :: proc(tl: ^Editor_Timeline) -> f64 {
+	return timeline.view_px_per_sec(tl.view, tl.scale, tl.lanes.width)
 }
 
 // The height of every row and the gaps between them.
@@ -375,25 +356,18 @@ editor_rows_height :: proc(a: ^App) -> f32 {
 	return h + gap + dp(a, EDITOR_ADD_ROW_H)
 }
 
-// The rows, top to bottom, scrolled by the timeline's vertical scroll; in the temp allocator.
+// The rows, top to bottom: Clips, Clip Audio, one per audio track and the Add row, scrolled by the
+// timeline's vertical scroll; in the temp allocator.
 @(private = "file")
 editor_rows :: proc(a: ^App, heads, lanes: Rect) -> []Editor_Row {
 	tl := &a.editor.timeline
-	n := len(a.montage.tracks)
-	rows := make([]Editor_Row, n + 3, context.temp_allocator)
+	rows := make([dynamic]Editor_Row, context.temp_allocator)
+	append(&rows, Editor_Row{kind = .Clips}, Editor_Row{kind = .Clip_Audio})
+	for _, i in a.montage.tracks {append(&rows, Editor_Row{kind = .Track, track = i})}
+	append(&rows, Editor_Row{kind = .Add})
 	y := lanes.y - tl.scroll_y
 	gap := dp(a, EDITOR_LANE_GAP)
-	for &row, i in rows {
-		switch {
-		case i == 0:
-			row.kind = .Clips
-		case i == 1:
-			row.kind = .Clip_Audio
-		case i < n + 2:
-			row.kind, row.track = .Track, i - 2
-		case:
-			row.kind = .Add
-		}
+	for &row in rows {
 		h := dp(a, EDITOR_LANE_AUDIO_H)
 		if row.kind == .Clips {h = dp(a, EDITOR_LANE_VIDEO_H)}
 		if row.kind == .Add {h = dp(a, EDITOR_ADD_ROW_H)}
@@ -401,7 +375,7 @@ editor_rows :: proc(a: ^App, heads, lanes: Rect) -> []Editor_Row {
 		row.lane = Rect{lanes.x, y, lanes.width, h}
 		y += h + gap
 	}
-	return rows
+	return rows[:]
 }
 
 // The row under window y: the Add row for anything below the last row, -1 above the first.
@@ -414,27 +388,14 @@ editor_row_at :: proc(rows: []Editor_Row, y: f32) -> int {
 	return len(rows) - 1
 }
 
-// The wheel over the headers scrolls the rows; over the ruler and lanes it pans, a tenth of the visible
-// span per notch, and with Ctrl it zooms about the pointer.
+// The wheel over the headers scrolls the rows; over the ruler and lanes it pans or zooms (timeline_wheel).
 @(private = "file")
 editor_timeline_wheel :: proc(a: ^App, heads, view: Rect, room: f32) {
 	tl := &a.editor.timeline
 	if notches, _ := wheel_take(a, heads); notches != 0 && room > 0 {
 		tl.scroll_y = clamp(tl.scroll_y - notches * dp(a, EDITOR_ROWS_NOTCH), 0, room)
 	}
-	notches_y, notches_x := wheel_take(a, view)
-	if notches_y == 0 && notches_x == 0 {return}
-	if .Control in a.ui.modifiers {
-		if notches_y != 0 {
-			anchor := editor_secs_at(tl, view, clamp(a.ui.wheel_pos.x, view.x, view.x + view.width))
-			editor_zoom(a, math.pow(TIMELINE_WHEEL_ZOOM, f64(notches_y)), anchor)
-		}
-		return
-	}
-	visible := f64(view.width) / tl.px_per_sec
-	tl.start_secs -= f64(notches_y + notches_x) * visible / 10
-	tl.fit, tl.detached = false, true
-	editor_view_clamp(a, view.width)
+	timeline_wheel(a, view, view, &tl.view, tl.scale)
 }
 
 // The zoom out, zoom in and fit buttons in the corner over the track headers.
@@ -447,57 +408,40 @@ editor_zoom_buttons :: proc(a: ^App, corner: Rect) {
 	fit_label :: "Fit"
 	fit_r := cut_right(&row, button_width(a, fit_label, .None, .Chip))
 	fit_tip :: "Fit everything (0)"
-	if button(a, id_of("editor.zoom_fit"), fit_r, fit_label, .Chip, selected = tl.fit, tooltip = fit_tip) {
+	if button(a, id_of("editor.zoom_fit"), fit_r, fit_label, .Chip, selected = tl.view.fit, tooltip = fit_tip) {
 		editor_zoom_fit(a)
 	}
 	_ = cut_right(&row, dp(a, 4))
 	if icon_button(a, id_of("editor.zoom_in"), cut_right(&row, size), .Zoom_In, "Zoom in (+)",
-		   tl.px_per_sec < EDITOR_MAX_PX_PER_SEC) {
-		editor_zoom(a, TIMELINE_BUTTON_ZOOM, playhead)
+		   timeline.view_can_zoom(tl.view, tl.scale, true)) {
+		editor_zoom(a, timeline.BUTTON_ZOOM, playhead)
 	}
-	if icon_button(a, id_of("editor.zoom_out"), cut_right(&row, size), .Zoom_Out, "Zoom out (-)", !tl.fit) {
-		editor_zoom(a, 1 / TIMELINE_BUTTON_ZOOM, playhead)
+	if icon_button(a, id_of("editor.zoom_out"), cut_right(&row, size), .Zoom_Out, "Zoom out (-)",
+		   timeline.view_can_zoom(tl.view, tl.scale, false)) {
+		editor_zoom(a, 1 / timeline.BUTTON_ZOOM, playhead)
 	}
 }
 
-// The ruler: labelled major ticks at a round step at least EDITOR_TICK_MIN apart, and minor ticks between.
+// The ruler: labelled ticks at least EDITOR_TICK_MIN apart, and minor ticks between them.
 @(private = "file")
 editor_ruler_draw :: proc(a: ^App, ruler: Rect) {
 	tl := &a.editor.timeline
 	pal := palette(a)
-	steps := EDITOR_TICK_STEPS
-	step := steps[len(steps) - 1]
-	for s in steps {
-		if s * tl.px_per_sec >= f64(dp(a, EDITOR_TICK_MIN)) {
-			step = s
-			break
-		}
+	spacing := timeline.Tick_Spacing {
+		label_gap = dp(a, EDITOR_TICK_MIN),
+		minor_gap = dp(a, EDITOR_TICK_MINOR_MIN),
 	}
-	minor := step / 5 if step / 5 * tl.px_per_sec >= f64(dp(a, 10)) else step / 2
-	visible := f64(ruler.width) / tl.px_per_sec
 	layer_push(a, ruler)
 	defer layer_pop(a)
-	first := math.floor(tl.start_secs / minor)
-	for k := first; k * minor <= tl.start_secs + visible; k += 1 {
-		t := k * minor
-		x := math.round(editor_x(tl, ruler, t))
-		major := abs(t / step - math.round(t / step)) < 0.000_001
+	for tick in timeline.ticks(tl.view, tl.scale, ruler.width, spacing, context.temp_allocator) {
+		x := math.round(editor_x(tl, ruler, tick.sec))
+		major := tick.label != ""
 		h := dp(a, 6) if major else dp(a, 3)
 		line_v(a, x, ruler.y + ruler.height - h, ruler.y + ruler.height, pal.faint)
 		if !major {continue}
-		label := editor_ruler_label(t, step)
 		label_r := Rect{x + dp(a, 3), ruler.y, dp(a, EDITOR_TICK_MIN), ruler.height - dp(a, 4)}
-		text(a, label_r, label, .Tiny, pal.muted)
+		text(a, label_r, tick.label, .Tiny, pal.muted)
 	}
-}
-
-// A ruler label: m:ss, with tenths when the step is under a second.
-@(private = "file")
-editor_ruler_label :: proc(t: f64, step: f64) -> string {
-	whole := int(math.floor(t + 0.000_001))
-	if step >= 1 {return fmt.tprintf("%d:%02d", whole / 60, whole % 60)}
-	tenths := int(math.round((t - f64(whole)) * 10)) % 10
-	return fmt.tprintf("%d:%02d.%d", whole / 60, whole % 60, tenths)
 }
 
 // Where every part's block is drawn: laid end to end, with a dragged part following the pointer and the
@@ -526,18 +470,10 @@ editor_part_layout :: proc(a: ^App) -> []Editor_Box {
 		}
 	case:
 		for part, i in m.parts {
-			at, length := t, montage.part_out_secs(part)
-			if d.kind == .Part_Trim && part.id == d.id {
-				speed := montage.part_speed(part)
-				switch d.edge {
-				case .Start:
-					trimmed := f64(part.end_ms - d.pending_ms) / 1000 / speed
-					at += length - trimmed
-					length = trimmed
-				case .End:
-					length = f64(d.pending_ms - part.start_ms) / 1000 / speed
-				}
-			}
+			shown := editor_shown_part(tl, part)
+			length := montage.part_out_secs(shown)
+			// A start being trimmed keeps the part's end in place.
+			at := t + montage.part_out_secs(part) - length if shown.start_ms != part.start_ms else t
 			boxes[i] = {at, length}
 			t = at + length
 		}
@@ -572,6 +508,16 @@ editor_part_layout :: proc(a: ^App) -> []Editor_Box {
 		tl.settling = false
 	}
 	return boxes
+}
+
+// A part as a trim under way shows it: with the trim's pending edge.
+@(private = "file")
+editor_shown_part :: proc(tl: ^Editor_Timeline, part: montage.Part) -> montage.Part {
+	shown := part
+	if d := tl.drag; d.kind == .Part_Trim && d.id == part.id {
+		if d.edge == .Start {shown.start_ms = d.pending_ms} else {shown.end_ms = d.pending_ms}
+	}
+	return shown
 }
 
 // The rect of a block from output time `at` for `length` in `lane`, at least 2 pixels wide.
@@ -650,7 +596,7 @@ editor_part_input :: proc(a: ^App, part: montage.Part, index: int, block: Rect, 
 	it := interact(a, id, hit)
 	if tl.drag.kind == .None {
 		tooltip_set(a, id, hit, fmt.tprintf("%s (%s · %s)", part.label, editor_speed_label(part.speed),
-			editor_fmt_secs(montage.part_out_secs(part))))
+			timeline_duration_text(montage.part_out_secs(part), tenths = true)))
 	}
 	if it.pressed {
 		editor_select(a, part.id)
@@ -740,127 +686,77 @@ editor_part_block_draw :: proc(a: ^App, part: montage.Part, block: Rect, covered
 }
 
 // A part's event markers along the bottom of its block (WORK-678): every event in the part's footage that
-// the event filter shows, at its time on the timeline, as on the Buffer timeline, with a tick on the block's
-// bottom edge for each kill. Markers whose pills would overlap merge into one showing the strongest with a
-// `+N` count; all stay clear of the block's trim edges. Hovering a marker names its events; pressing it acts
-// as pressing the block, and a click that did not drag puts the playhead on its first event.
+// the Buffer timeline would show (services_events_between), at its time on the timeline, laid out as there
+// (timeline_marker_layout) and kept clear of the block's trim edges, with a tick on the block's bottom edge
+// for each kill. Hovering a marker names its events; pressing it acts as pressing the block, and a click that
+// did not drag puts the playhead on its first event.
 @(private = "file")
 editor_part_events :: proc(a: ^App, part: montage.Part, index: int, block, lane: Rect, box: Editor_Box) {
 	tl := &a.editor.timeline
 	shown := render.rect_intersect(block, lane)
 	if shown.width <= 0 {return}
-	start_ms, end_ms := part.start_ms, part.end_ms
-	if tl.drag.kind == .Part_Trim && tl.drag.id == part.id {
-		if tl.drag.edge == .Start {start_ms = tl.drag.pending_ms} else {end_ms = tl.drag.pending_ms}
-	}
-	// The store is sorted by time; start at the part's first event.
-	all := a.event_store.events[:]
-	first, past := 0, len(all)
-	for first < past {
-		mid := (first + past) / 2
-		if all[mid].timestamp_ms < start_ms {first = mid + 1} else {past = mid}
-	}
-	speed := montage.part_speed(part)
-	found := make([dynamic]int, 0, 16, context.temp_allocator)
-	xs := make([dynamic]f32, 0, 16, context.temp_allocator)
-	widths := make([dynamic]f32, 0, 16, context.temp_allocator)
-	widest := dp(a, 19)
-	for i in first ..< len(all) {
-		e := all[i]
-		if e.timestamp_ms > end_ms {break}
-		if !events.filter_match(e.kind, a.buf.hidden_events) {continue}
+	footage := editor_shown_part(tl, part)
+	scoped := services_events_between(a, a.buf.hidden_events, footage.start_ms, footage.end_ms,
+		context.temp_allocator)
+	px := editor_px_per_sec(tl)
+	found := make([dynamic]events.Event, 0, len(scoped), context.temp_allocator)
+	xs := make([dynamic]f32, 0, len(scoped), context.temp_allocator)
+	kinds := make([dynamic]events.Kind, 0, len(scoped), context.temp_allocator)
+	for e in scoped {
 		// Kept inside the block, whose edges are rounded to whole pixels; events off screen are left out.
-		x := block.x + f32(f64(e.timestamp_ms - start_ms) / 1000 / speed * tl.px_per_sec)
+		x := block.x + f32(montage.part_offset_at(footage, f64(e.timestamp_ms)) * px)
 		x = min(x, block.x + block.width)
 		if x < lane.x || x > lane.x + lane.width {continue}
-		width := timeline_marker_rect(a, x, 0, events.kind_tier(e.kind), events.kind_tag(e.kind)).width
-		widest = max(widest, width)
-		append(&found, i)
+		append(&found, e)
 		append(&xs, x)
-		append(&widths, width)
+		append(&kinds, e.kind)
 	}
 	if len(found) == 0 {return}
 
-	badge_w := timeline_badge_width(a)
-	gap := dp(a, 2)
-	pill := widest + badge_w + gap
 	grab := dp(a, EDITOR_EDGE_GRAB)
-	lo := max(block.x + grab, shown.x) + pill / 2
-	hi := min(block.x + block.width - grab, shown.x + shown.width) - pill / 2
-	span := TIMELINE_GROUP_SPAN * pill
-	clusters := timeline.cluster_markers(xs[:], widths[:], gap, badge_w, span, lo, hi, context.temp_allocator)
+	lo := max(block.x + grab, shown.x)
+	hi := min(block.x + block.width - grab, shown.x + shown.width)
+	strip := rect_inset(block, 0, dp(a, 5))
+	_ = cut_top(&strip, dp(a, EDITOR_PART_LABEL_H + EDITOR_PART_STATUS_H))
+	clusters, markers := timeline_marker_layout(a, xs[:], kinds[:], lo, hi, strip.y + strip.height / 2)
 
 	layer_push(a, block)
 	defer layer_pop(a)
-	bottom := block.y + block.height
-	for i, k in found {
-		kind := all[i].kind
-		if !events.kind_is_kill(kind) {continue}
-		line_v(a, math.round(xs[k]), bottom - dp(a, 6), bottom, event_color(a, kind))
-	}
-	strip := rect_inset(block, 0, dp(a, 5))
-	_ = cut_top(&strip, dp(a, EDITOR_PART_LABEL_H + EDITOR_PART_STATUS_H))
-	centre_y := strip.y + strip.height / 2
-	markers := make([]Timeline_Marker, len(clusters), context.temp_allocator)
-	hovered := -1
 	for c, k in clusters {
 		members := found[c.first:][:c.count]
-		lead := members[0]
-		for i in members {
-			if events.kind_tier(all[i].kind) > events.kind_tier(all[lead].kind) {lead = i}
-		}
-		kind := all[lead].kind
-		marker := Timeline_Marker {
-			kind = kind,
-			tier = events.kind_tier(kind),
-			tag  = events.kind_tag(kind),
-			more = c.count - 1,
-		}
-		marker.rect = timeline_marker_rect(a, c.x, centre_y, marker.tier, marker.tag)
-		if c.count > 1 {
-			marker.rect.width += badge_w
-			marker.rect.x = math.round(c.x - marker.rect.width / 2)
-		}
-		earliest := all[members[0]]
+		marker := &markers[k]
+		earliest := members[0]
 		id := id_of(fmt.tprintf("editor.event.%s", earliest.id), int(part.id))
 		hit := interact(a, id, marker.rect, .Hand)
-		if tl.drag.kind == .None {tooltip_set(a, id, marker.rect, editor_events_tip(all, members))}
+		if tl.drag.kind == .None {tooltip_set(a, id, marker.rect, editor_events_tip(members))}
 		if hit.pressed {
 			editor_select(a, part.id)
 			tl.drag = editor_part_drag(a, .Part_Press, part, index, box)
 		}
 		moved := abs(hit.pos.x - hit.press_pos.x) + abs(hit.pos.y - hit.press_pos.y)
 		if hit.clicked && moved < dp(a, EDITOR_DRAG_SLOP) {
-			editor_seek(a, box.at + f64(earliest.timestamp_ms - start_ms) / 1000 / speed, true)
+			editor_seek(a, box.at + montage.part_offset_at(footage, f64(earliest.timestamp_ms)), true)
 		}
 		if hit.right_clicked {
 			editor_select(a, part.id)
 			editor_menu_open(a, hit.pos, .Part, part.id)
 		}
-		if hit.hovered {
-			marker.hovered = true
-			// A hovered single marker grows, and draws last, over its neighbours.
-			if c.count == 1 {marker.rect = timeline_scale_rect(marker.rect, 1.25)}
-			hovered = k
-		}
-		markers[k] = marker
+		if hit.hovered {timeline_marker_hover(marker)}
 	}
-	for marker, k in markers {
-		if k != hovered {timeline_draw_marker(a, marker)}
-	}
-	if hovered >= 0 {timeline_draw_marker(a, markers[hovered])}
+	timeline_marker_ticks(a, xs[:], kinds[:], clusters, block.y + block.height)
+	timeline_markers_draw(a, markers)
 }
 
-// The tooltip of a marker for the events `members` (indices into `all`, oldest first): their labels and the
-// clock time of the first. Frame scratch.
+// The tooltip of a marker for the events `members`, oldest first: their labels and the clock time of the
+// first. Frame scratch.
 @(private = "file")
-editor_events_tip :: proc(all: []events.Event, members: []int) -> string {
+editor_events_tip :: proc(members: []events.Event) -> string {
 	b := strings.builder_make(context.temp_allocator)
-	for i, k in members {
+	for e, k in members {
 		if k > 0 {strings.write_string(&b, " · ")}
-		strings.write_string(&b, all[i].label)
+		strings.write_string(&b, e.label)
 	}
-	fmt.sbprintf(&b, " (%s)", timeline_clock_text(all[members[0]].timestamp_ms))
+	fmt.sbprintf(&b, " (%s)", timeline_clock_text(members[0].timestamp_ms))
 	return strings.to_string(b)
 }
 
@@ -885,21 +781,17 @@ editor_clip_audio_lane :: proc(a: ^App, lane: Rect, boxes: []Editor_Box) {
 		if part.id == e.selected {stroke(a, bar, color_alpha(pal.accent, 0.8), radius)}
 		editor_part_input(a, part, i, bar, boxes[i], 1)
 
-		// The waveform, scaled by the part's gain and the Clip Audio volume.
 		gain := m.clip_volume * part.volume
-		speed := montage.part_speed(part)
+		px := editor_px_per_sec(tl)
 		shown := render.rect_intersect(bar, lane)
-		from := boxes[i].at + f64(shown.x - bar.x) / tl.px_per_sec
-		to := boxes[i].at + f64(shown.x + shown.width - bar.x) / tl.px_per_sec
+		from := boxes[i].at + f64(shown.x - bar.x) / px
+		to := boxes[i].at + f64(shown.x + shown.width - bar.x) / px
 		columns := editor_wave_columns(a, shown.width)
 		if columns > 0 {
 			// A start being trimmed shows the footage from where the pending edge is.
-			start := f64(part.start_ms)
-			if tl.drag.kind == .Part_Trim && tl.drag.id == part.id && tl.drag.edge == .Start {
-				start = f64(tl.drag.pending_ms)
-			}
-			src0 := start + (from - boxes[i].at) * speed * 1000
-			src1 := start + (to - boxes[i].at) * speed * 1000
+			footage := editor_shown_part(tl, part)
+			src0 := montage.part_source_at(footage, from - boxes[i].at)
+			src1 := montage.part_source_at(footage, to - boxes[i].at)
 			waveform_footage_columns(a, src0, src1, tl.wave[:columns])
 			for &v in tl.wave[:columns] {if v > 0 {v *= f32(gain)}}
 			color := color_alpha(pal.text, 0.25) if silent else color_alpha(pal.accent, 0.75)
@@ -940,7 +832,8 @@ editor_track_lane :: proc(a: ^App, lane: Rect, index: int) {
 		id := id_of("editor.audio", int(c.id))
 		it := interact(a, id, hit)
 		if tl.drag.kind == .None {
-			tooltip_set(a, id, hit, fmt.tprintf("%s (%s)", c.source.filename, editor_fmt_secs(c.length_secs)))
+			tooltip_set(a, id, hit, fmt.tprintf("%s (%s)", c.source.filename,
+				timeline_duration_text(c.length_secs, tenths = true)))
 		}
 		if it.pressed {
 			editor_select(a, c.id)
@@ -959,9 +852,10 @@ editor_track_lane :: proc(a: ^App, lane: Rect, index: int) {
 		// The waveform under the fade envelope, scaled by the clip's gain and the track's volume.
 		shown := render.rect_intersect(block, lane)
 		columns := editor_wave_columns(a, shown.width)
+		px := editor_px_per_sec(tl)
 		if columns > 0 {
-			from := c.at_secs + f64(shown.x - block.x) / tl.px_per_sec
-			to := c.at_secs + f64(shown.x + shown.width - block.x) / tl.px_per_sec
+			from := c.at_secs + f64(shown.x - block.x) / px
+			to := c.at_secs + f64(shown.x + shown.width - block.x) / px
 			waveform_file_columns(a, c.source.path, c.in_secs + (from - c.at_secs), c.in_secs + (to - c.at_secs),
 				tl.wave[:columns])
 			step := (to - from) / f64(columns)
@@ -974,8 +868,8 @@ editor_track_lane :: proc(a: ^App, lane: Rect, index: int) {
 			editor_wave_draw(a, rect_inset(shown, 0, dp(a, 3)), tl.wave[:columns], color)
 		}
 
-		fade_in := f32(c.fade_in_secs * tl.px_per_sec)
-		fade_out := f32(c.fade_out_secs * tl.px_per_sec)
+		fade_in := f32(c.fade_in_secs * px)
+		fade_out := f32(c.fade_out_secs * px)
 		editor_gain_line(a, block, c.id, c.volume, fade_in, fade_out, .Audio_Gain)
 		layer_push(a, block)
 		name := rect_inset(block, dp(a, 6), dp(a, 3))
@@ -1009,11 +903,12 @@ editor_fade_handles :: proc(a: ^App, block: Rect, c: montage.Audio_Clip, track: 
 	tl := &a.editor.timeline
 	pal := palette(a)
 	size := dp(a, EDITOR_FADE_HANDLE)
+	px := editor_px_per_sec(tl)
 	kinds := [2]Editor_Drag_Kind{.Fade_In, .Fade_Out}
 	secs := [2]f64{c.fade_in_secs, c.fade_out_secs}
 	for kind, i in kinds {
-		x := block.x + f32(secs[i] * tl.px_per_sec)
-		if kind == .Fade_Out {x = block.x + block.width - f32(secs[i] * tl.px_per_sec)}
+		x := block.x + f32(secs[i] * px)
+		if kind == .Fade_Out {x = block.x + block.width - f32(secs[i] * px)}
 		handle := Rect{math.round(x - size / 2), block.y + dp(a, 1), size, size}
 		hit := rect_inset(handle, -dp(a, 2), -dp(a, 2))
 		it := interact(a, id_of("editor.fade", int(c.id) * 2 + i), hit, .Resize_Horizontal)
@@ -1247,70 +1142,32 @@ editor_scrub_start :: proc(a: ^App, t: f64) {
 	editor_seek(a, clamp(t, 0, montage.total_out_secs(a.montage)), true)
 }
 
-// The horizontal scrollbar under the lanes: a thumb as wide as the visible share of the content, dragged
-// or jumped to by a press on the bar, with the playhead's place marked.
+// The horizontal scrollbar under the lanes, with the playhead's place marked (timeline_scrollbar).
 @(private = "file")
 editor_scrollbar :: proc(a: ^App, bar: Rect, modal: bool) {
 	tl := &a.editor.timeline
-	pal := palette(a)
-	visible := f64(bar.width) / tl.px_per_sec
-	extent := editor_content_secs(a) + visible * EDITOR_TAIL_SHARE
-	if tl.fit || visible >= extent {return}
-	thumb_w := max(bar.width * f32(visible / extent), dp(a, 16))
-	room := bar.width - thumb_w
-	thumb_x := bar.x + room * f32(tl.start_secs / max(extent - visible, 0.000_001))
-	thumb := Rect{thumb_x, bar.y + dp(a, 1), thumb_w, bar.height - dp(a, 2)}
-	bar_hit := interact(a, id_of("editor.scrollbar"), bar)
-	thumb_hit := interact(a, id_of("editor.thumb"), thumb)
-	if !modal && tl.drag.kind == .None {
-		if thumb_hit.pressed {
-			tl.drag = {kind = .Thumb, thumb_grab = thumb_hit.pos.x - thumb.x}
-		} else if bar_hit.pressed {
-			tl.drag = {kind = .Thumb, thumb_grab = thumb_w / 2}
-		}
+	free, held := !modal && tl.drag.kind == .None, tl.drag.kind == .Thumb
+	grab := &tl.drag.thumb_grab
+	if timeline_scrollbar(a, bar, "editor.scrollbar", &tl.view, tl.scale, free, held, grab, a.editor.out_secs) {
+		tl.drag.kind = .Thumb
 	}
-	if tl.drag.kind == .Thumb && room > 0 {
-		frac := clamp((a.ui.pointer.x - tl.drag.thumb_grab - bar.x) / room, 0, 1)
-		tl.start_secs = f64(frac) * (extent - visible)
-		tl.detached = true
-		thumb.x = bar.x + room * frac
-	}
-	color := pal.muted if tl.drag.kind == .Thumb || thumb_hit.hovered else pal.faint
-	fill(a, thumb, color, ui.pill_radius(thumb))
-	x := math.round(bar.x + f32(clamp(a.editor.out_secs / extent, 0, 1)) * (bar.width - dp(a, 2)))
-	accent_bar(a, {x, bar.y, dp(a, 2), bar.height}, pal.accent, dp(a, 1))
 }
 
 // Snaps output time `t` to the nearest snap point within EDITOR_SNAP pixels, unless Alt is held: the
-// montage's start and end, the playhead, the first `part_bounds` boundaries of the Clips track and the
-// edges of every audio clip but `exclude`.
+// montage's edit points (montage.edit_points: its start and end, the starts of its first `part_bounds`
+// parts and the edges of every audio clip but `exclude`) and the playhead.
 @(private = "file")
 editor_snap :: proc(a: ^App, t: f64, exclude: u64, part_bounds: int) -> (snapped: f64, ok: bool) {
 	tl := &a.editor.timeline
-	if .Alt in a.ui.modifiers || tl.px_per_sec <= 0 {return t, false}
-	reach := f64(dp(a, EDITOR_SNAP)) / tl.px_per_sec
-	best, best_d := t, reach
-	try :: proc(best: ^f64, best_d: ^f64, t, point: f64) {
-		if d := abs(point - t); d < best_d^ {best^, best_d^ = point, d}
-	}
-	try(&best, &best_d, t, 0)
-	try(&best, &best_d, t, montage.total_out_secs(a.montage))
+	px := editor_px_per_sec(tl)
+	if .Alt in a.ui.modifiers || px <= 0 {return t, false}
+	reach := f64(dp(a, EDITOR_SNAP)) / px
+	points := montage.edit_points(a.montage, exclude, part_bounds, context.temp_allocator)
 	// While a drag is under way, the playhead as it began: a trim moves the playhead along with its edge.
-	playhead := tl.drag.playhead if tl.drag.kind != .None else a.editor.out_secs
-	try(&best, &best_d, t, playhead)
-	at: f64
-	for part, i in a.montage.parts {
-		if i >= part_bounds {break}
-		try(&best, &best_d, t, at)
-		at += montage.part_out_secs(part)
-	}
-	if part_bounds > len(a.montage.parts) {try(&best, &best_d, t, at)}
-	for track in a.montage.tracks {
-		for c in track.clips {
-			if c.id == exclude {continue}
-			try(&best, &best_d, t, c.at_secs)
-			try(&best, &best_d, t, montage.audio_clip_end(c))
-		}
+	append(&points, tl.drag.playhead if tl.drag.kind != .None else a.editor.out_secs)
+	best, best_d := t, reach
+	for point in points {
+		if d := abs(point - t); d < best_d {best, best_d = point, d}
 	}
 	return best, best != t || best_d < reach
 }
@@ -1451,18 +1308,15 @@ editor_edge_scroll :: proc(a: ^App, area: Rect, held: bool) {
 	case .None, .Thumb, .Part_Press, .Audio_Press, .Part_Gain, .Audio_Gain:
 		return
 	}
-	if !held || tl.fit {return}
+	if !held || tl.view.fit {return}
 	zone := dp(a, EDITOR_EDGE_SCROLL_ZONE)
 	x := a.ui.pointer.x
 	dir: f64
 	if x < area.x + zone {dir = -1} else if x > area.x + area.width - zone {dir = 1}
 	if dir == 0 {return}
-	visible := f64(area.width) / tl.px_per_sec
-	before := tl.start_secs
-	tl.start_secs += dir * visible * EDITOR_EDGE_SCROLL
-	tl.fit, tl.detached = false, true
-	editor_view_clamp(a, area.width)
-	if tl.start_secs != before {a.ui.animating = true}
+	before := tl.view.start_secs
+	timeline.view_pan(&tl.view, tl.scale, dir * timeline.view_span(tl.view, tl.scale) * EDITOR_EDGE_SCROLL)
+	if tl.view.start_secs != before {a.ui.animating = true}
 }
 
 // A part trim follows the pointer with its pending edge, snapped and kept inside the footage and
@@ -1480,13 +1334,15 @@ editor_part_trim_update :: proc(a: ^App, t: f64, held: bool) {
 		return
 	}
 	part := m.parts[index]
-	speed := montage.part_speed(part)
+	// The part as pressed, which the pointer's travel maps against.
+	pressed := part
+	pressed.start_ms, pressed.end_ms = d.start_ms, d.end_ms
 	lo_ms, hi_ms := editor_footage_limits(a, part)
 	edge_ms := d.start_ms if d.edge == .Start else d.end_ms
-	want := f64(edge_ms) + (t - d.press_secs) * speed * 1000
-	visual := d.out_start + (want - f64(d.start_ms)) / speed / 1000
+	want := montage.part_source_at(pressed, montage.part_offset_at(pressed, f64(edge_ms)) + t - d.press_secs)
+	visual := d.out_start + montage.part_offset_at(pressed, want)
 	if s, snapped := editor_snap(a, visual, d.id, index + 1); snapped {
-		want = f64(d.start_ms) + (s - d.out_start) * speed * 1000
+		want = montage.part_source_at(pressed, s - d.out_start)
 		d.snapped, d.snap_secs = true, s
 	}
 	switch d.edge {
@@ -1496,7 +1352,8 @@ editor_part_trim_update :: proc(a: ^App, t: f64, held: bool) {
 		d.pending_ms = clamp(i64(math.round(want)), d.start_ms + montage.MIN_PART_MS, hi_ms)
 	}
 	if held {
-		shown := clamp(f64(d.pending_ms - d.start_ms) / 1000 / speed, 0, max(d.out_len - EDITOR_FRAME_SECS, 0))
+		shown := montage.part_offset_at(pressed, f64(d.pending_ms))
+		shown = clamp(shown, 0, max(d.out_len - EDITOR_FRAME_SECS, 0))
 		editor_set_scrubbing(a, true)
 		editor_seek(a, d.out_start + shown, false)
 		return
@@ -1637,12 +1494,12 @@ editor_drag_overlay :: proc(a: ^App, rows: []Editor_Row, area: Rect) {
 		lane := row.lane
 		length := editor_audio_length(a, d.drop_at, file_secs)
 		if row.kind == .Clips || row.kind == .Clip_Audio {
-			// Dropped there, it goes on the first track with room, or a new one.
+			// Dropped there, it goes where montage.place_audio_clip puts it: on the first track with room, or
+			// a new one.
 			lane = rows[len(rows) - 1].lane
-			for track, i in a.montage.tracks {
-				if montage.audio_fits(track, 0, d.drop_at, length) {
-					lane = rows[i + 2].lane
-					break
+			if index, found := montage.track_with_room(a.montage, d.drop_at, length); found {
+				for r in rows {
+					if r.kind == .Track && r.track == index {lane = r.lane}
 				}
 			}
 		}

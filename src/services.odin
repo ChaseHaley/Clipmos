@@ -389,7 +389,8 @@ services_track_events :: proc(
 	return services_events_between(a, hidden, first, last, allocator)
 }
 
-@(private = "file")
+// The scoped events (services_scoped_events) in the categories `hidden` leaves showing between `first_ms`
+// and `last_ms`, oldest first. The Buffer timeline's and the Editor's markers both show these.
 services_events_between :: proc(
 	a: ^App,
 	hidden: events.Hidden,
@@ -403,9 +404,16 @@ services_events_between :: proc(
 		snapshot := services_snapshot(a)
 		oldest, newest = snapshot.buffer.oldest_ms, snapshot.buffer.newest_ms
 	}
-	scoped := make([dynamic]events.Event, 0, len(a.event_store.events), allocator)
-	for e in a.event_store.events {
-		if e.timestamp_ms < first_ms || e.timestamp_ms > last_ms {continue}
+	all := a.event_store.events[:]
+	// The store is sorted by time; start at the first event in range.
+	first, past := 0, len(all)
+	for first < past {
+		mid := (first + past) / 2
+		if all[mid].timestamp_ms < first_ms {first = mid + 1} else {past = mid}
+	}
+	scoped := make([dynamic]events.Event, allocator)
+	for e in all[first:] {
+		if e.timestamp_ms > last_ms {break}
 		if !events.filter_match(e.kind, hidden) {continue}
 		if !events.event_visible(e, oldest, newest, has_buffer) {continue}
 		append(&scoped, e)

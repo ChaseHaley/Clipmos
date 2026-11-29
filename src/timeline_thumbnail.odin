@@ -49,15 +49,6 @@ Timeline_Thumbnail :: struct {
 	parts:         [dynamic]Buffer_Part,
 	loaded:        bool,
 	load_failed:   bool,
-	// timeline_draw found the pointer over the bare track this frame (`seen`) at absolute time `hover_ms`,
-	// window x `hover_x`, with the timeline's top at `top`; `slack_ms` is half the time one track pixel
-	// spans. thumbnail_draw turns `seen` into `hovered`, which the next poll and render act on.
-	seen:          bool,
-	hovered:       bool,
-	hover_ms:      i64,
-	slack_ms:      i64,
-	hover_x:       f32,
-	top:           f32,
 	// The time mpv was last asked to show, whether exactly, and when. Until mpv shows it no other is asked
 	// for, except that a move abandons an exact seek. `pictured` once the picture of what it shows is asked
 	// for; `shown` is the serial of the newest picture drawn.
@@ -81,13 +72,6 @@ thumbnail_destroy :: proc(a: ^App) {
 	t^ = {}
 }
 
-// thumbnail_hover shows the thumbnail this frame for absolute time `ms`, under window x `x`, above a timeline
-// whose top is at `top` and one of whose pixels spans `pixel_ms`.
-thumbnail_hover :: proc(a: ^App, ms: i64, pixel_ms: f64, x, top: f32) {
-	t := &a.thumbnail
-	t.seen, t.hover_ms, t.slack_ms, t.hover_x, t.top = true, ms, i64(pixel_ms / 2), x, top
-}
-
 // thumbnail_poll takes mpv's news and, while hovered, brings the player to the hovered time: a load when its
 // EDL does not cover it, else a keyframe seek for a new time and an exact one once it rests, each once the
 // last is shown and, into another segment, once the segment switch interval has passed. A time less than
@@ -103,7 +87,8 @@ thumbnail_poll :: proc(a: ^App) {
 			a.dirty = true
 		}
 	}
-	if !t.hovered {
+	hover, hovered := timeline_hover(a)
+	if !hovered {
 		return
 	}
 	desired := buffer_parts(a)
@@ -126,23 +111,23 @@ thumbnail_poll :: proc(a: ^App) {
 		mpv.player_request_picture(p)
 		t.pictured = true
 	}
-	secs, inside := buffer_parts_secs(t.parts[:], t.hover_ms)
+	secs, inside := buffer_parts_secs(t.parts[:], hover.ms)
 	same := buffer_parts_equal(t.parts[:], desired)
 	if !t.loaded || (!inside && !same) {
 		if !(t.load_failed && same) {
-			thumbnail_load(a, desired)
+			thumbnail_load(a, desired, hover.ms)
 		}
 		return
 	}
-	part := buffer_parts_index(t.parts[:], t.hover_ms)
+	part := buffer_parts_index(t.parts[:], hover.ms)
 	if part != t.part && a.now_ms - t.switched_ms < THUMBNAIL_SEGMENT_SWITCH_MS {
 		return
 	}
-	moved := abs(t.hover_ms - t.sought_ms) > t.slack_ms
+	moved := abs(hover.ms - t.sought_ms) > hover.slack_ms
 	if moved && (!busy || t.exact) {
-		thumbnail_seek(a, secs, false)
+		thumbnail_seek(a, hover.ms, secs, false)
 	} else if !moved && !busy && !t.exact && a.now_ms - t.asked_ms >= THUMBNAIL_REST_MS {
-		thumbnail_seek(a, secs, true)
+		thumbnail_seek(a, hover.ms, secs, true)
 	}
 }
 
@@ -151,7 +136,7 @@ thumbnail_poll :: proc(a: ^App) {
 thumbnail_render :: proc(a: ^App) {
 	t := &a.thumbnail
 	picture := &t.player.picture
-	if !t.hovered || a.device == nil || picture.serial == 0 {
+	if _, hovered := timeline_hover(a); !hovered || a.device == nil || picture.serial == 0 {
 		return
 	}
 	key := THUMBNAIL_IMAGE_KEY + picture.serial
@@ -164,7 +149,7 @@ thumbnail_render :: proc(a: ^App) {
 // a segment switch waiting among them.
 thumbnail_wants_frames :: proc(a: ^App) -> bool {
 	t := &a.thumbnail
-	if !t.player_ready || !t.hovered {
+	if _, hovered := timeline_hover(a); !t.player_ready || !hovered {
 		return false
 	}
 	return(
@@ -175,13 +160,13 @@ thumbnail_wants_frames :: proc(a: ^App) -> bool {
 	)
 }
 
-// thumbnail_draw draws the thumbnail timeline_draw asked for this frame, over every view: a raised card
-// centred on the pointer just above the timeline, kept inside the window, with the picture (black until the
-// first arrives) and the hovered moment's clock below it.
+// thumbnail_draw draws the thumbnail while the timeline has the pointer on its bare track (timeline_hover),
+// over every view: a raised card centred on the pointer just above the timeline, kept inside the window,
+// with the picture (black until the first arrives) and the hovered moment's clock below it.
 thumbnail_draw :: proc(a: ^App) {
 	t := &a.thumbnail
-	t.hovered, t.seen = t.seen, false
-	if !t.hovered {
+	hover, hovered := timeline_hover(a)
+	if !hovered {
 		return
 	}
 	pal := palette(a)
@@ -190,8 +175,8 @@ thumbnail_draw :: proc(a: ^App) {
 	label_h := math.round(dp(a, 22))
 	picture_w, picture_h := f32(size.x), f32(size.y)
 	width, height := picture_w + 2 * pad, pad + picture_h + label_h
-	x := clamp(math.round(t.hover_x - width / 2), 0, max(0, f32(a.width) - width))
-	y := max(0, math.round(t.top - dp(a, 6) - height))
+	x := clamp(math.round(hover.x - width / 2), 0, max(0, f32(a.width) - width))
+	y := max(0, math.round(hover.top - dp(a, 6) - height))
 	card := Rect{x, y, width, height}
 	picture := Rect{x + pad, y + pad, picture_w, picture_h}
 
@@ -213,7 +198,7 @@ thumbnail_draw :: proc(a: ^App) {
 		layer_pop(a)
 	}
 	label := Rect{x, picture.y + picture_h, width, label_h}
-	text(a, label, timeline_clock_text(t.hover_ms), .Small, pal.text, .Center)
+	text(a, label, timeline_clock_text(hover.ms), .Small, pal.text, .Center)
 }
 
 // The picture's size in physical pixels: THUMBNAIL_WIDTH_DIPS wide at 16:9.
@@ -247,25 +232,26 @@ thumbnail_ensure_player :: proc(a: ^App) -> bool {
 }
 
 // thumbnail_load loads an EDL of `desired`, the buffer's current segments, starting exactly at the hovered
-// time.
+// time `ms`.
 @(private = "file")
-thumbnail_load :: proc(a: ^App, desired: []Buffer_Part) {
+thumbnail_load :: proc(a: ^App, desired: []Buffer_Part, ms: i64) {
 	t := &a.thumbnail
 	buffer_parts_take(&t.parts, desired)
-	secs, _ := buffer_parts_secs(t.parts[:], t.hover_ms)
+	secs, _ := buffer_parts_secs(t.parts[:], ms)
 	mpv.player_load(&t.player, buffer_edl_url(t.parts[:]), secs)
 	t.loaded, t.load_failed = true, false
-	t.sought_ms, t.exact, t.asked_ms, t.pictured = t.hover_ms, true, a.now_ms, false
-	t.part, t.switched_ms = buffer_parts_index(t.parts[:], t.hover_ms), a.now_ms
+	t.sought_ms, t.exact, t.asked_ms, t.pictured = ms, true, a.now_ms, false
+	t.part, t.switched_ms = buffer_parts_index(t.parts[:], ms), a.now_ms
 }
 
-// thumbnail_seek asks for the hovered time; until its picture comes, the last one stays.
+// thumbnail_seek asks for the hovered time `ms`, `secs` into the EDL; until its picture comes, the last one
+// stays.
 @(private = "file")
-thumbnail_seek :: proc(a: ^App, secs: f64, exact: bool) {
+thumbnail_seek :: proc(a: ^App, ms: i64, secs: f64, exact: bool) {
 	t := &a.thumbnail
 	mpv.player_seek(&t.player, secs, exact)
-	t.sought_ms, t.exact, t.asked_ms, t.pictured = t.hover_ms, exact, a.now_ms, false
-	if part := buffer_parts_index(t.parts[:], t.hover_ms); part != t.part {
+	t.sought_ms, t.exact, t.asked_ms, t.pictured = ms, exact, a.now_ms, false
+	if part := buffer_parts_index(t.parts[:], ms); part != t.part {
 		t.part, t.switched_ms = part, a.now_ms
 	}
 }

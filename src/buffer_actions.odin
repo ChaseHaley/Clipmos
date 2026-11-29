@@ -195,7 +195,7 @@ buffer_action_enabled :: proc(a: ^App, action: Buffer_Action, at_ms: Maybe(i64) 
 	if modal_open(a) {return false}
 	_, has_current := viewer_current_ms(a)
 	valid := range_valid(a)
-	zoom := a.timeline.view.zoom
+	view, scale := a.timeline.view, timeline_scale(a)
 	switch action {
 	case .Play_Pause, .Back_5s, .Step_Back, .Step_Forward, .Forward_5s:
 		return has_current || viewer_previewing(a)
@@ -214,9 +214,9 @@ buffer_action_enabled :: proc(a: ^App, action: Buffer_Action, at_ms: Maybe(i64) 
 	case .Copy_Clip, .Export_Clip:
 		return valid && !jobs_busy(a)
 	case .Zoom_In:
-		return zoom < timeline.MAX_ZOOM
+		return timeline.view_can_zoom(view, scale, true)
 	case .Zoom_Out, .Fit:
-		return zoom > timeline.MIN_ZOOM
+		return timeline.view_can_zoom(view, scale, false)
 	case .Slower, .Faster, .Bookmark, .Fit_Session, .Fullscreen:
 		return true
 	}
@@ -266,9 +266,9 @@ buffer_action_run :: proc(a: ^App, action: Buffer_Action, at_ms: Maybe(i64) = ni
 	case .Export_Clip:
 		export_quality_toggle(a, .Clip, .Save)
 	case .Zoom_In:
-		timeline_zoom(a, TIMELINE_BUTTON_ZOOM, viewer_position_secs(a))
+		timeline_zoom(a, timeline.BUTTON_ZOOM, viewer_position_secs(a))
 	case .Zoom_Out:
-		timeline_zoom(a, 1 / TIMELINE_BUTTON_ZOOM, viewer_position_secs(a))
+		timeline_zoom(a, 1 / timeline.BUTTON_ZOOM, viewer_position_secs(a))
 	case .Fit:
 		timeline_fit(a)
 	case .Fit_Session:

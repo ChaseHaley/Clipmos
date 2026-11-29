@@ -309,106 +309,233 @@ track_span_of_items :: proc(t: ^testing.T) {
 	testing.expect_value(t, last, i64(BASE_MS + 230_000))
 }
 
+// buffer_scale is the Buffer timeline's scale over a track `total` seconds long: zoom 1 to 20, no tail.
+@(private = "file")
+buffer_scale :: proc(total: f64) -> timeline.Scale {
+	return {unit_secs = total, min_zoom = 1, max_zoom = 20, content_secs = total}
+}
+
+// editor_scale is the Editor's scale on lanes `width` pixels wide over `content` seconds: zoom in pixels per
+// second, from fitting the content up to 800, with a quarter of the window as tail.
+@(private = "file")
+editor_scale :: proc(width: f32, content: f64) -> timeline.Scale {
+	return {
+		unit_secs = f64(width),
+		min_zoom = f64(width) / (content * 1.02),
+		max_zoom = 800,
+		content_secs = content,
+		tail = 0.25,
+	}
+}
+
 @(test)
 view_x_and_view_sec_are_inverse :: proc(t: ^testing.T) {
-	total := 600.0
 	width := f32(800)
-	views := [?]timeline.View{{zoom = 1}, {zoom = 2.5, start_secs = 100}, {zoom = 20, start_secs = 570}}
-	for v in views {
-		visible := timeline.view_visible_secs(v, total)
-		testing.expectf(t, math.abs(visible - total / v.zoom) < 1e-9, "visible %v at zoom %v", visible, v.zoom)
-		testing.expect_value(t, timeline.view_x(v, total, width, v.start_secs), f32(0))
-		right := timeline.view_x(v, total, width, v.start_secs + visible)
+	Case :: struct {
+		scale: timeline.Scale,
+		view:  timeline.View,
+		span:  f64,
+	}
+	cases := [?]Case {
+		{buffer_scale(600), {zoom = 1}, 600},
+		{buffer_scale(600), {zoom = 2.5, start_secs = 100}, 240},
+		{buffer_scale(600), {zoom = 20, start_secs = 570}, 30},
+		{editor_scale(width, 100), {zoom = 40, start_secs = 12}, 20},
+	}
+	for c in cases {
+		v, s := c.view, c.scale
+		span := timeline.view_span(v, s)
+		testing.expectf(t, math.abs(span - c.span) < 1e-9, "span %v, want %v", span, c.span)
+		testing.expect_value(t, timeline.view_x(v, s, width, v.start_secs), f32(0))
+		right := timeline.view_x(v, s, width, v.start_secs + span)
 		testing.expectf(t, math.abs(right - width) < 1e-3, "right edge at %v", right)
+		px := timeline.view_px_per_sec(v, s, width)
+		testing.expectf(t, math.abs(px - f64(width) / span) < 1e-9, "%v px per second", px)
 		for x in ([?]f32{0, 1, 123.5, 400, 799}) {
-			sec := timeline.view_sec(v, total, width, x)
-			back := timeline.view_x(v, total, width, sec)
+			sec := timeline.view_sec(v, s, width, x)
+			back := timeline.view_x(v, s, width, sec)
 			testing.expectf(t, math.abs(back - x) < 1e-3, "x %v -> %v s -> x %v", x, sec, back)
 		}
 	}
 }
 
 @(test)
-view_zoom_at_keeps_anchor_fixed :: proc(t: ^testing.T) {
-	total := 600.0
+view_zoom_keeps_anchor_fixed :: proc(t: ^testing.T) {
+	s := buffer_scale(600)
 	width := f32(800)
 	for x in ([?]f32{0, 137, 400, 650, 800}) {
 		v := timeline.View {
-			zoom = 1,
+			fit = true,
 		}
-		anchor := timeline.view_sec(v, total, width, x)
-		zoom := 1.0
-		for zoom < timeline.MAX_ZOOM {
-			zoom *= 1.4
-			timeline.view_zoom_at(&v, total, width, x, zoom)
-			drift := math.abs(timeline.view_sec(v, total, width, x) - anchor)
+		timeline.view_clamp(&v, s)
+		anchor := timeline.view_sec(v, s, width, x)
+		for timeline.view_can_zoom(v, s, true) {
+			timeline.view_zoom(&v, s, timeline.BUTTON_ZOOM, anchor)
+			drift := math.abs(timeline.view_sec(v, s, width, x) - anchor)
 			testing.expectf(t, drift < 1e-6, "zoom in to %v at x %v drifted %v", v.zoom, x, drift)
 		}
-		testing.expect_value(t, v.zoom, timeline.MAX_ZOOM)
-		for zoom > timeline.MIN_ZOOM {
-			zoom /= 1.4
-			timeline.view_zoom_at(&v, total, width, x, zoom)
-			drift := math.abs(timeline.view_sec(v, total, width, x) - anchor)
+		testing.expect_value(t, v.zoom, 20.0)
+		testing.expect(t, !v.fit, "a zoomed-in view does not fit")
+		for timeline.view_can_zoom(v, s, false) {
+			timeline.view_zoom(&v, s, 1 / timeline.BUTTON_ZOOM, anchor)
+			drift := math.abs(timeline.view_sec(v, s, width, x) - anchor)
 			testing.expectf(t, drift < 1e-6, "zoom out to %v at x %v drifted %v", v.zoom, x, drift)
 		}
-		testing.expect_value(t, v.zoom, timeline.MIN_ZOOM)
+		testing.expect_value(t, v.zoom, 1.0)
 		testing.expect_value(t, v.start_secs, 0.0)
+		testing.expect(t, v.fit, "zooming all the way out fits the view")
 	}
 }
 
 @(test)
-view_zoom_at_clamps :: proc(t: ^testing.T) {
-	total := 600.0
-	width := f32(800)
+view_zoom_clamps_and_uses_the_centre_for_an_anchor_off_screen :: proc(t: ^testing.T) {
+	s := buffer_scale(600)
 	v := timeline.View {
 		zoom = 1,
 	}
-	timeline.view_zoom_at(&v, total, width, 400, 50)
+	timeline.view_zoom(&v, s, 50, 300)
 	testing.expect_value(t, v.zoom, 20.0)
 	testing.expect_value(t, v.start_secs, 285.0)
-	timeline.view_zoom_at(&v, total, width, 400, 0.1)
+	timeline.view_zoom(&v, s, 0.001, 300)
 	testing.expect_value(t, v.zoom, 1.0)
 	testing.expect_value(t, v.start_secs, 0.0)
 
 	// Zooming out near the right end pulls the window back inside the track.
 	v = {zoom = 20, start_secs = 570}
-	timeline.view_zoom_at(&v, total, width, 0, 2)
+	timeline.view_zoom(&v, s, 0.1, 570)
 	testing.expect_value(t, v.zoom, 2.0)
 	testing.expect_value(t, v.start_secs, 300.0)
+
+	// The window shows 0..300; an anchor at 500 is off screen, so the zoom keeps the centre, 150.
+	v = {zoom = 2}
+	timeline.view_zoom(&v, s, 2, 500)
+	testing.expect_value(t, v.zoom, 4.0)
+	testing.expect_value(t, v.start_secs, 75.0)
+	v = {zoom = 2}
+	timeline.view_zoom(&v, s, 2, math.nan_f64())
+	testing.expect_value(t, v.start_secs, 75.0)
 }
 
 @(test)
-view_pan_clamp_and_follow :: proc(t: ^testing.T) {
-	total := 600.0
+view_pan_clamp_and_tail :: proc(t: ^testing.T) {
+	s := buffer_scale(600)
 	v := timeline.View {
 		zoom = 10,
 	}
-	timeline.view_pan(&v, total, 100)
+	timeline.view_pan(&v, s, 100)
 	testing.expect_value(t, v.start_secs, 100.0)
-	timeline.view_pan(&v, total, 10_000)
+	testing.expect(t, v.detached, "a pan is the user's own move")
+	timeline.view_pan(&v, s, 10_000)
 	testing.expect_value(t, v.start_secs, 540.0)
-	timeline.view_pan(&v, total, -10_000)
+	timeline.view_pan(&v, s, -10_000)
 	testing.expect_value(t, v.start_secs, 0.0)
 
 	v = {zoom = 0, start_secs = -5}
-	timeline.view_clamp(&v, total)
-	testing.expect_value(t, v, timeline.View{zoom = 1, start_secs = 0})
+	timeline.view_clamp(&v, s)
+	testing.expect_value(t, v, timeline.View{zoom = 1, start_secs = 0, fit = true})
 	v = {zoom = 4, start_secs = 590}
-	timeline.view_clamp(&v, total)
+	timeline.view_clamp(&v, s)
 	testing.expect_value(t, v.start_secs, 450.0)
 	// The track shrinking under the view (pruning) clamps the window too.
-	timeline.view_clamp(&v, 100)
+	timeline.view_clamp(&v, buffer_scale(100))
 	testing.expect_value(t, v.start_secs, 75.0)
 
-	v = {zoom = 10, start_secs = 0}
-	timeline.view_follow(&v, total, 30)
+	// The Editor's 100 s at 16 px/s on 800 px: a 50 s window may scroll a quarter of itself past the end.
+	e := editor_scale(800, 100)
+	v = {zoom = 16}
+	timeline.view_pan(&v, e, 10_000)
+	testing.expect_value(t, v.start_secs, 62.5)
+	testing.expect_value(t, timeline.view_extent(v, e), 112.5)
+}
+
+@(test)
+view_fit_follows_the_scale_unless_held :: proc(t: ^testing.T) {
+	v := timeline.View {
+		fit = true,
+	}
+	timeline.view_clamp(&v, editor_scale(816, 100))
+	testing.expect_value(t, v.zoom, 8.0)
 	testing.expect_value(t, v.start_secs, 0.0)
-	timeline.view_follow(&v, total, 61)
+	// The content grows: a fitting view takes the new least zoom, unless a drag holds it.
+	timeline.view_clamp(&v, editor_scale(816, 200), hold_zoom = true)
+	testing.expect_value(t, v.zoom, 8.0)
+	timeline.view_clamp(&v, editor_scale(816, 200))
+	testing.expect_value(t, v.zoom, 4.0)
+	zoomable := timeline.view_can_zoom(v, editor_scale(816, 200), false)
+	testing.expect(t, !zoomable, "a fitting view cannot zoom out")
+
+	// Zoomed in, the view keeps its pixels per second as the content changes.
+	timeline.view_zoom(&v, editor_scale(816, 200), 2, 0)
+	testing.expect(t, !v.fit, "zoomed in")
+	timeline.view_clamp(&v, editor_scale(816, 300))
+	testing.expect_value(t, v.zoom, 8.0)
+
+	// An empty montage fits at the closest zoom.
+	v = {fit = true}
+	timeline.view_clamp(&v, editor_scale(816, 0.1))
+	testing.expect_value(t, v.zoom, 800.0)
+}
+
+@(test)
+view_follow_pages_until_the_user_moves :: proc(t: ^testing.T) {
+	s := buffer_scale(600)
+	v := timeline.View {
+		zoom = 10,
+	}
+	timeline.view_follow(&v, s, 30, true)
+	testing.expect_value(t, v.start_secs, 0.0)
+	timeline.view_follow(&v, s, 61, false)
+	testing.expect_value(t, v.start_secs, 0.0)
+	timeline.view_follow(&v, s, 61, true)
 	testing.expectf(t, math.abs(v.start_secs - 55) < 1e-9, "paged to %v", v.start_secs)
-	timeline.view_follow(&v, total, 20)
+	timeline.view_follow(&v, s, 20, true)
 	testing.expectf(t, math.abs(v.start_secs - 14) < 1e-9, "paged back to %v", v.start_secs)
-	timeline.view_follow(&v, total, 599)
+	timeline.view_follow(&v, s, 599, true)
 	testing.expect_value(t, v.start_secs, 540.0)
+
+	// Moved by hand, the window stays put until the playhead comes back into it.
+	timeline.view_pan(&v, s, -300)
+	timeline.view_follow(&v, s, 599, true)
+	testing.expect_value(t, v.start_secs, 240.0)
+	testing.expect(t, v.detached, "still detached")
+	timeline.view_follow(&v, s, 250, true)
+	testing.expect(t, !v.detached, "the playhead in the window attaches the view again")
+	timeline.view_follow(&v, s, 400, true)
+	testing.expectf(t, math.abs(v.start_secs - 394) < 1e-9, "paged to %v", v.start_secs)
+}
+
+@(test)
+view_thumb_tracks_the_window :: proc(t: ^testing.T) {
+	s := buffer_scale(600)
+	v := timeline.View {
+		zoom = 1,
+	}
+	timeline.view_clamp(&v, s)
+	_, _, scrollable := timeline.view_thumb(v, s, 400, 16)
+	testing.expect(t, !scrollable, "a fitting view has no thumb")
+
+	v = {zoom = 4, start_secs = 225}
+	offset, size, ok := timeline.view_thumb(v, s, 400, 16)
+	testing.expect(t, ok, "a zoomed view has a thumb")
+	testing.expect_value(t, size, f32(100))
+	testing.expect_value(t, offset, f32(150))
+	timeline.view_scroll_to(&v, s, 400, size, 300)
+	testing.expect_value(t, v.start_secs, 450.0)
+	testing.expect(t, v.detached, "dragging the thumb is the user's own move")
+	timeline.view_scroll_to(&v, s, 400, size, -50)
+	testing.expect_value(t, v.start_secs, 0.0)
+
+	// A thumb never gets thinner than its least size.
+	v = {zoom = 20}
+	_, size, _ = timeline.view_thumb(v, s, 200, 16)
+	testing.expect_value(t, size, f32(16))
+}
+
+// BUFFER_SPACING is the Buffer ruler's: a label at most every eighth of the viewport, whole seconds.
+@(private = "file")
+BUFFER_SPACING :: timeline.Tick_Spacing {
+	label_gap = 100,
+	min_step  = 1,
 }
 
 @(test)
@@ -419,36 +546,29 @@ ticks_are_ordered_labelled_and_evenly_dense :: proc(t: ^testing.T) {
 	fractions := [?]f64{0, 0.37, 1}
 	buf: [16]u8
 	for total in totals {
+		s := buffer_scale(total)
 		for zoom in zooms {
 			for fraction in fractions {
 				v := timeline.View {
 					zoom = zoom,
 				}
-				visible := timeline.view_visible_secs(v, total)
-				v.start_secs = (total - visible) * fraction
-				list := timeline.ticks(v, total, width, context.temp_allocator)
-				step := timeline.tick_step(zoom, total)
-
-				target := max(6, math.round(8 * zoom))
-				nominal_px := zoom * f64(width) / target
-				step_px := step / visible * f64(width)
-				testing.expectf(t, step_px >= nominal_px - 1e-6, "%v s @ %vx: step %v px", total, zoom, step_px)
-				if total / target >= 1 {
-					testing.expectf(
-						t,
-						step_px <= 2.5 * nominal_px + 1e-6,
-						"%v s @ %vx: step %v px is too sparse",
-						total,
-						zoom,
-						step_px,
-					)
+				span := timeline.view_span(v, s)
+				v.start_secs = (total - span) * fraction
+				list := timeline.ticks(v, s, width, BUFFER_SPACING, context.temp_allocator)
+				step := timeline.tick_step(span, width, BUFFER_SPACING)
+				step_px := step / span * f64(width)
+				testing.expectf(t, step >= 1, "%v s @ %vx: step %v under a second", total, zoom, step)
+				testing.expectf(t, step_px >= 100 - 1e-6, "%v s @ %vx: step %v px", total, zoom, step_px)
+				if step > 1 {
+					sparse := step_px > 250 + 1e-6
+					testing.expectf(t, !sparse, "%v s @ %vx: step %v px is too sparse", total, zoom, step_px)
 				}
 
 				previous_sec := -1.0
 				for tick, index in list {
 					testing.expectf(
 						t,
-						tick.sec >= v.start_secs && tick.sec <= v.start_secs + visible && tick.sec < total,
+						tick.sec >= v.start_secs && tick.sec <= v.start_secs + span && tick.sec < total,
 						"tick %v outside the visible window",
 						tick.sec,
 					)
@@ -481,7 +601,7 @@ ticks_are_ordered_labelled_and_evenly_dense :: proc(t: ^testing.T) {
 
 @(test)
 ticks_two_hour_labels :: proc(t: ^testing.T) {
-	list := timeline.ticks({zoom = 1}, 7200, 800, context.temp_allocator)
+	list := timeline.ticks({zoom = 1}, buffer_scale(7200), 800, BUFFER_SPACING, context.temp_allocator)
 	defer free_all(context.temp_allocator)
 
 	labels := [?]string{"0:00", "15:00", "30:00", "45:00", "1:00:00", "1:15:00", "1:30:00", "1:45:00"}
@@ -492,10 +612,46 @@ ticks_two_hour_labels :: proc(t: ^testing.T) {
 }
 
 @(test)
+ticks_minor_and_tenths_when_close :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	// One second across 800 px: labels every 0.1 s (80 px) and minor ticks a fifth of that (16 px) apart.
+	spacing := timeline.Tick_Spacing {
+		label_gap = 72,
+		minor_gap = 10,
+	}
+	v := timeline.View {
+		zoom       = 800,
+		start_secs = 2,
+	}
+	list := timeline.ticks(v, editor_scale(800, 10), 800, spacing, context.temp_allocator)
+	testing.expectf(t, len(list) == 50 || len(list) == 51, "%d ticks", len(list))
+	labelled := 0
+	for tick in list {
+		if tick.label != "" {labelled += 1}
+	}
+	testing.expectf(t, labelled >= 10, "%d labelled ticks", labelled)
+	testing.expect_value(t, list[0].label, "0:02.0")
+	testing.expect_value(t, list[1].label, "")
+	testing.expect_value(t, list[5].label, "0:02.1")
+	testing.expect_value(t, list[15].label, "0:02.3")
+
+	// Minor ticks that would crowd closer than the gap come at half steps: 5 s labels 40 px apart.
+	spacing.label_gap = 40
+	v = {zoom = 8}
+	list = timeline.ticks(v, editor_scale(800, 200), 800, spacing, context.temp_allocator)
+	testing.expect_value(t, timeline.tick_step(100, 800, spacing), 5.0)
+	testing.expect_value(t, list[1].sec, 2.5)
+	testing.expect_value(t, list[1].label, "")
+	testing.expect_value(t, list[2].label, "0:05")
+}
+
+@(test)
 ticks_empty_inputs :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
-	testing.expect_value(t, len(timeline.ticks({zoom = 1}, 0, 800, context.temp_allocator)), 0)
-	testing.expect_value(t, len(timeline.ticks({zoom = 1}, 60, 0, context.temp_allocator)), 0)
+	empty := timeline.ticks({zoom = 1}, buffer_scale(0), 800, BUFFER_SPACING, context.temp_allocator)
+	testing.expect_value(t, len(empty), 0)
+	empty = timeline.ticks({zoom = 1}, buffer_scale(60), 0, BUFFER_SPACING, context.temp_allocator)
+	testing.expect_value(t, len(empty), 0)
 }
 
 @(test)
@@ -520,6 +676,16 @@ format_duration_shapes :: proc(t: ^testing.T) {
 	buf: [16]u8
 	for c in cases {
 		testing.expect_value(t, timeline.format_duration(c.secs, buf[:]), c.text)
+	}
+	tenths := [?]Case {
+		{0.1 * 3, "0:00.3"},
+		{1.96, "0:01.9"},
+		{61.25, "1:01.2"},
+		{3600.5, "1:00:00.5"},
+		{-1, "0:00.0"},
+	}
+	for c in tenths {
+		testing.expect_value(t, timeline.format_duration(c.secs, buf[:], tenths = true), c.text)
 	}
 }
 
