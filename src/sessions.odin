@@ -158,13 +158,12 @@ sessions_delete_prompt :: proc(a: ^App, ids: []string) -> string {
 			what,
 		)
 	}
-	duration_buf: [16]u8
 	return fmt.tprintf(
 		`Delete %s and %d buffered segment%s (%s)? (Saved clips are untouched.)`,
 		what,
 		count,
 		count == 1 ? "" : "s",
-		timeline.format_duration(secs, duration_buf[:]),
+		timeline_duration_text(secs),
 	)
 }
 
@@ -207,8 +206,7 @@ sessions_destroy :: proc(a: ^App) {
 
 // Adds a bookmark at `ms` (buffer_action_ms). The bookmark carries the map CS2 reports now.
 sessions_add_bookmark :: proc(a: ^App, ms: i64) {
-	clock_buf: [16]u8
-	clock := timeline.format_clock(ms, clock_buf[:])
+	clock := timeline_clock_text(ms)
 	map_name := a.services.gsi_status.current_map
 	events.store_add_bookmark(&a.event_store, ms, fmt.tprintf("Bookmark @ %s", clock), map_name)
 	notify(a, .Success, fmt.tprintf("Bookmarked %s", clock))
