@@ -5,10 +5,8 @@ package main
 // change the same set, which config.json keeps between runs.
 
 import "core:fmt"
-import "core:math"
 import "core:strings"
 import "clipmos:events"
-import "cosmos:ui"
 
 // What each category is called on the chips and in the popup.
 EVENT_CATEGORY_LABELS :: [events.Category]string {
@@ -69,79 +67,41 @@ event_filter_chip_click :: proc(a: ^App, c: events.Category) {
 // event_filter_button draws the topbar's funnel button in `r`, lit while something is hidden (its tooltip
 // says how many types show); a click opens or closes the popup under it.
 event_filter_button :: proc(a: ^App, r: Rect) {
-	m := &a.menu
 	tip := "Filter events"
 	if !event_filter_shows_all(a) {
 		n := len(events.Category)
 		tip = fmt.tprintf("Filter events (%d of %d types shown)", n - card(a.buf.hidden_events), n)
 	}
-	selected := m.filter_open || !event_filter_shows_all(a)
-	if icon_button(a, id_of("topbar.filter"), r, .Filter, tip, true, .Ghost, selected) {
-		open := !m.filter_open
-		timeline_menu_close(a)
-		popup_close(a)
-		a.export_quality.open = false
-		m.filter_open = open
-	}
-	m.filter_anchor, m.filter_anchor_seen = r, true
+	id := id_of(EVENT_FILTER_BUTTON)
+	selected := popup_is_open(a, id) || !event_filter_shows_all(a)
+	if icon_button(a, id, r, .Filter, tip, true, .Ghost, selected) {popup_toggle(a, id)}
 }
 
+// The topbar's Filter button, which anchors the popup.
+@(private = "file")
+EVENT_FILTER_BUTTON :: "topbar.filter"
+
 /*
-Draws the Filter popup under the topbar's Filter button: "Show all", then every category with a checkbox.
-"Show all" hides everything when everything shows and shows everything otherwise. A click toggles and keeps
-the popup open; a press outside it (other than on the button, which toggles), Escape, a modal or the
-button going away closes it.
+Draws the Filter popup under the topbar's Filter button, its right edge on the button's: "Show all", then
+every category with a checkbox. "Show all" hides everything when everything shows and shows everything
+otherwise. A click toggles and keeps the popup open.
 */
 event_filter_popup_draw :: proc(a: ^App) {
-	m := &a.menu
-	seen := m.filter_anchor_seen
-	m.filter_anchor_seen = false
-	if !m.filter_open {return}
-	if !seen || modal_open(a) || key_pressed(a, .Escape) {
-		m.filter_open = false
-		return
-	}
-	pal := palette(a)
 	labels := EVENT_CATEGORY_LABELS
-	pad, row_h, box := dp(a, 5), dp(a, 24), dp(a, 14)
-	name_w := text_width(a, "Show all", .Body)
-	for c in events.Category {name_w = max(name_w, text_width(a, labels[c], .Body))}
-	width := max(m.filter_anchor.width, pad * 2 + dp(a, 16) + box + dp(a, 8) + name_w)
-	height := pad * 2 + f32(len(events.Category) + 1) * row_h
-	x := clamp(m.filter_anchor.x + m.filter_anchor.width - width, 0, max(0, f32(a.width) - width))
-	y := min(m.filter_anchor.y + m.filter_anchor.height + dp(a, 4), max(0, f32(a.height) - height))
-	panel := Rect{math.round(x), math.round(y), width, height}
-
-	layer_push(a, Rect{0, 0, f32(a.width), f32(a.height)})
-	defer layer_pop(a)
-	glass_popup(a, panel)
-	_ = interact(a, id_of("event_filter.panel"), panel)
-	body := rect_inset(panel, pad, pad)
-	for i in -1 ..< len(events.Category) {
-		row := cut_top(&body, row_h)
-		hit := interact(a, id_of("event_filter.item", i), row, .Hand)
-		if hit.hovered {fill(a, row, pal.selection, ui.pill_radius(row))}
-		content := rect_inset(row, dp(a, 8), 0)
-		mark := cut_left(&content, box)
-		mark_r := Rect{mark.x, math.round(row.y + (row.height - box) / 2), box, box}
-		_ = cut_left(&content, dp(a, 8))
-		if i < 0 {
-			all := event_filter_shows_all(a)
-			stroke(a, mark_r, pal.accent if all else pal.border, dp(a, 3), 1)
-			if all {glyph_draw(a, .Check, rect_inset(mark_r, dp(a, 2), dp(a, 2)), pal.accent)}
-			text(a, content, "Show all", .Body, pal.text)
-			if hit.clicked {event_filter_toggle_all(a)}
-			continue
-		}
-		c := events.Category(i)
-		shown := c not_in a.buf.hidden_events
-		stroke(a, mark_r, pal.accent if shown else pal.border, dp(a, 3), 1)
-		if shown {glyph_draw(a, .Check, rect_inset(mark_r, dp(a, 2), dp(a, 2)), pal.accent)}
-		text(a, content, labels[c], .Body, pal.text if shown else pal.muted)
-		if hit.clicked {event_filter_toggle(a, c)}
+	width := menu_width(a, "Show all", true)
+	for c in events.Category {width = max(width, menu_width(a, labels[c], true))}
+	size := [2]f32{width, menu_height(a, len(events.Category) + 1)}
+	panel, open := popup_begin(a, id_of(EVENT_FILTER_BUTTON), size, align = .End)
+	if !open {return}
+	defer popup_end(a)
+	rows := menu_rows(a, panel)
+	if menu_check_row(a, id_of("event_filter.item", -1), &rows, "Show all", event_filter_shows_all(a), true) {
+		event_filter_toggle_all(a)
 	}
-	pressed := a.ui.mouse_pressed != {}
-	if pressed && !rect_contains(panel, a.ui.pointer) && !rect_contains(m.filter_anchor, a.ui.pointer) {
-		m.filter_open = false
+	for c in events.Category {
+		shown := c not_in a.buf.hidden_events
+		if menu_check_row(a, id_of("event_filter.item", int(c)), &rows, labels[c], shown, true) {
+			event_filter_toggle(a, c)
+		}
 	}
 }

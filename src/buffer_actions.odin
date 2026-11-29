@@ -200,8 +200,8 @@ buffer_action_enabled :: proc(a: ^App, action: Buffer_Action, at_ms: Maybe(i64) 
 	case .Play_Pause, .Back_5s, .Step_Back, .Step_Forward, .Forward_5s:
 		return has_current || viewer_previewing(a)
 	case .Volume_Up, .Volume_Down:
-		// The quality popup takes Up and Down while it is open.
-		return !a.export_quality.open
+		// An open popup takes Up and Down.
+		return !popup_any_open(a)
 	case .Start_Clip, .End_Clip:
 		_, given := at_ms.?
 		return given || has_current
@@ -246,9 +246,9 @@ buffer_action_run :: proc(a: ^App, action: Buffer_Action, at_ms: Maybe(i64) = ni
 	case .Faster:
 		buffer_step_speed(a, 1)
 	case .Volume_Up:
-		volume_nudge(a, 1)
+		volume_nudge(a, .Viewer, 1)
 	case .Volume_Down:
-		volume_nudge(a, -1)
+		volume_nudge(a, .Viewer, -1)
 	case .Start_Clip:
 		mark_in(a, buffer_action_ms(a, at_ms))
 	case .End_Clip:

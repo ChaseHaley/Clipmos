@@ -209,7 +209,8 @@ timeline_draw :: proc(a: ^App, r: Rect) {
 		timeline_track_input(a, track, track_hit, has_track)
 		// The bare track (not a marker, a group or a handle, which own their hover) shows the hover
 		// thumbnail, except while dragging or with a menu or popover open.
-		if has_track && track_hit.hovered && tl.drag == .None && !timeline_menu_is_open(a) {
+		quiet := tl.drag == .None && !popup_any_open(a) && !timeline_group_open(a)
+		if has_track && track_hit.hovered && quiet {
 			pixel_ms := timeline.view_visible_secs(tl.view, total) * 1000 / f64(max(track.width, 1))
 			thumbnail_hover(a, timeline_time_at(a, track, a.ui.pointer.x), pixel_ms, a.ui.pointer.x, r.y)
 		}
@@ -275,7 +276,6 @@ timeline_track_input :: proc(a: ^App, track: Rect, hit: Interaction, has_track: 
 		if hit.double_clicked {
 			timeline_mark_press(a, hit.pos.x, 0)
 		} else {
-			timeline_menu_close(a)
 			tl.drag, tl.drag_ms = .Scrub, timeline_time_at(a, track, hit.pos.x)
 		}
 	}
@@ -303,7 +303,6 @@ timeline_track_input :: proc(a: ^App, track: Rect, hit: Interaction, has_track: 
 @(private = "file")
 timeline_mark_press :: proc(a: ^App, x: f32, owner: Id) {
 	tl := &a.timeline
-	timeline_menu_close(a)
 	mark_in(a, timeline_time_at(a, tl.track, x))
 	start := a.buf.range.in_ms
 	viewer_seek_ms(a, start, true)
@@ -346,7 +345,6 @@ timeline_marker_press :: proc(a: ^App, id: Id, hit: Interaction, ms: i64) {
 		if hit.double_clicked && tl.drag == .None {timeline_mark_press(a, hit.pos.x, id)}
 	}
 	if hit.clicked && tl.mark_owner != id {
-		timeline_menu_close(a)
 		viewer_seek_event(a, ms)
 	}
 }
@@ -868,7 +866,6 @@ timeline_handle_input :: proc(a: ^App, track: Rect, kind: Timeline_Drag, hit: In
 	tl := &a.timeline
 	if hit.pressed && tl.drag == .None {
 		r := a.buf.range
-		timeline_menu_close(a)
 		tl.drag = kind
 		tl.drag_ms = r.in_ms if kind == .In_Handle else r.out_ms
 		tl.move_range = .Alt in a.ui.modifiers && timeline.range_valid(r)

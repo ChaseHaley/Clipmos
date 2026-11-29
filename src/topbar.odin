@@ -167,11 +167,7 @@ topbar_draw :: proc(a: ^App, r: Rect) {
 	brand := Rect{x, y, brand_btn_w, h}
 	brand_id := id_of("topbar.brand")
 	brand_clicked, face, _ := button_face(a, brand_id, brand, .Ghost, selected = popup_is_open(a, brand_id))
-	if brand_clicked {
-		timeline_menu_close(a)
-		a.export_quality.open = false
-		popup_toggle(a, brand_id)
-	}
+	if brand_clicked {popup_toggle(a, brand_id)}
 	topbar_icon_draw(a, {face.x + inset, math.round(face.y + (face.height - icon) / 2), icon, icon})
 	text(a, {face.x + inset + icon + icon_gap, face.y, brand_w, face.height}, "Clipmos", .Strong, pal.text)
 	x += brand_btn_w + gap

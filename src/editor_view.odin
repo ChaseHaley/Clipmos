@@ -4,7 +4,6 @@ import "core:fmt"
 import "core:math"
 import "core:strconv"
 import "core:strings"
-import "cosmos:ui"
 import "clipmos:montage"
 
 // Layout of the Editor body, in DIPs.
@@ -25,9 +24,6 @@ EDITOR_TRIM_MS :: 1000
 // The inspector's quick speed presets; the slider and the field reach any speed in [SPEED_MIN, SPEED_MAX].
 EDITOR_SPEED_PRESETS :: [?]f64{0.1, 0.25, 0.5, 1, 2, 4, 8}
 EDITOR_SPEED_FIELD_W :: 64
-// The inline master volume slider's width, and the popup's when the transport row is too narrow for it.
-EDITOR_MASTER_SLIDER_W :: 80
-EDITOR_MASTER_POPUP_SLIDER_W :: 120
 
 // The Editor's state: the playhead in output time, the selection (a part or an audio clip, by id; for a
 // part also the index it last had, so a deleted part's neighbour can take over), the preview players, the
@@ -46,11 +42,6 @@ Editor :: struct {
 	speed_field:    Bound_Field,
 	seen_revision:  u64,
 	seen_epoch:     u64,
-	// The master volume popup, open above the speaker button at master_anchor; master_seen says the
-	// transport row drew that button this frame, so the popup closes when the button is gone.
-	master_open:    bool,
-	master_anchor:  Rect,
-	master_seen:    bool,
 }
 
 editor_init :: proc(a: ^App) {
@@ -77,7 +68,6 @@ editor_enter :: proc(a: ^App) {
 // Leaving the Editor stops its playback and drops what its timeline was doing.
 editor_leave :: proc(a: ^App) {
 	editor_set_playing(a, false)
-	editor_menu_close(a)
 	editor_timeline_reset(a)
 	focus_clear(a)
 }
@@ -142,7 +132,7 @@ editor_draw :: proc(a: ^App, r: Rect) -> (toast_area: Rect) {
 	editor_inspector_draw(a, inspector)
 	editor_transport_draw(a, transport)
 	editor_timeline_draw(a, timeline)
-	editor_master_popup_draw(a)
+	volume_popup_draw(a, .Editor_Master)
 	editor_menu_draw(a)
 	return body
 }
@@ -213,8 +203,8 @@ editor_jump_edit :: proc(a: ^App, dir: int) {
 
 // The Editor's keys: those of the Editor actions (editor_actions), and Space to play; the arrows seek a
 // second and, with Ctrl, jump between edit points; Home and End go to either end; "," and "." step a frame;
-// Up and Down set the master volume; + - and 0 zoom; Escape clears the selection. Up, Down and Escape are
-// the quality popup's while it is open.
+// Up and Down set the master volume; + - and 0 zoom; Escape clears the selection. Up, Down and Escape are an
+// open popup's.
 @(private = "file")
 editor_keys :: proc(a: ^App) {
 	if text_focused(a) || modal_open(a) {return}
@@ -227,10 +217,10 @@ editor_keys :: proc(a: ^App) {
 	if key_pressed(a, .Arrow_Right, {.Control}) {editor_jump_edit(a, 1)}
 	if key_pressed(a, .Home) {editor_seek(a, 0, true)}
 	if key_pressed(a, .End) {editor_seek(a, montage.total_out_secs(a.montage), true)}
-	if !a.export_quality.open {
-		volume := editor_master_volume(a)
-		if key_pressed(a, .Arrow_Up) {editor_set_master_volume(a, volume + EDITOR_MASTER_STEP)}
-		if key_pressed(a, .Arrow_Down) {editor_set_master_volume(a, volume - EDITOR_MASTER_STEP)}
+	if !popup_any_open(a) {
+		if key_pressed(a, .Arrow_Up) {volume_nudge(a, .Editor_Master, 1)}
+		if key_pressed(a, .Arrow_Down) {volume_nudge(a, .Editor_Master, -1)}
+		if key_pressed(a, .Escape) {editor_select(a, 0)}
 	}
 	// "," and "." step a frame; with Shift they are "<" and ">", which step the same way.
 	if key_pressed(a, .Comma) || key_pressed(a, .Comma, {.Shift}) {editor_step_frame(a, false)}
@@ -242,8 +232,6 @@ editor_keys :: proc(a: ^App) {
 		editor_zoom(a, 1 / TIMELINE_BUTTON_ZOOM, e.out_secs)
 	}
 	if key_pressed(a, .Digit_0) || key_pressed(a, .Numpad_0) {editor_zoom_fit(a)}
-	popup := e.menu.open || e.master_open || a.export_quality.open
-	if !popup && key_pressed(a, .Escape) {editor_select(a, 0)}
 }
 
 @(private = "file")
@@ -317,9 +305,9 @@ editor_transport_draw :: proc(a: ^App, r: Rect) {
 	export_w := button_width(a, export_label, .Download, .Primary)
 	rest := gap * 6 + split_w + clock_w + export_w + icon + dp(a, 60)
 	if exporting {rest += icon + gap}
-	folded := row.width - rest < icon + dp(a, 5) + dp(a, EDITOR_MASTER_SLIDER_W) + dp(a, 4)
+	folded := row.width - rest < icon + volume_slider_room(a) + dp(a, 4)
 	_ = cut_left(&row, dp(a, 4))
-	editor_master_draw(a, &row, folded)
+	volume_control_draw(a, .Editor_Master, &row, folded)
 	_ = cut_left(&row, gap)
 	split_r := cut_left(&row, split_w)
 	if button(a, id_of("editor.split"), split_r, split.label, .Normal, split.glyph, tooltip = split.shortcut) {
@@ -339,14 +327,12 @@ editor_transport_draw :: proc(a: ^App, r: Rect) {
 	if button(a, id_of("editor.export"), export_rect, export_label, .Primary, .Download, !busy, export_open) {
 		export_quality_toggle(a, .Editor, .Save)
 	}
-	export_quality_anchor(a, .Editor, .Save, export_rect)
 	_ = cut_right(&row, gap)
 	copy_rect := cut_right(&row, icon)
 	copy_open := export_quality_showing(a, .Editor, .Copy)
 	if icon_button(a, id_of("editor.copy"), copy_rect, .Copy, "Copy to clipboard", !busy, selected = copy_open) {
 		export_quality_toggle(a, .Editor, .Copy)
 	}
-	export_quality_anchor(a, .Editor, .Copy, copy_rect)
 	if exporting {
 		bar := Rect{export_rect.x, export_rect.y + export_rect.height - dp(a, 3), export_rect.width, dp(a, 3)}
 		layer_push(a, export_rect)
@@ -585,94 +571,6 @@ editor_speed_fine_draw :: proc(a: ^App, r: Rect, id: u64) {
 		if typed, ok := strconv.parse_f64(typed_text); ok && typed > 0 {editor_set_speed(a, to, typed)}
 	}
 	text(a, unit, "x", .Body, pal.muted)
-}
-
-// The speaker for the master volume: muted or silent shows the muted speaker.
-@(private = "file")
-editor_master_glyph :: proc(a: ^App) -> Glyph {
-	return .Mute if editor_master_muted(a) || editor_master_volume(a) == 0 else .Volume
-}
-
-// The speaker button and, unless `folded`, the inline master volume slider after it. The button mutes and
-// unmutes; folded, it opens the master volume popup instead. The wheel over the button moves the level too.
-@(private = "file")
-editor_master_draw :: proc(a: ^App, row: ^Rect, folded: bool) {
-	e := &a.editor
-	h := row.height
-	if h > row.width {return}
-	icon_r := cut_left(row, h)
-	tip := "Master volume (Up / Down)" if folded else ("Unmute" if editor_master_muted(a) else "Mute")
-	selected := folded && e.master_open
-	if icon_button(a, id_of("editor.master"), icon_r, editor_master_glyph(a), tip, true, .Normal, selected) {
-		if folded {
-			e.master_open = !e.master_open
-		} else {
-			editor_toggle_master_mute(a)
-		}
-	}
-	e.master_anchor, e.master_seen = icon_r, true
-	if notches, _ := wheel_take(a, icon_r); notches != 0 {
-		editor_set_master_volume(a, editor_master_volume(a) + int(math.round(notches)) * EDITOR_MASTER_STEP)
-	}
-	if folded {return}
-	e.master_open = false
-	_ = cut_left(row, dp(a, 5))
-	editor_master_slider(a, id_of("editor.master_slider"), cut_left(row, dp(a, EDITOR_MASTER_SLIDER_W)))
-}
-
-// A 0-100 master volume slider with the level in its tooltip; the wheel over it moves the level.
-@(private = "file")
-editor_master_slider :: proc(a: ^App, id: Id, r: Rect) {
-	value := f64(editor_master_volume(a))
-	if slider(a, id, r, &value, 0, 100, 1) {editor_set_master_volume(a, int(math.round(value)))}
-	tooltip_set(a, id, r, fmt.tprintf("Master volume %d%%", editor_master_volume(a)))
-	if notches, _ := wheel_take(a, r); notches != 0 {
-		editor_set_master_volume(a, editor_master_volume(a) + int(math.round(notches)) * EDITOR_MASTER_STEP)
-	}
-}
-
-// The master volume popup above the speaker button, when the transport row folded the slider: a mute toggle,
-// the slider and the level. A press outside it (other than on the button, which toggles it), Escape or the
-// button going away closes it. Drawn after the rest of the Editor, so it lies over it.
-@(private = "file")
-editor_master_popup_draw :: proc(a: ^App) {
-	e := &a.editor
-	seen := e.master_seen
-	e.master_seen = false
-	if !e.master_open {return}
-	if !seen || modal_open(a) || key_pressed(a, .Escape) {
-		e.master_open = false
-		return
-	}
-	pal := palette(a)
-	pad, h := dp(a, 6), dp(a, 24)
-	level_w := text_width(a, "100%", .Small)
-	width := pad * 2 + h + dp(a, 6) + dp(a, EDITOR_MASTER_POPUP_SLIDER_W) + dp(a, 8) + level_w
-	height := pad * 2 + h
-	x := clamp(e.master_anchor.x, 0, max(0, f32(a.width) - width))
-	y := max(0, e.master_anchor.y - dp(a, 4) - height)
-	panel := Rect{math.round(x), math.round(y), width, height}
-
-	layer_push(a, Rect{0, 0, f32(a.width), f32(a.height)})
-	defer layer_pop(a)
-	glass_popup(a, panel, ui.pill_radius(panel))
-	_ = interact(a, id_of("editor.master_popup"), panel)
-	row := rect_inset(panel, pad, pad)
-	tip := "Unmute" if editor_master_muted(a) else "Mute"
-	if icon_button(a, id_of("editor.master_popup.mute"), cut_left(&row, h), editor_master_glyph(a), tip) {
-		editor_toggle_master_mute(a)
-	}
-	_ = cut_left(&row, dp(a, 6))
-	text(a, cut_right(&row, level_w), fmt.tprintf("%d%%", editor_master_volume(a)), .Small, pal.muted, .Right)
-	_ = cut_right(&row, dp(a, 8))
-	editor_master_slider(a, id_of("editor.master_popup.slider"), row)
-	if notches, _ := wheel_take(a, panel); notches != 0 {
-		editor_set_master_volume(a, editor_master_volume(a) + int(math.round(notches)) * EDITOR_MASTER_STEP)
-	}
-	pressed := a.ui.mouse_pressed != {}
-	if pressed && !rect_contains(panel, a.ui.pointer) && !rect_contains(e.master_anchor, a.ui.pointer) {
-		e.master_open = false
-	}
 }
 
 // The speed preset chips, each as wide as its label so none is ever cut short. When the seven do not fit the

@@ -157,9 +157,6 @@ editor_set_scrubbing :: proc(a: ^App, scrubbing: bool) {
 	a.editor.player.scrubbing = scrubbing
 }
 
-// How many percent one wheel notch or Arrow Up/Down moves the master volume.
-EDITOR_MASTER_STEP :: 5
-
 // The Editor's master volume: a monitoring level for the preview only. It scales what the video players and
 // the audio tracks' players play, never the montage's own volumes or the export.
 @(private = "file")
