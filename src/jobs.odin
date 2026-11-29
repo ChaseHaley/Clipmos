@@ -9,6 +9,7 @@ import "clipmos:buffer"
 import "clipmos:export"
 import "clipmos:process"
 import "clipmos:share"
+import "clipmos:timeline"
 import "cosmos:host"
 import "cosmos:platform"
 
@@ -206,7 +207,7 @@ jobs_poll :: proc(a: ^App) {
 // saved.
 jobs_export_clip :: proc(a: ^App, target: Export_Target, compression: export.Compression) {
 	if jobs_busy(a) {return}
-	if !range_valid(a) {
+	if !timeline.range_valid(a.buf.range) {
 		notify(a, .Info, RANGE_UNSET_TEXT)
 		return
 	}
@@ -250,7 +251,7 @@ jobs_export_plans :: proc(
 	switch source {
 	case .Clip:
 		r := a.buf.range
-		if range_valid(a) {request = export.clip_request(r.in_ms, r.out_ms, "", context.temp_allocator)}
+		if timeline.range_valid(r) {request = export.clip_request(r.in_ms, r.out_ms, "", context.temp_allocator)}
 	case .Editor:
 		request, _ = export.montage_request(a.montage, services_segments(a), "", context.temp_allocator)
 	}
@@ -391,7 +392,7 @@ jobs_done :: proc(a: ^App, done: Jobs_Done) {
 			jobs_copied(a, r.saved)
 		case:
 			notify(a, .Success, fmt.tprintf("Saved: %s", r.saved.filename))
-			a.buf.sidebar_tab = .Clips
+			right_rail_show_clips(a)
 			services_refresh(a)
 		}
 	case .Youtube_Import, .Ytdlp_Install, .Ytdlp_Update:

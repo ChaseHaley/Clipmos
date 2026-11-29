@@ -5,7 +5,6 @@ import "cosmos:platform"
 import "cosmos:ui"
 import "clipmos:events"
 import "clipmos:montage"
-import "clipmos:timeline"
 
 // Right-rail metrics in DIPs (spec-buffer-ui 5): its cards, tabs, filter chips and list rows.
 RIGHT_RAIL_ROW_GAP :: 5
@@ -23,17 +22,39 @@ RIGHT_RAIL_LIST_PAD_Y :: 6
 RIGHT_RAIL_LIST_GAP :: 7
 RIGHT_RAIL_BADGE :: 23
 RIGHT_RAIL_BADGE_GLYPH :: 14
+RIGHT_RAIL_FOOTER_PAD_X :: 8
+RIGHT_RAIL_FOOTER_PAD_Y :: 7
+RIGHT_RAIL_FOOTER_CONTROL :: 28
 
 // The filter chip count: "All", then one per event category (EVENT_CATEGORY_LABELS).
 RIGHT_RAIL_CHIPS :: len(events.Category) + 1
 
-// The right rail's state across frames: each list's scroll and the tab underline's slide (0 = Events,
-// 1 = Clips).
+// Which list the lower half of the right rail shows.
+Right_Rail_Tab :: enum {
+	Events,
+	Clips,
+}
+
+// The right rail's state across frames: the lower half's tab, each list's scroll and the tab underline's
+// slide (0 = Events, 1 = Clips).
 Right_Rail :: struct {
+	tab:            Right_Rail_Tab,
 	montage_scroll: Scroll,
 	events_scroll:  Scroll,
 	clips_scroll:   Scroll,
 	tab_slide:      ui.Motion,
+}
+
+// Shows the saved clips in the lower half, as after an export.
+right_rail_show_clips :: proc(a: ^App) {
+	a.right_rail.tab = .Clips
+}
+
+// The Editor Clips island's height for its content as of its last draw: the head over the queue; false
+// before the queue was first drawn.
+right_rail_montage_height :: proc(a: ^App) -> (height: f32, known: bool) {
+	content := a.right_rail.montage_scroll.content
+	return dp(a, RAIL_HEAD_HEIGHT) + content, content > 0
 }
 
 // A change to the Editor Clips queue requested by a control while the cards were drawn; applied after the
@@ -171,14 +192,14 @@ right_rail_lists :: proc(a: ^App, r: Rect) {
 	tabs := cut_top(&area, dp(a, RIGHT_RAIL_TAB_HEIGHT))
 	filter_rects: [RIGHT_RAIL_CHIPS]Rect
 	filter: Rect
-	if a.buf.sidebar_tab == .Events {
+	if a.right_rail.tab == .Events {
 		height := right_rail_filter_layout(a, area, &filter_rects)
 		filter = cut_top(&area, height)
 	}
-	footer := cut_bottom(&area, 2 * dp(a, RAIL_FOOTER_PAD_Y) + dp(a, RAIL_FOOTER_CONTROL))
+	footer := cut_bottom(&area, 2 * dp(a, RIGHT_RAIL_FOOTER_PAD_Y) + dp(a, RIGHT_RAIL_FOOTER_CONTROL))
 
 	scoped := services_scoped_events(a)
-	switch a.buf.sidebar_tab {
+	switch a.right_rail.tab {
 	case .Events:
 		right_rail_events(a, area, scoped)
 	case .Clips:
@@ -189,26 +210,26 @@ right_rail_lists :: proc(a: ^App, r: Rect) {
 	_ = interact(a, id_of("right_rail.tabs"), tabs)
 	line_h(a, tabs.x, tabs.x + tabs.width, tabs.y + tabs.height - 1, pal.border)
 	half := tabs.width / 2
-	labels := [Sidebar_Tab]string {
+	labels := [Right_Rail_Tab]string {
 		.Events = fmt.tprintf("Events (%d)", len(scoped)),
 		.Clips  = fmt.tprintf("Clips (%d)", len(a.clips)),
 	}
-	for tab in Sidebar_Tab {
+	for tab in Right_Rail_Tab {
 		tab_r := Rect{tabs.x + f32(int(tab)) * half, tabs.y, half, tabs.height - 1}
 		interaction := interact(a, id_of("right_rail.tab", int(tab)), tab_r)
 		if interaction.clicked {
-			a.buf.sidebar_tab = tab
+			a.right_rail.tab = tab
 		}
-		selected := a.buf.sidebar_tab == tab
+		selected := a.right_rail.tab == tab
 		color := pal.text if selected || interaction.hovered else pal.muted
 		text(a, tab_r, labels[tab], Text_Kind.Strong if selected else Text_Kind.Body, color, .Center)
 	}
-	tab_t := slide_step(a, &a.right_rail.tab_slide, 1 if a.buf.sidebar_tab == .Clips else 0)
+	tab_t := slide_step(a, &a.right_rail.tab_slide, 1 if a.right_rail.tab == .Clips else 0)
 	underline := dp(a, RIGHT_RAIL_TAB_UNDERLINE)
 	bar := Rect{tabs.x + tab_t * half, tabs.y + tabs.height - 1 - underline, half, underline}
 	accent_bar(a, bar, pal.accent, underline / 2)
 
-	if a.buf.sidebar_tab == .Events {
+	if a.right_rail.tab == .Events {
 		_ = interact(a, id_of("right_rail.filter"), filter)
 		// All toggles every type on or off, like the topbar filter popup's "Show all".
 		if button(a, id_of("right_rail.filter_chip", 0), filter_rects[0], "All", .Chip,
@@ -228,7 +249,7 @@ right_rail_lists :: proc(a: ^App, r: Rect) {
 
 	_ = interact(a, id_of("right_rail.lists_footer"), footer)
 	line_h(a, footer.x, footer.x + footer.width, footer.y, pal.border)
-	button_r := rect_inset(footer, dp(a, RAIL_FOOTER_PAD_X), dp(a, RAIL_FOOTER_PAD_Y))
+	button_r := rect_inset(footer, dp(a, RIGHT_RAIL_FOOTER_PAD_X), dp(a, RIGHT_RAIL_FOOTER_PAD_Y))
 	if button(a, id_of("right_rail.open_clips"), button_r, "Open Clips Folder", .Normal, .Folder) {
 		if !platform.open_path(a.config.clips_dir) {
 			notify(a, .Error, fmt.tprintf("Could not open %s", a.config.clips_dir))
@@ -268,7 +289,7 @@ right_rail_row_height :: proc(a: ^App) -> f32 {
 	return 2 * dp(a, RIGHT_RAIL_LIST_PAD_Y) + max(lines, dp(a, RIGHT_RAIL_BADGE))
 }
 
-// Draws the scoped events oldest first. A list scrolled to its bottom stays pinned there as events arrive.
+// Draws the scoped events oldest first. A list scrolled to its bottom stays there as events arrive.
 @(private = "file")
 right_rail_events :: proc(a: ^App, body: Rect, scoped: []events.Event) {
 	pal := palette(a)
@@ -282,14 +303,7 @@ right_rail_events :: proc(a: ^App, body: Rect, scoped: []events.Event) {
 	if count == 0 {
 		content = 2 * pad + dp(a, RAIL_LINE_SMALL)
 	}
-	// The widget unpins the list when the user scrolls away from its end; re-pin it once they scroll back to
-	// the end (and on the first frame), judged against last frame's height, then hand scroll_begin this
-	// frame's height so a pinned list lands on the newest row at once.
-	if scroll.offset >= max(0, scroll.content - body.height) - 1 {
-		scroll.pinned_bottom = true
-	}
-	scroll.content = content
-	origin := scroll_begin(a, scroll, body)
+	origin := scroll_begin_following(a, scroll, body, content)
 	x := body.x + pad
 	w := body.width - 2 * pad
 	if count == 0 {
@@ -305,9 +319,8 @@ right_rail_events :: proc(a: ^App, body: Rect, scoped: []events.Event) {
 		}
 		e := scoped[i]
 		color := event_color(a, e.kind)
-		clock_buf: [16]u8
-		clock := timeline.format_clock(e.timestamp_ms, clock_buf[:])
-		sub := fmt.tprintf("%s · %s", e.map_name, clock) if len(e.map_name) > 0 else fmt.tprintf("%s", clock)
+		clock := timeline_clock_text(e.timestamp_ms)
+		sub := fmt.tprintf("%s · %s", e.map_name, clock) if len(e.map_name) > 0 else clock
 		glows := events.kind_tier(e.kind) == .Ace
 		if right_rail_row(a, id_of(e.id), row, body, event_glyph(e.kind), color, true, glows, e.label, sub) {
 			viewer_seek_event(a, e.timestamp_ms)
@@ -345,8 +358,7 @@ right_rail_clips :: proc(a: ^App, body: Rect) {
 			break
 		}
 		clip := a.clips[i]
-		clock_buf: [16]u8
-		clock := timeline.format_clock(clip.created_ms, clock_buf[:])
+		clock := timeline_clock_text(clip.created_ms)
 		sub := fmt.tprintf("%s · %s", format_bytes(clip.size), clock)
 		if right_rail_row(a, id_of(clip.path), row, body, .Film, pal.accent, false, false, clip.filename, sub) {
 			viewer_preview_clip(a, clip)
@@ -380,12 +392,10 @@ right_rail_row :: proc(
 	pad_x := dp(a, RIGHT_RAIL_LIST_PAD_X)
 	size := dp(a, RIGHT_RAIL_BADGE)
 	badge_r := Rect{row.x + pad_x, row.y + (row.height - size) / 2, size, size}
-	// The badge sits on an opaque base so the ace glow, drawn first and kept tight and faint, only rims it,
-	// even where the raised surface is translucent (on fullscreen's glass); the ace glyph goes on a layer
-	// above so nothing drawn for the badge can cover it.
+	// The ace glyph goes on a layer above the badge so nothing drawn for the badge can cover it; its glow,
+	// drawn first, is kept tight and faint.
 	if glows {
-		glow(a, badge_r, color_alpha(color, 0.35), radius, dp(a, 3))
-		fill(a, badge_r, pal.surface, radius)
+		rail_ace_glow(a, badge_r, color_alpha(color, 0.35), radius, dp(a, 3))
 	}
 	if badge {
 		fill(a, badge_r, pal.card, radius)

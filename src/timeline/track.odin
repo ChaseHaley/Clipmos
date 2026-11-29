@@ -8,11 +8,9 @@ package timeline
 import "core:math"
 import "clipmos:buffer"
 
-// Item is one buffer segment placed on the timeline. `segment` indexes the `[]buffer.Segment` the track was
-// built from; `start_sec` is the sum of all earlier durations; `start_ms`/`end_ms` are the segment's absolute
-// bounds (the active segment's end follows the wall clock).
+// Item is one buffer segment placed on the timeline: `start_sec` is the sum of all earlier durations;
+// `start_ms`/`end_ms` are the segment's absolute bounds (the active segment's end follows the wall clock).
 Item :: struct {
-	segment:       int,
 	start_sec:     f64,
 	duration_secs: f64,
 	start_ms:      i64,
@@ -33,7 +31,7 @@ track_build :: proc(segments: []buffer.Segment, now_ms: i64, allocator := contex
 	track := Track {
 		items = make([dynamic]Item, 0, len(segments), allocator),
 	}
-	for segment, index in segments {
+	for segment in segments {
 		duration := segment.duration_secs
 		if !(duration > 0) || math.is_inf(duration) {
 			duration = 0
@@ -44,7 +42,6 @@ track_build :: proc(segments: []buffer.Segment, now_ms: i64, allocator := contex
 		append(
 			&track.items,
 			Item {
-				segment = index,
 				start_sec = track.total_secs,
 				duration_secs = duration,
 				start_ms = segment.start_ms,
@@ -100,6 +97,7 @@ pos_to_abs :: proc(t: Track, sec: f64) -> i64 {
 // locate finds the item under timeline position `sec` (clamped to the track) and the offset into that
 // item's media, clamped to `[0, duration_secs]`. A position exactly on a boundary belongs to the earlier
 // item. An empty track returns `item = -1`.
+@(private = "file")
 locate :: proc(t: Track, sec: f64) -> (item: int, offset_secs: f64) {
 	if len(t.items) == 0 {
 		return -1, 0
@@ -119,22 +117,15 @@ locate :: proc(t: Track, sec: f64) -> (item: int, offset_secs: f64) {
 	return item, clamp(target - found.start_sec, 0, found.duration_secs)
 }
 
-// locate_abs is where a seek to absolute time `ms` lands (spec-recording 4.8 with the spec-buffer-ui E22
-// fix): the item containing `ms`; else, inside a gap, the next item at offset 0; else the first item at 0
-// when `ms` precedes the buffer, or the last item at its end when it follows it. An empty track returns
-// `item = -1`.
-locate_abs :: proc(t: Track, ms: i64) -> (item: int, offset_secs: f64) {
-	for candidate, index in t.items {
-		if ms < candidate.start_ms {
-			return index, 0
-		}
-		if ms <= candidate.end_ms {
-			return index, clamp(f64(ms - candidate.start_ms) / 1000, 0, candidate.duration_secs)
-		}
+// snap_abs is where a seek to absolute time `ms` lands (spec-recording 4.8 with the spec-buffer-ui E22
+// fix): `ms` itself inside an item; inside a gap, the next item's start; the first item's start when `ms`
+// precedes the buffer, or the last item's end when it follows it. False for an empty track.
+snap_abs :: proc(t: Track, ms: i64) -> (snapped: i64, ok: bool) {
+	for item in t.items {
+		if ms < item.start_ms {return item.start_ms, true}
+		if ms <= item.end_ms {return ms, true}
 	}
-	if len(t.items) == 0 {
-		return -1, 0
-	}
-	last := len(t.items) - 1
-	return last, t.items[last].duration_secs
+	if len(t.items) == 0 {return 0, false}
+	last := t.items[len(t.items) - 1]
+	return last.start_ms + i64(math.round(last.duration_secs * 1000)), true
 }

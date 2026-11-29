@@ -137,7 +137,7 @@ fullscreen_wanted :: proc(a: ^App, panel: Fullscreen_Panel) -> bool {
 	if panel == .Bottom && fullscreen_dock_pinned(a) {return true}
 	// The dock's popups (the group popover, the menus) float above it, over the rails' areas: the pointer on
 	// them keeps the dock and brings no rail out.
-	dock_popup := dock_popup_open(a)
+	dock_popup := fullscreen_dock_popup_open(a)
 	if panel == .Bottom && dock_popup {return true}
 	in_area := u.pointer_inside && rect_contains(fullscreen_panel_area(a, panel), u.pointer)
 	if in_area && !(panel != .Bottom && dock_popup) {return true}
@@ -145,6 +145,14 @@ fullscreen_wanted :: proc(a: ^App, panel: Fullscreen_Panel) -> bool {
 	r := fullscreen_panel_rect(a, panel)
 	if .Left in u.mouse_down && rect_contains(r, u.press_at[.Left].pos) {return true}
 	return text_focused(a) || modal_open(a)
+}
+
+// Whether the open popup is anchored in the dock, which keeps the dock out.
+@(private = "file")
+fullscreen_dock_popup_open :: proc(a: ^App) -> bool {
+	at := popup_anchor_rect(a) or_return
+	_, inside := rect_clip(at, fullscreen_panel_area(a, .Bottom))
+	return inside
 }
 
 // Whether a panel other than a pinned dock or a flashed one is out over the video, even partly, which keeps
@@ -221,13 +229,15 @@ fullscreen_draw :: proc(a: ^App, full: Rect) -> (toast_area: Rect) {
 			fullscreen_islands(a, panel, r)
 		}
 		layer_pop(a)
-		if t < 1 {
-			ui.fade_draw(&a.list, mark, {opacity = t})
-			// The fade dims what the panel drew; its glass clears with it.
-			for &layer in a.list.layers[mark.layers:] {layer.blur *= t}
-		}
+		if t < 1 {fade_layers(a, mark, t)}
 	}
 	return event_ribbon_toast_area(a, toast_area)
+}
+
+// Fades what was drawn since `mark` to opacity `t`; the glass drawn there clears with it.
+fade_layers :: proc(a: ^App, mark: render.Draw_Mark, t: f32) {
+	ui.fade_draw(&a.list, mark, {opacity = t})
+	for &layer in a.list.layers[mark.layers:] {layer.blur *= t}
 }
 
 // Draws `panel`, at `r`, as islands: the left rail as one, as tall as its content up to the space there is;
@@ -239,24 +249,21 @@ fullscreen_islands :: proc(a: ^App, panel: Fullscreen_Panel, r: Rect) {
 	gap := dp(a, FULLSCREEN_GAP)
 	switch panel {
 	case .Left:
-		scroll := &a.left_rail.scroll
-		content := scroll.content
+		height, known := left_rail_height(a)
 		island := Rect{r.x + gap, r.y + gap, r.width - gap, r.height - 2 * gap}
-		if content > 0 {island.height = min(island.height, dp(a, RAIL_HEAD_HEIGHT) + content)}
+		if known {island.height = min(island.height, height)}
 		glass_overlay(a, island)
 		left_rail_content(a, island)
-		if scroll.content != content {a.dirty = true}
+		if after, _ := left_rail_height(a); after != height {a.dirty = true}
 	case .Right:
-		scroll := &a.right_rail.montage_scroll
-		content := scroll.content
+		height, known := right_rail_montage_height(a)
 		rail := Rect{r.x, r.y + gap, r.width - gap, r.height - 2 * gap}
-		montage_max := dp(a, RAIL_HEAD_HEIGHT) + content if content > 0 else rail.height
-		montage_r, lists := right_rail_split(rail, gap, montage_max)
+		montage_r, lists := right_rail_split(rail, gap, height if known else rail.height)
 		glass_overlay(a, montage_r)
 		glass_overlay(a, lists)
 		right_rail_montage(a, montage_r)
 		right_rail_lists(a, lists)
-		if scroll.content != content {a.dirty = true}
+		if after, _ := right_rail_montage_height(a); after != height {a.dirty = true}
 	case .Bottom:
 		width := min(r.width - 2 * dp(a, FULLSCREEN_DOCK_SIDE), dp(a, FULLSCREEN_DOCK_MAX))
 		island := Rect{r.x + math.round((r.width - width) / 2), r.y + gap, width, dock_height(a)}

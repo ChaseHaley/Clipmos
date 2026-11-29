@@ -9,10 +9,11 @@ import win "core:sys/windows"
 UNIX_EPOCH_AS_FILETIME_MS :: 11_644_473_600_000
 
 // format_clock writes the local wall-clock time of Unix epoch milliseconds `ms` as `HH:MM:SS` (24-hour,
-// two digits each) into `buf` and returns that slice of it. The conversion uses the Windows time zone
-// settings including the daylight-saving rule in force on that date; if Windows cannot convert the time it
-// falls back to UTC. `buf` needs at least 8 bytes; a shorter buffer yields the truncated text.
-format_clock :: proc(ms: i64, buf: []u8) -> string {
+// two digits each), or `HH:MM` without `seconds`, into `buf` and returns that slice of it. The conversion
+// uses the Windows time zone settings including the daylight-saving rule in force on that date; if Windows
+// cannot convert the time it falls back to UTC. `buf` needs at least 8 bytes; a shorter buffer yields the
+// truncated text.
+format_clock :: proc(ms: i64, buf: []u8, seconds := true) -> string {
 	hour, minute, second := utc_time_of_day(ms)
 	if ms > -UNIX_EPOCH_AS_FILETIME_MS {
 		ticks := u64(ms + UNIX_EPOCH_AS_FILETIME_MS) * 10_000
@@ -27,6 +28,7 @@ format_clock :: proc(ms: i64, buf: []u8) -> string {
 			hour, minute, second = int(local.hour), int(local.minute), int(local.second)
 		}
 	}
+	if !seconds {return fmt.bprintf(buf, "%02d:%02d", hour, minute)}
 	return fmt.bprintf(buf, "%02d:%02d:%02d", hour, minute, second)
 }
 

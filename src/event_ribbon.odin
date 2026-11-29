@@ -1,10 +1,10 @@
 package main
 
-// The event ribbon (WORK-661): after a jump key (Ctrl+Left/Right, H, L) it names the event the jump went to,
-// between the events before and after it, in a strip at the bottom of the video. In fullscreen it rides above
-// the dock while the dock shows, else sits at the bottom of the screen. It shows until the playhead is
-// EVENT_RIBBON_AFTER_MS past the event, fading over the last EVENT_RIBBON_FADE_MS, or leaves the event's
-// lead-in.
+// The event ribbon (WORK-661): after a jump key (Ctrl+Left/Right, H, L) it names the event the jump went to
+// (viewer_seeked_event), between the events before and after it, in a strip at the bottom of the video. In
+// fullscreen it rides above the dock while the dock shows, else sits at the bottom of the screen. It shows
+// until the playhead is EVENT_RIBBON_AFTER_MS past the event, fading over the last EVENT_RIBBON_FADE_MS, or
+// leaves the event's lead-in.
 
 import "core:fmt"
 import "core:math"
@@ -23,16 +23,16 @@ EVENT_RIBBON_MARGIN :: 12
 @(private = "file")
 EVENT_RIBBON_SIDE_MARGIN :: 16
 
-// The jump the ribbon names, and where it was last drawn (empty while hidden).
+// Whether a jump key showed the ribbon and it has not hidden since, and where it was last drawn (empty while
+// hidden).
 Event_Ribbon :: struct {
-	shown:    bool,
-	event_ms: i64,
-	rect:     Rect,
+	shown: bool,
+	rect:  Rect,
 }
 
-// Names the event at `event_ms`, which a jump key went to.
-event_ribbon_show :: proc(a: ^App, event_ms: i64) {
-	a.event_ribbon.shown, a.event_ribbon.event_ms = true, event_ms
+// Names the event the jump key just went to.
+event_ribbon_show :: proc(a: ^App) {
+	a.event_ribbon.shown = true
 }
 
 // One stop of the jump keys: the strongest event at a time, `more` counting the others there.
@@ -82,23 +82,22 @@ event_ribbon_draw :: proc(a: ^App, video: Rect, bottom_y: f32) {
 	r := &a.event_ribbon
 	r.rect = {}
 	if !r.shown {return}
-	at, ok := viewer_current_ms(a)
-	// A seek clamped into a gap lands a little off the lead-in; 250 ms of slack keeps the ribbon then.
-	lead_in := r.event_ms - EVENT_PREROLL_MS - 250
-	if !ok || viewer_previewing(a) || at < lead_in || at > r.event_ms + EVENT_RIBBON_AFTER_MS {
+	event_ms, ok := viewer_seeked_event(a, EVENT_RIBBON_AFTER_MS)
+	if !ok || viewer_previewing(a) {
 		r.shown = false
 		return
 	}
 	stops := event_ribbon_stops(a)
 	index := -1
 	for s, i in stops {
-		if s.ms == r.event_ms {index = i;break}
+		if s.ms == event_ms {index = i;break}
 	}
 	if index < 0 {
 		r.shown = false
 		return
 	}
-	past := at - (r.event_ms + EVENT_RIBBON_AFTER_MS - EVENT_RIBBON_FADE_MS)
+	at, _ := viewer_current_ms(a)
+	past := at - (event_ms + EVENT_RIBBON_AFTER_MS - EVENT_RIBBON_FADE_MS)
 	alpha := f32(1) if past <= 0 else clamp(1 - f32(past) / EVENT_RIBBON_FADE_MS, 0, 1)
 
 	Part :: struct {
@@ -159,8 +158,5 @@ event_ribbon_draw :: proc(a: ^App, video: Rect, bottom_y: f32) {
 	}
 	layer_pop(a)
 	layer_pop(a)
-	if alpha < 1 {
-		ui.fade_draw(&a.list, mark, {opacity = alpha})
-		for &layer in a.list.layers[mark.layers:] {layer.blur *= alpha}
-	}
+	if alpha < 1 {fade_layers(a, mark, alpha)}
 }

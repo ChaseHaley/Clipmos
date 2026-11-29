@@ -298,7 +298,8 @@ viewer_poll :: proc(a: ^App) {
 		v.position_ms = buffer_parts_ms(v.parts[:], p.state.time_pos)
 		v.has_position = true
 	}
-	if v.playing_clip && v.playing && v.has_position && range_valid(a) && v.position_ms >= a.buf.range.out_ms {
+	clip_ended := timeline.range_valid(a.buf.range) && v.position_ms >= a.buf.range.out_ms
+	if v.playing_clip && v.playing && v.has_position && clip_ended {
 		viewer_set_playing(a, false)
 	}
 	if _, kept := buffer_parts_secs(desired, v.position_ms); !kept {
@@ -457,22 +458,32 @@ viewer_position_secs :: proc(a: ^App) -> f64 {
 
 // How far before an event a seek to it lands, so the moments leading up to it play (E21).
 EVENT_PREROLL_MS :: 5000
+// A seek clamped into a gap lands a little off the lead-in; this much slack still counts it as leading up.
+@(private = "file")
+EVENT_LEAD_IN_SLACK_MS :: 250
 
 // viewer_seek_event moves the playhead EVENT_PREROLL_MS before the event at `event_ms` and remembers the
-// event for viewer_event_anchor_ms.
+// event for viewer_seeked_event.
 viewer_seek_event :: proc(a: ^App, event_ms: i64) {
 	viewer_seek_ms(a, event_ms - EVENT_PREROLL_MS)
 	a.viewer.event_ms, a.viewer.has_event = event_ms, true
 }
 
-// viewer_event_anchor_ms is where the next and previous event are counted from: the event the last event
-// seek went to while the playhead still leads up to it (a seek clamped into the buffer lands later, but
-// before the event), else the playhead.
-viewer_event_anchor_ms :: proc(a: ^App) -> (ms: i64, ok: bool) {
-	ms = viewer_current_ms(a) or_return
+// viewer_seeked_event is the event the last event seek went to while the playhead is in its lead-in (a seek
+// clamped into the buffer lands later, but before the event) or at most `after_ms` past it.
+viewer_seeked_event :: proc(a: ^App, after_ms: i64 = 0) -> (event_ms: i64, ok: bool) {
+	at := viewer_current_ms(a) or_return
 	v := &a.viewer
-	if v.has_event && ms >= v.event_ms - EVENT_PREROLL_MS && ms <= v.event_ms {return v.event_ms, true}
-	return ms, true
+	lead_in := v.event_ms - EVENT_PREROLL_MS - EVENT_LEAD_IN_SLACK_MS
+	if !v.has_event || at < lead_in || at > v.event_ms + after_ms {return}
+	return v.event_ms, true
+}
+
+// viewer_event_anchor_ms is where the next and previous event are counted from: viewer_seeked_event, else
+// the playhead.
+viewer_event_anchor_ms :: proc(a: ^App) -> (ms: i64, ok: bool) {
+	if event, seeked := viewer_seeked_event(a); seeked {return event, true}
+	return viewer_current_ms(a)
 }
 
 // viewer_seek_ms moves the playhead to absolute time `ms`, leaving clip preview first, and lets the timeline
@@ -480,13 +491,12 @@ viewer_event_anchor_ms :: proc(a: ^App) -> (ms: i64, ok: bool) {
 // (E22). Inexact seeks go to keyframes for live scrubbing; only a target outside the loaded EDL reloads.
 viewer_seek_ms :: proc(a: ^App, ms: i64, exact := true) {
 	v := &a.viewer
-	item, offset := timeline.locate_abs(a.track, ms)
-	if item < 0 {
+	target, ok := timeline.snap_abs(a.track, ms)
+	if !ok {
 		return
 	}
 	timeline_follow(a)
 	v.playing_clip = false
-	target := a.track.items[item].start_ms + i64(math.round(offset * 1000))
 	v.position_ms, v.has_position = target, true
 	if v.preview {
 		viewer_preview_free(v)
@@ -523,7 +533,7 @@ viewer_toggle_play :: proc(a: ^App) {
 
 // Plays the clip range from its start, pausing at its end.
 viewer_play_clip :: proc(a: ^App) {
-	if !range_valid(a) {return}
+	if !timeline.range_valid(a.buf.range) {return}
 	viewer_seek_ms(a, a.buf.range.in_ms)
 	viewer_set_playing(a, true)
 	a.viewer.playing_clip = true
@@ -822,8 +832,8 @@ viewer_target_ms :: proc(a: ^App) -> i64 {
 	if !v.has_position {
 		return a.track.items[0].start_ms
 	}
-	item, offset := timeline.locate_abs(a.track, v.position_ms)
-	return a.track.items[item].start_ms + i64(math.round(offset * 1000))
+	target, _ := timeline.snap_abs(a.track, v.position_ms)
+	return target
 }
 
 @(private = "file")

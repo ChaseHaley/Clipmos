@@ -489,17 +489,13 @@ settings_pair_field :: proc(
 	r := r
 	text(a, cut_top(&r, dp(a, SETTINGS_LABEL_H)), label, .Small, palette(a).muted)
 	_ = cut_top(&r, dp(a, SETTINGS_LABEL_GAP))
-	pad := dp(a, TOPBAR_SEGMENT_PAD)
 	left_w := max(button_width(a, options[0], .None, .Segment), dp(a, 78))
 	right_w := max(button_width(a, options[1], .None, .Segment), dp(a, 78))
-	group := Rect{r.x, r.y, left_w + right_w + pad * 3, r.height}
-	left_r := Rect{group.x + pad, group.y + pad, left_w, group.height - pad * 2}
-	right_r := Rect{left_r.x + left_w + pad, group.y + pad, right_w, group.height - pad * 2}
+	group := Rect{r.x, r.y, segment_pair_width(a, left_w, right_w), r.height}
 	pick_left, pick_right = segment_pair(
 		a,
 		group,
-		left_r,
-		right_r,
+		left_w,
 		slide,
 		right_selected,
 		ids[0],
