@@ -1,16 +1,11 @@
 package main
 
-import "base:runtime"
+import "core:math"
 import "core:slice"
 import "core:strings"
-import "core:sync"
-import "core:thread"
 import "clipmos:buffer"
 import "clipmos:waveform"
 import "cosmos:host"
-
-// How often waveform_poll drops the footage analysis of segments that left the buffer.
-WAVEFORM_PRUNE_MS :: 30_000
 
 // Where an audio file's analysis stands.
 Waveform_File_State :: enum {
@@ -27,18 +22,22 @@ Waveform_File :: struct {
 	secs:  f64,
 }
 
+Waveform_Worker :: Worker(Waveform_Request, Waveform_Result)
+
 /*
 The audio peaks the editor timeline draws, analysed on a worker thread as they are first asked for: whole
-audio files (keys owned), and buffer footage in chunks per segment file (keys and footage owned). `runs`
-and `batch` are scratch kept between calls so asking every frame allocates nothing.
+audio files (keys owned), and buffer footage in chunks per segment file (keys and footage owned). The
+worker takes the newest request first, so what the timeline shows now is decoded before what it showed a
+moment ago. `runs` and `batch` are scratch kept between calls so asking every frame allocates nothing;
+`pruned_scan_ms` is the snapshot the footage was last pruned against.
 */
 Waveform_Service :: struct {
-	worker:    ^Waveform_Worker,
-	files:     map[string]Waveform_File,
-	footage:   map[string]^waveform.Footage,
-	runs:      [dynamic]waveform.Run,
-	batch:     [dynamic]Waveform_Result,
-	pruned_ms: i64,
+	worker:         ^Waveform_Worker,
+	files:          map[string]Waveform_File,
+	footage:        map[string]^waveform.Footage,
+	runs:           [dynamic]waveform.Run,
+	batch:          [dynamic]Waveform_Result,
+	pruned_scan_ms: i64,
 }
 
 /*
@@ -60,21 +59,6 @@ Waveform_Result :: struct {
 	status:  waveform.Decode_Status,
 }
 
-/*
-The worker thread: a queue guarded by `mutex`, taken newest first so what the timeline shows now is
-decoded before what it showed a moment ago, and the inbox results go back through. `cancel` kills the
-running ffmpeg when the service is destroyed.
-*/
-Waveform_Worker :: struct {
-	thread: ^thread.Thread,
-	mutex:  sync.Mutex,
-	cond:   sync.Cond,
-	queue:  [dynamic]Waveform_Request,
-	stop:   bool,
-	cancel: bool,
-	inbox:  host.Inbox(Waveform_Result),
-}
-
 // Starts the worker thread. Without it audio files show flat and footage silent.
 waveform_init :: proc(a: ^App) {
 	s := &a.waveforms
@@ -82,33 +66,21 @@ waveform_init :: proc(a: ^App) {
 	s.footage = make(map[string]^waveform.Footage)
 	s.runs = make([dynamic]waveform.Run)
 	s.batch = make([dynamic]Waveform_Result)
-	w := new(Waveform_Worker)
-	w.queue = make([dynamic]Waveform_Request)
-	host.inbox_init(&w.inbox, host.waker_platform(&a.desktop))
-	w.thread = thread.create(waveform_run)
-	if w.thread == nil {
-		waveform_worker_free(w)
-		return
-	}
-	w.thread.data = w
-	w.thread.init_context = context
-	thread.start(w.thread)
-	s.worker = w
+	s.worker = worker_create(
+		Waveform_Request,
+		Waveform_Result,
+		waveform_run,
+		waveform_request_destroy,
+		waveform_result_destroy,
+		.Lifo,
+		host.waker_platform(&a.desktop),
+	)
 }
 
 // Kills the running ffmpeg, joins the worker and frees everything.
 waveform_destroy :: proc(a: ^App) {
 	s := &a.waveforms
-	if w := s.worker; w != nil {
-		sync.atomic_store(&w.cancel, true)
-		sync.mutex_lock(&w.mutex)
-		w.stop = true
-		sync.cond_signal(&w.cond)
-		sync.mutex_unlock(&w.mutex)
-		thread.join(w.thread)
-		thread.destroy(w.thread)
-		waveform_worker_free(w)
-	}
+	worker_destroy(s.worker)
 	for path, &file in s.files {
 		delete(path)
 		waveform.peaks_destroy(&file.peaks)
@@ -126,19 +98,17 @@ waveform_destroy :: proc(a: ^App) {
 	s^ = {}
 }
 
-// Takes the worker's results into the caches, redrawing when any arrived, and now and then drops the
-// footage of segments that left the buffer.
+// Drops the footage of segments that left the buffer when a new snapshot arrives, and takes the worker's
+// results into the caches, redrawing when any arrived.
 waveform_poll :: proc(a: ^App) {
 	s := &a.waveforms
-	now := services_now_ms(a)
-	if now - s.pruned_ms >= WAVEFORM_PRUNE_MS {
-		s.pruned_ms = now
+	if a.has_snapshot && a.snapshot.scanned_ms != s.pruned_scan_ms {
+		s.pruned_scan_ms = a.snapshot.scanned_ms
 		waveform_prune(s, services_segments(a))
 	}
-	w := s.worker
-	if w == nil || !host.inbox_pending(&w.inbox) {return}
-	_ = host.inbox_take(&w.inbox, &s.batch)
+	if s.worker == nil || !worker_take(s.worker, &s.batch) {return}
 	a.dirty = true
+	now := services_now_ms(a)
 	for &result in s.batch {
 		waveform_apply(s, &result, now)
 		waveform_result_destroy(&result)
@@ -189,13 +159,24 @@ waveform_footage_columns :: proc(a: ^App, from_ms, to_ms: f64, out: []f32) {
 	// Every unknown span is marked before any peak is folded in, so a column shared by two segments shows
 	// the analysed one.
 	for segment in segments {
+		view_from, view_to := i64(math.floor(from_ms)), i64(math.ceil(to_ms))
+		if _, _, shown := buffer.overlap(segment, view_from, view_to, 0); !shown {continue}
 		at := (f64(segment.start_ms) - from_ms) / 1000
 		secs := f64(segment.end_ms - segment.start_ms) / 1000
-		if at >= to || at + secs <= 0 {continue}
 		f := waveform_footage(s, segment.path)
 		clear(&s.runs)
 		waveform.footage_plan(f, 0, to, at, secs, now, &s.runs)
-		waveform_submit_runs(s, segment.path, segment.is_active)
+		for run in s.runs {
+			worker_submit(
+				s.worker,
+				Waveform_Request {
+					path = strings.clone(segment.path),
+					footage = true,
+					run = run,
+					active = segment.is_active,
+				},
+			)
+		}
 		waveform.footage_mark_unknown(out, 0, to, at, secs, f)
 	}
 	for segment in segments {
@@ -223,13 +204,7 @@ waveform_file :: proc(s: ^Waveform_Service, path: string) -> ^Waveform_File {
 		file.state = .Failed
 		return file
 	}
-	request := Waveform_Request {
-		path = strings.clone(path),
-	}
-	sync.mutex_lock(&s.worker.mutex)
-	append(&s.worker.queue, request)
-	sync.cond_signal(&s.worker.cond)
-	sync.mutex_unlock(&s.worker.mutex)
+	worker_submit(s.worker, Waveform_Request{path = strings.clone(path)})
 	return file
 }
 
@@ -242,24 +217,7 @@ waveform_footage :: proc(s: ^Waveform_Service, path: string) -> ^waveform.Footag
 	return f
 }
 
-// Hands the worker one request per run in `s.runs`, for the segment file at `path`.
-@(private = "file")
-waveform_submit_runs :: proc(s: ^Waveform_Service, path: string, active: bool) {
-	if len(s.runs) == 0 {return}
-	w := s.worker
-	sync.mutex_lock(&w.mutex)
-	for run in s.runs {
-		append(&w.queue, Waveform_Request{path = strings.clone(path), footage = true, run = run, active = active})
-	}
-	sync.cond_signal(&w.cond)
-	sync.mutex_unlock(&w.mutex)
-}
-
-/*
-Stores one result. A whole file's buckets move into its peaks. A footage run is final once OBS no longer
-writes its segment; a failed run of a finished segment counts as silence, since decoding it again would
-fail again, while one of the segment OBS is writing is tried again later.
-*/
+// Stores one result: a whole file's buckets move into its peaks, and a footage run ends in its chunks.
 @(private = "file")
 waveform_apply :: proc(s: ^Waveform_Service, result: ^Waveform_Result, now_ms: i64) {
 	request := result.request
@@ -278,15 +236,8 @@ waveform_apply :: proc(s: ^Waveform_Service, result: ^Waveform_Result, now_ms: i
 		}
 		return
 	}
-	f, ok := s.footage[request.path]
-	if !ok {return}
-	switch {
-	case result.status == .Ok:
-		waveform.footage_store(f, request.run, result.buckets, !request.active, now_ms)
-	case result.status == .Failed && !request.active:
-		waveform.footage_store(f, request.run, nil, true, now_ms)
-	case:
-		waveform.footage_fail(f, request.run, now_ms)
+	if f, ok := s.footage[request.path]; ok {
+		waveform.footage_finish(f, request.run, result.buckets, result.status, request.active, now_ms)
 	}
 }
 
@@ -309,35 +260,24 @@ waveform_prune :: proc(s: ^Waveform_Service, segments: []buffer.Segment) {
 	}
 }
 
-// The worker thread: decodes one queued request at a time, newest first, until told to stop.
+// Decodes one request on the worker thread.
 @(private = "file")
-waveform_run :: proc(t: ^thread.Thread) {
-	w := (^Waveform_Worker)(t.data)
-	// The worker gets its own scratch arena so it never shares the UI thread's temp allocator.
-	temp: runtime.Default_Temp_Allocator
-	runtime.default_temp_allocator_init(&temp, 4 * runtime.Kilobyte, runtime.heap_allocator())
-	defer runtime.default_temp_allocator_destroy(&temp)
-	context.temp_allocator = runtime.default_temp_allocator(&temp)
-
-	for {
-		sync.mutex_lock(&w.mutex)
-		for len(w.queue) == 0 && !w.stop {sync.cond_wait(&w.cond, &w.mutex)}
-		if w.stop {
-			sync.mutex_unlock(&w.mutex)
-			return
-		}
-		request := pop(&w.queue)
-		sync.mutex_unlock(&w.mutex)
-
-		start, length: f64
-		if request.footage {start, length = waveform.run_span(request.run)}
-		result := Waveform_Result {
-			request = request,
-		}
-		result.buckets, result.secs, result.status = waveform.decode(request.path, start, length, &w.cancel)
-		if host.inbox_push(&w.inbox, result) != nil {waveform_result_destroy(&result)}
-		free_all(context.temp_allocator)
+waveform_run :: proc(w: ^Waveform_Worker, request: ^Waveform_Request) {
+	start, length: f64
+	if request.footage {start, length = waveform.run_span(request.run)}
+	result := Waveform_Result {
+		request = request^,
 	}
+	result.buckets, result.secs, result.status = waveform.decode(request.path, start, length, &w.cancel)
+	// The result takes the path over.
+	request^ = {}
+	worker_post(w, result)
+}
+
+@(private = "file")
+waveform_request_destroy :: proc(request: ^Waveform_Request) {
+	delete(request.path)
+	request^ = {}
 }
 
 @(private = "file")
@@ -345,12 +285,4 @@ waveform_result_destroy :: proc(result: ^Waveform_Result) {
 	delete(result.request.path)
 	delete(result.buckets)
 	result^ = {}
-}
-
-@(private = "file")
-waveform_worker_free :: proc(w: ^Waveform_Worker) {
-	for request in w.queue {delete(request.path)}
-	delete(w.queue)
-	host.inbox_destroy(&w.inbox, waveform_result_destroy)
-	free(w)
 }

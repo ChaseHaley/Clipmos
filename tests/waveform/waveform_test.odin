@@ -169,7 +169,7 @@ footage_plan_merges_contiguous_missing_chunks :: proc(t: ^testing.T) {
 	// A view inside the file asks only for the chunks it overlaps, and a stored chunk splits the runs.
 	f2: waveform.Footage
 	defer waveform.footage_destroy(&f2)
-	waveform.footage_store(&f2, {first = 2, count = 1}, flat(waveform.CHUNK_BUCKETS, 1), true, 0)
+	waveform.footage_finish(&f2, {first = 2, count = 1}, flat(waveform.CHUNK_BUCKETS, 1), .Ok, false, 0)
 	waveform.footage_plan(&f2, 15, 45, 0, 3600, 0, &runs)
 	testing.expect(t, slice.equal(runs[:], []waveform.Run{{1, 1}, {3, 2}}))
 	// A view before the file's start or past its footage asks for nothing.
@@ -179,50 +179,78 @@ footage_plan_merges_contiguous_missing_chunks :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(runs), 0)
 }
 
+// A run of the file OBS is writing that comes back short leaves the rest of its chunks unknown and asks
+// again later; once OBS is done with the file the same short output is final.
 @(test)
-footage_store_splits_runs_and_retries_partial_chunks :: proc(t: ^testing.T) {
+footage_finish_retries_partial_chunks_of_the_live_file :: proc(t: ^testing.T) {
 	f: waveform.Footage
 	defer waveform.footage_destroy(&f)
 	runs: [dynamic]waveform.Run
 	defer delete(runs)
 	waveform.footage_plan(&f, 0, 30, 0, 30, 0, &runs)
 	testing.expect(t, slice.equal(runs[:], []waveform.Run{{0, 3}}))
-	// The file OBS is writing gave 1.5 chunks: the half chunk is partial and the third is still missing.
+	// The file OBS is writing gave 1.5 chunks: from 15 s on the 30 s view in 5 s columns is unknown.
 	buckets := flat(waveform.CHUNK_BUCKETS + waveform.CHUNK_BUCKETS / 2, 10)
-	waveform.footage_store(&f, runs[0], buckets, false, 1000)
-	testing.expect_value(t, f.chunks[0].state, waveform.Chunk_State.Done)
-	testing.expect_value(t, f.chunks[1].state, waveform.Chunk_State.Partial)
-	testing.expect_value(t, int(f.chunks[1].count), waveform.CHUNK_BUCKETS / 2)
-	testing.expect_value(t, f.chunks[2].state, waveform.Chunk_State.Partial)
-	testing.expect_value(t, int(f.chunks[2].count), 0)
+	waveform.footage_finish(&f, runs[0], buckets, .Ok, true, 1000)
+	out: [6]f32
+	waveform.footage_mark_unknown(out[:], 0, 30, 0, 30, &f)
+	expect_columns(t, out[:], {0, 0, 0, -1, -1, -1})
 	clear(&runs)
 	waveform.footage_plan(&f, 0, 30, 0, 30, 1000 + waveform.PARTIAL_RETRY_MS - 1, &runs)
 	testing.expect_value(t, len(runs), 0)
 	waveform.footage_plan(&f, 0, 30, 0, 30, 1000 + waveform.PARTIAL_RETRY_MS, &runs)
 	testing.expect(t, slice.equal(runs[:], []waveform.Run{{1, 2}}))
-	// Once OBS is done with the file the same short output is final.
-	waveform.footage_store(&f, runs[0], flat(waveform.CHUNK_BUCKETS / 2, 10), true, 9000)
-	testing.expect_value(t, f.chunks[1].state, waveform.Chunk_State.Done)
-	testing.expect_value(t, f.chunks[2].state, waveform.Chunk_State.Done)
+	waveform.footage_finish(&f, runs[0], flat(waveform.CHUNK_BUCKETS / 2, 10), .Ok, false, 9000)
+	out = {}
+	waveform.footage_mark_unknown(out[:], 0, 30, 0, 30, &f)
+	expect_columns(t, out[:], {0, 0, 0, 0, 0, 0})
+	clear(&runs)
+	waveform.footage_plan(&f, 0, 30, 0, 30, 1_000_000, &runs)
+	testing.expect_value(t, len(runs), 0)
+
 	// A chunk a few buckets short is complete even while OBS writes.
-	f.chunks[0] = {}
-	waveform.footage_store(&f, {0, 1}, flat(waveform.CHUNK_BUCKETS - 2, 10), false, 0)
-	testing.expect_value(t, f.chunks[0].state, waveform.Chunk_State.Done)
+	near: waveform.Footage
+	defer waveform.footage_destroy(&near)
+	waveform.footage_plan(&near, 0, 10, 0, 10, 0, &runs)
+	waveform.footage_finish(&near, runs[len(runs) - 1], flat(waveform.CHUNK_BUCKETS - 2, 10), .Ok, true, 0)
+	clear(&runs)
+	waveform.footage_plan(&near, 0, 10, 0, 10, 1_000_000, &runs)
+	testing.expect_value(t, len(runs), 0)
 }
 
+// A failed or cancelled run of the file OBS is writing, or a cancelled one of a finished file, is tried again
+// later; a failed run of a finished file would fail again, so it counts as silence.
 @(test)
-footage_fail_retries_later :: proc(t: ^testing.T) {
-	f: waveform.Footage
-	defer waveform.footage_destroy(&f)
+footage_finish_retries_or_silences_a_failed_run :: proc(t: ^testing.T) {
+	Vector :: struct {
+		status: waveform.Decode_Status,
+		active: bool,
+		retry:  bool,
+	}
+	vectors := []Vector {
+		{.Failed, true, true},
+		{.Cancelled, true, true},
+		{.Cancelled, false, true},
+		{.Failed, false, false},
+	}
 	runs: [dynamic]waveform.Run
 	defer delete(runs)
-	waveform.footage_plan(&f, 0, 10, 0, 10, 0, &runs)
-	waveform.footage_fail(&f, runs[0], 100)
-	clear(&runs)
-	waveform.footage_plan(&f, 0, 10, 0, 10, 100 + waveform.FAIL_RETRY_MS - 1, &runs)
-	testing.expect_value(t, len(runs), 0)
-	waveform.footage_plan(&f, 0, 10, 0, 10, 100 + waveform.FAIL_RETRY_MS, &runs)
-	testing.expect_value(t, len(runs), 1)
+	for v in vectors {
+		f: waveform.Footage
+		defer waveform.footage_destroy(&f)
+		clear(&runs)
+		waveform.footage_plan(&f, 0, 10, 0, 10, 0, &runs)
+		waveform.footage_finish(&f, runs[0], nil, v.status, v.active, 100)
+		clear(&runs)
+		waveform.footage_plan(&f, 0, 10, 0, 10, 100 + waveform.FAIL_RETRY_MS - 1, &runs)
+		testing.expectf(t, len(runs) == 0, "%v: asked again before its retry time", v)
+		waveform.footage_plan(&f, 0, 10, 0, 10, 100 + waveform.FAIL_RETRY_MS, &runs)
+		testing.expectf(t, (len(runs) == 1) == v.retry, "%v: asked again: %d runs", v, len(runs))
+		out: [2]f32
+		waveform.footage_mark_unknown(out[:], 0, 10, 0, 10, &f)
+		want := f32(-1) if v.retry else 0
+		testing.expectf(t, out[0] == want, "%v: the column is %v", v, out[0])
+	}
 }
 
 @(test)
@@ -232,7 +260,8 @@ footage_columns_show_unknown_known_and_gaps :: proc(t: ^testing.T) {
 	a, b: waveform.Footage
 	defer waveform.footage_destroy(&a)
 	defer waveform.footage_destroy(&b)
-	waveform.footage_store(&a, {0, 2}, flat(waveform.CHUNK_BUCKETS + waveform.CHUNK_BUCKETS / 2, 255), false, 0)
+	half := flat(waveform.CHUNK_BUCKETS + waveform.CHUNK_BUCKETS / 2, 255)
+	waveform.footage_finish(&a, {0, 2}, half, .Ok, true, 0)
 	out: [10]f32
 	slice.fill(out[:], 0)
 	// The view is 0..50 s in 5 s columns.
