@@ -17,14 +17,17 @@ Montage_Options :: struct {
 	// Re-encodes every part, even of a lossless montage, at this average video bitrate in kbit/s, scaled
 	// down when that bitrate is thin for the source picture (fit_height); 0 encodes at a constant quality.
 	video_kbps:  int,
-	// Without a bitrate, anything but Original re-encodes every part, even of a lossless montage, at the
-	// compression's quality, picture and frame rate caps (compression_preset).
+	// Without a bitrate, Smaller and Compact re-encode every part, even of a lossless montage, at the
+	// compression's quality, picture and frame rate caps (compression_preset). Discord is export_share's.
 	compression: Compression,
 	// The audio bitrate of re-encoded parts and the audio mix in kbit/s; 0 means the compression's, or
 	// DEFAULT_AUDIO_KBPS for Original.
 	audio_kbps:  int,
 	// The file name's fallback when the title gives none; "" means "montage".
 	fallback:    string,
+	// With video_kbps, encodes every part in two libx264 passes at TWO_PASS_PRESET, for the best picture
+	// that bitrate buys, rather than in one quick pass.
+	two_pass:    bool,
 }
 
 // Stage weights relative to a re-encode, per second of output: stream copies and the audio-only
@@ -35,6 +38,9 @@ COPY_WEIGHT :: 0.25
 CONCAT_WEIGHT :: 0.1
 @(private)
 MIX_WEIGHT :: 0.3
+// The first of two passes, relative to the second: it decodes as much but encodes far less.
+@(private)
+FIRST_PASS_WEIGHT :: 0.5
 
 /*
 Whether the montage's parts are stream-copied (no part re-encoded): every part at 1x, unmuted and at
@@ -69,7 +75,7 @@ export_montage :: proc(
 }
 
 // export_montage with options (tests force libx264 so they pass on machines without NVENC; a copy for
-// sharing sets a bitrate; a save may ask for compression).
+// sharing sets a bitrate; a save may ask for compression). At Discord it is export_share's.
 export_montage_with :: proc(
 	req: Montage_Request,
 	options: Montage_Options,
@@ -79,6 +85,10 @@ export_montage_with :: proc(
 	allocator := context.allocator,
 ) -> Result {
 	if len(req.parts) == 0 {return failure(allocator, "Add at least one clip to the Editor")}
+	// export_share comes back here at Original or a bitrate.
+	if compression_preset(options.compression).limit_bytes > 0 {
+		return export_share(req, 0, options, progress, user, cancel, allocator)
+	}
 	fallback := options.fallback != "" ? options.fallback : "montage"
 	arena: virtual.Arena
 	if virtual.arena_init_growing(&arena) != nil {return failure(allocator, "Out of memory")}
@@ -123,10 +133,12 @@ export_montage_with :: proc(
 	now := time.now()
 	out_path := unique_output_path(req.clips_dir, safe_title(req.title, fallback, scratch), now, scratch)
 	stitched := mixing ? join(work_dir, "stitched.mp4", scratch) : out_path
+	encode_weight: f64 = 1
+	if two_passes(options) {encode_weight += FIRST_PASS_WEIGHT}
 	tracker := Tracker {
 		callback     = progress,
 		user         = user,
-		total_weight = output_secs * ((lossless ? COPY_WEIGHT : 1) + CONCAT_WEIGHT),
+		total_weight = output_secs * ((lossless ? COPY_WEIGHT : encode_weight) + CONCAT_WEIGHT),
 	}
 	if mixing {tracker.total_weight += output_secs * MIX_WEIGHT}
 
@@ -170,6 +182,12 @@ part_speed :: proc(p: Part) -> f64 {
 	return clamp(p.speed, MIN_SPEED, MAX_SPEED)
 }
 
+// Whether `options` encode in two passes: two_pass at a set bitrate.
+@(private)
+two_passes :: proc(options: Montage_Options) -> bool {
+	return options.two_pass && options.video_kbps > 0
+}
+
 // The clips of `clips` that play something from an existing file; allocated with `scratch`.
 @(private)
 present_audio :: proc(clips: []Audio_Clip, scratch: runtime.Allocator) -> []Audio_Clip {
@@ -183,9 +201,9 @@ present_audio :: proc(clips: []Audio_Clip, scratch: runtime.Allocator) -> []Audi
 /*
 Re-encodes every part into `prepared` with one encoder: h264_nvenc first (unless skipped) and, if any
 part fails with it, the whole set again with libx264, so the parts' streams always match for the
-copy concat. A bitrate in `options` applies to every part, at the height fit_height picks for the
-first source; without one, the compression's caps apply to the first source's picture and frame rate.
-`message` is the user-facing failure, allocated with `scratch`.
+copy concat. Two passes are libx264's alone. A bitrate in `options` applies to every part, at the height
+fit_height picks for the first source; without one, the compression's caps apply to the first source's
+picture and frame rate. `message` is the user-facing failure, allocated with `scratch`.
 */
 @(private, require_results)
 encode_parts :: proc(
@@ -224,8 +242,9 @@ encode_parts :: proc(
 	fps := compression_fps(options.compression, first_info.fps)
 	height := fit_height(first_info.width, first_info.height, rate_value(fps), options.video_kbps)
 	if options.video_kbps <= 0 {height = compression_height(options.compression, first_info.height)}
+	two_pass := two_passes(options)
 	encoders := [2]Encoder{.Nvenc, .X264}
-	first := options.skip_nvenc ? 1 : 0
+	first := options.skip_nvenc || two_pass ? 1 : 0
 	for encoder in encoders[first:] {
 		// A retry with libx264 starts the encode stages over.
 		tracker.done_weight = 0
@@ -242,19 +261,58 @@ encode_parts :: proc(
 				compression = options.compression,
 				audio_kbps  = options.audio_kbps,
 				height      = height,
+				// The stats sit beside the part, in the scratch folder.
+				passlog     = prepared[i],
 			}
 			stage := fmt.aprintf("Encoding part %d of %d", i + 1, len(req.parts), allocator = scratch)
 			expected := covers_secs(part_covers[i]) / speed
-			tracker_begin(tracker, stage, expected, expected)
-			detail: string
-			outcome, detail = run_ffmpeg(part_encode_argv(encode, prepared[i], scratch), tracker, cancel, scratch)
-			tracker_end(tracker)
-			message = describe(outcome, detail, "Failed to run ffmpeg: ", "ffmpeg encode failed: ", scratch)
+			if two_pass {
+				encode.pass = 1
+				first_stage := fmt.aprintf("%s, pass 1 of 2", stage, allocator = scratch)
+				weight := expected * FIRST_PASS_WEIGHT
+				outcome, message = encode_part(
+					encode,
+					prepared[i],
+					first_stage,
+					weight,
+					expected,
+					tracker,
+					cancel,
+					scratch,
+				)
+				if outcome != .Ok {break}
+				encode.pass = 2
+				stage = fmt.aprintf("%s, pass 2 of 2", stage, allocator = scratch)
+			}
+			outcome, message = encode_part(encode, prepared[i], stage, expected, expected, tracker, cancel, scratch)
 			if outcome != .Ok {break}
 		}
 		if outcome == .Ok || outcome == .Cancelled {break}
 	}
 	return outcome, message
+}
+
+/*
+Runs one encode of a part into `out_path` as the tracker stage `stage` with `weight`, writing
+`expected_secs` of media. `message` is the user-facing failure, allocated with `scratch`.
+*/
+@(private, require_results)
+encode_part :: proc(
+	p: Part_Encode,
+	out_path, stage: string,
+	weight, expected_secs: f64,
+	tracker: ^Tracker,
+	cancel: ^bool,
+	scratch: runtime.Allocator,
+) -> (
+	outcome: Outcome,
+	message: string,
+) {
+	tracker_begin(tracker, stage, weight, expected_secs)
+	detail: string
+	outcome, detail = run_ffmpeg(part_encode_argv(p, out_path, scratch), tracker, cancel, scratch)
+	tracker_end(tracker)
+	return outcome, describe(outcome, detail, "Failed to run ffmpeg: ", "ffmpeg encode failed: ", scratch)
 }
 
 /*

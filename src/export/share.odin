@@ -6,10 +6,13 @@ import "core:os"
 import "core:strconv"
 import "core:strings"
 
-// A copy re-encoded to fit aims at this share of the limit, leaving room for the container and the
-// encoder's drift.
+// A copy re-encoded to fit in one pass aims at this share of the limit, leaving room for the container and
+// the encoder's drift.
 @(private)
 SHARE_HEADROOM :: 0.92
+// Two passes keep closer to their bitrate (libx264 tends to fall a few percent short), so they aim higher.
+@(private)
+TWO_PASS_HEADROOM :: 0.97
 // After an overshoot the next try aims this much further below what would have fitted.
 @(private)
 SHARE_RETRY_MARGIN :: 0.9
@@ -28,13 +31,14 @@ FIT_MIN_BITS_PER_PIXEL :: 0.05
 FIT_HEIGHTS :: [3]int{1080, 720, 480}
 
 /*
-Exports `req` for sharing into req.clips_dir, at most `limit_bytes` big (0 = any size); a clip is a
-one-part montage at 1x. `options` are passed on with their bitrates set here. A copy expected to fit at
-options.compression (estimate_size) is exported as Save would, lossless when it can be. One that is not
-expected to, or that came out too big, is re-encoded at the average bitrate that fits, and once more
-lower if the encoder overshot. A copy so long that its video bitrate would fall under
-SHARE_MIN_VIDEO_KBPS is refused. Blocks until done; `progress` and `cancel` may be nil. The Result's
-strings are allocated with `allocator`.
+Exports `req` for sharing into req.clips_dir, at most `limit_bytes` big (0 = any size), or the size of a
+compression that has one (Discord) when that is smaller; a clip is a one-part montage at 1x. `options` are
+passed on with their bitrates set here. A copy expected to fit at options.compression (estimate_size), or
+at Original for a compression with a size, is exported as Save would, lossless when it can be. One that is
+not expected to, or that came out too big, is re-encoded at the average bitrate that fits (in two passes
+for a compression with a size), and once more lower if the encoder overshot. A copy so long that its
+video bitrate would fall under SHARE_MIN_VIDEO_KBPS is refused. Blocks until done; `progress` and `cancel`
+may be nil. The Result's strings are allocated with `allocator`.
 */
 export_share :: proc(
 	req: Montage_Request,
@@ -45,35 +49,39 @@ export_share :: proc(
 	cancel: ^bool,
 	allocator := context.allocator,
 ) -> Result {
-	if limit_bytes <= 0 {return export_montage_with(req, options, progress, user, cancel, allocator)}
+	own := compression_preset(options.compression).limit_bytes
+	limit := limit_bytes
+	if own > 0 && (limit <= 0 || own < limit) {limit = own}
+	// A compression with a size starts from the source and, when that is too big, fills its size.
+	base := options
+	if own > 0 {base.compression = .Original}
+	if limit <= 0 {return export_montage_with(req, base, progress, user, cancel, allocator)}
 	secs, _ := share_measure(req)
-	if estimate_size(req, options.compression) <= limit_bytes {
-		r := export_montage_with(req, options, progress, user, cancel, allocator)
-		if !r.ok || r.saved.size <= limit_bytes {return r}
+	if estimate_size(req, base.compression) <= limit {
+		r := export_montage_with(req, base, progress, user, cancel, allocator)
+		if !r.ok || r.saved.size <= limit {return r}
 		share_discard(&r, allocator)
 	}
-	megabytes := limit_bytes / 1_000_000
-	video, audio := share_bitrates(limit_bytes, secs)
+	megabytes := limit / 1_000_000
+	fit := base
+	fit.two_pass = own > 0
+	video, audio := share_bitrates(limit, secs, fit.two_pass ? TWO_PASS_HEADROOM : SHARE_HEADROOM)
 	if video < SHARE_MIN_VIDEO_KBPS {
-		return failure(
-			allocator,
-			"%.0f s of video cannot fit in %d MB; shorten it or raise the copy size limit in Settings",
-			secs,
-			megabytes,
-		)
+		// Only the copy size limit can be raised.
+		advice := "shorten it" if limit != limit_bytes else "shorten it or raise the copy size limit in Settings"
+		return failure(allocator, "%.0f s of video cannot fit in %d MB; %s", secs, megabytes, advice)
 	}
-	fit := options
 	fit.audio_kbps = audio
 	for _ in 0 ..< 2 {
 		fit.video_kbps = video
 		r := export_montage_with(req, fit, progress, user, cancel, allocator)
-		if !r.ok || r.saved.size <= limit_bytes {return r}
+		if !r.ok || r.saved.size <= limit {return r}
 		// The encoder overshot: aim lower by as much, and a margin.
-		video = int(f64(video) * f64(limit_bytes) / f64(r.saved.size) * SHARE_RETRY_MARGIN)
+		video = int(f64(video) * f64(limit) / f64(r.saved.size) * SHARE_RETRY_MARGIN)
 		share_discard(&r, allocator)
 		if video < SHARE_MIN_VIDEO_KBPS {break}
 	}
-	return failure(allocator, "The copy came out larger than %d MB", megabytes)
+	return failure(allocator, "The video came out larger than %d MB", megabytes)
 }
 
 /*
@@ -122,23 +130,27 @@ share_measure :: proc(req: Montage_Request) -> (secs, bytes: f64) {
 /*
 The bytes `req` is expected to come out at, exported at `c`. At Original it is the recorded footage's
 (share_measure): a stream copy, or a re-encode near the source's rate. A lower compression stays under its
-preset's video and audio bitrate caps, so it is the footage's or the caps', whichever is less. Audio clips
-are not counted.
+preset's video and audio bitrate caps, so it is the footage's or the caps', whichever is less. Discord is
+the footage's when that fits its size, else the share of its size two passes aim at. Audio clips are not
+counted.
 */
 estimate_size :: proc(req: Montage_Request, c: Compression) -> i64 {
 	secs, bytes := share_measure(req)
-	if c != .Original {
-		preset := compression_preset(c)
+	preset := compression_preset(c)
+	if preset.max_kbps > 0 {
 		bytes = min(bytes, f64(preset.max_kbps + preset.audio_kbps) * 1000 / 8 * secs)
+	}
+	if preset.limit_bytes > 0 && bytes > f64(preset.limit_bytes) {
+		bytes = f64(preset.limit_bytes) * TWO_PASS_HEADROOM
 	}
 	return i64(bytes)
 }
 
-// The video and audio bitrates in kbit/s that make `secs` of output SHARE_HEADROOM of `limit_bytes`.
+// The video and audio bitrates in kbit/s that make `secs` of output `headroom` of `limit_bytes`.
 @(private)
-share_bitrates :: proc(limit_bytes: i64, secs: f64) -> (video_kbps, audio_kbps: int) {
+share_bitrates :: proc(limit_bytes: i64, secs, headroom: f64) -> (video_kbps, audio_kbps: int) {
 	if !(secs > 0) {return 0, 0}
-	total := f64(limit_bytes) * 8 * SHARE_HEADROOM / secs / 1000
+	total := f64(limit_bytes) * 8 * headroom / secs / 1000
 	audio_kbps = clamp(int(total / 8), SHARE_AUDIO_MIN_KBPS, SHARE_AUDIO_MAX_KBPS)
 	return int(total) - audio_kbps, audio_kbps
 }

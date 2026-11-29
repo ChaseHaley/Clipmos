@@ -25,10 +25,10 @@ export_clip :: proc(
 }
 
 /*
-export_clip with options: a clip at any compression but Original (or at a bitrate) is re-encoded as a
-one-part montage at 1x with its own sound, falling back to "clip" for the name like export_clip; at
-Original it is export_clip's lossless cut. Blocks until done; `progress` and `cancel` may be nil. The
-Result's strings are allocated with `allocator`.
+export_clip with options: a clip at any compression but Original (or at a bitrate) is exported as a
+one-part montage at 1x with its own sound (export_montage_with), falling back to "clip" for the name like
+export_clip; at Original it is export_clip's lossless cut. Blocks until done; `progress` and `cancel` may
+be nil. The Result's strings are allocated with `allocator`.
 */
 export_clip_with :: proc(
 	req: Clip_Request,

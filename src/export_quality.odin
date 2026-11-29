@@ -179,6 +179,8 @@ export_quality_label :: proc(c: export.Compression) -> string {
 		return "Smaller"
 	case .Compact:
 		return "Compact"
+	case .Discord:
+		return "Discord"
 	}
 	return ""
 }
@@ -193,6 +195,8 @@ export_quality_hint :: proc(c: export.Compression) -> string {
 		return "Up to 1080p"
 	case .Compact:
 		return "720p, smallest"
+	case .Discord:
+		return fmt.tprintf("Best quality under %d MB", export.DISCORD_BYTES / 1_000_000)
 	}
 	return ""
 }

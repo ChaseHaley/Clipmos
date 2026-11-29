@@ -4,7 +4,8 @@ package export
 /*
 How much a saved clip or montage is compressed. Original is the export as it always was: a lossless
 stream copy where possible, else a high-quality re-encode. Smaller and Compact always re-encode, at a
-lower constant quality with a capped bitrate and picture, for files that are quicker to share.
+lower constant quality with a capped bitrate and picture, for files that are quicker to share. Discord
+is the best picture that fits DISCORD_BYTES.
 */
 Compression :: enum {
 	Original,
@@ -12,19 +13,28 @@ Compression :: enum {
 	Smaller,
 	// For messaging apps: up to 720p and 60 fps, AAC 128k.
 	Compact,
+	// The most Discord plays in the chat: Original when that fits DISCORD_BYTES, else two libx264 passes at
+	// the bitrate that fills it (export_share).
+	Discord,
 }
+
+// The largest video Discord plays in the chat rather than only offering it as a download, in bytes.
+DISCORD_BYTES :: 50_000_000
 
 // What a Compression re-encodes at; the zero value (Original) changes nothing.
 Compression_Preset :: struct {
 	// The constant quality: -cq for h264_nvenc, -crf for libx264.
-	quality:    int,
+	quality:     int,
 	// The tallest output picture; a taller source is scaled down to it. 0 keeps the source's.
-	max_height: int,
+	max_height:  int,
 	// The highest output frame rate as ffmpeg takes it ("60"); "" keeps the source's.
-	max_fps:    string,
+	max_fps:     string,
 	// The video bitrate cap in kbit/s, so busy moments do not balloon the file.
-	max_kbps:   int,
-	audio_kbps: int,
+	max_kbps:    int,
+	audio_kbps:  int,
+	// The most bytes the export may take, filled at the best picture that fits (export_share); 0 for any
+	// size.
+	limit_bytes: i64,
 }
 
 // The re-encode settings of `c`; Original gives the zero value.
@@ -36,6 +46,8 @@ compression_preset :: proc(c: Compression) -> Compression_Preset {
 		return {quality = 27, max_height = 1080, max_kbps = 12_000, audio_kbps = 160}
 	case .Compact:
 		return {quality = 31, max_height = 720, max_fps = "60", max_kbps = 5_000, audio_kbps = 128}
+	case .Discord:
+		return {limit_bytes = DISCORD_BYTES}
 	}
 	return {}
 }

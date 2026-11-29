@@ -1311,7 +1311,7 @@ set_times :: proc(t: ^testing.T, path: string, created_ms, modified_ms: i64) -> 
 copy_too_large :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	app.export_quality_toggle(a, .Clip, .Copy)
 	q := &a.export_quality
-	q.sizes = {.Original = 900_000_000, .Smaller = 600_000_000, .Compact = 200_000_000}
+	q.sizes = {.Original = 900_000_000, .Smaller = 600_000_000, .Compact = 200_000_000, .Discord = 48_500_000}
 	q.limit = 500_000_000
 	q.highlight = .Original
 	pump(a, 3, nil)
