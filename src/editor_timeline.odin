@@ -107,8 +107,6 @@ Editor_Drag :: struct {
 	new_track:  bool,
 	drop_at:    f64,
 	drop_row:   int,
-	// A library drop's item, as an index into library_items.
-	item:       int,
 	// The lane a gain line was grabbed in, and the gain and fades of what was pressed.
 	lane:       Rect,
 	gain:       f64,
@@ -137,6 +135,9 @@ Editor_Timeline :: struct {
 	rename:       u64,
 	rename_field: Bound_Field,
 	wave:         [EDITOR_WAVE_MAX]f32,
+	// The serve name (owned) of the library item a Library drag carries: the library's list may be read
+	// again while the drag is under way.
+	library_item: string,
 	// The lanes' rect and the view's scale as last laid out, which presses and zooms map against.
 	lanes:        Rect,
 	scale:        timeline.Scale,
@@ -173,6 +174,7 @@ editor_timeline_destroy :: proc(a: ^App) {
 	tl := &a.editor.timeline
 	delete(tl.slots)
 	bound_field_destroy(&tl.rename_field)
+	delete(tl.library_item)
 }
 
 // The height the timeline wants: its ruler, every row and the scrollbar.
@@ -1420,12 +1422,19 @@ editor_audio_move_update :: proc(a: ^App, rows: []Editor_Row, t: f64, held: bool
 	d^ = {}
 }
 
-// Starts dragging audio library item `item` toward the timeline.
-editor_library_drag_start :: proc(a: ^App, item: int) {
+// Starts dragging the audio library item with serve name `serve_name` toward the timeline.
+editor_library_drag_start :: proc(a: ^App, serve_name: string) {
 	tl := &a.editor.timeline
 	if tl.drag.kind != .None {return}
-	tl.drag = {kind = .Library, item = item, press = a.ui.pointer, drop_row = -1}
+	delete(tl.library_item)
+	tl.library_item = strings.clone(serve_name)
+	tl.drag = {kind = .Library, press = a.ui.pointer, drop_row = -1}
 	tl.drag.playhead = a.editor.out_secs
+}
+
+// Whether an audio library item is being dragged toward the timeline.
+editor_library_dragging :: proc(a: ^App) -> bool {
+	return a.editor.timeline.drag.kind == .Library
 }
 
 // A library drag aims at the row and time under the pointer, its start snapped; released over the lanes,
@@ -1434,11 +1443,11 @@ editor_library_drag_start :: proc(a: ^App, item: int) {
 @(private = "file")
 editor_library_drop_update :: proc(a: ^App, rows: []Editor_Row, area: Rect, t: f64, held: bool) {
 	d := &a.editor.timeline.drag
-	if d.item < 0 || d.item >= len(library_items(a)) {
+	item, found := library_item(a, a.editor.timeline.library_item)
+	if !found {
 		d^ = {}
 		return
 	}
-	item := library_items(a)[d.item]
 	over := rect_contains(Rect{area.x, rows[0].lane.y, area.width, area.y + area.height - rows[0].lane.y},
 		a.ui.pointer)
 	d.drop_row = editor_row_at(rows, a.ui.pointer.y) if over else -1
@@ -1487,8 +1496,9 @@ editor_drag_overlay :: proc(a: ^App, rows: []Editor_Row, area: Rect) {
 			ghost = editor_block(a, rows[len(rows) - 1].lane, d.drop_at, c.length_secs)
 			ghost_label = c.source.filename
 		}
-	case d.kind == .Library && d.drop_row >= 0 && d.item < len(library_items(a)):
-		item := library_items(a)[d.item]
+	case d.kind == .Library && d.drop_row >= 0:
+		item, listed := library_item(a, tl.library_item)
+		if !listed {break}
 		file_secs, _ := waveform_file_secs(a, item.path)
 		row := rows[d.drop_row]
 		lane := row.lane
