@@ -13,10 +13,13 @@ import "cosmos:ui"
 import "clipmos:events"
 import "clipmos:timeline"
 
-// TIMELINE_WHEEL_ZOOM is the zoom factor per wheel notch; TIMELINE_BUTTON_ZOOM the factor of the zoom buttons
-// and keys (spec-buffer-ui 4.1, 4.2).
-TIMELINE_WHEEL_ZOOM :: 1.3
-TIMELINE_BUTTON_ZOOM :: 1.4
+// The Buffer timeline's zoom: how many viewport widths the whole buffer spans (spec-buffer-ui 4.1).
+TIMELINE_MIN_ZOOM :: 1.0
+TIMELINE_MAX_ZOOM :: 20.0
+
+// How many labelled ruler ticks fit one viewport width at most (spec-buffer-ui 4.3).
+@(private = "file")
+TIMELINE_TICKS_PER_VIEWPORT :: 8
 
 // How long after a handle drag a press on the track is swallowed, so the release does not also seek (E6).
 @(private = "file")
@@ -33,13 +36,12 @@ Timeline_Drag :: enum {
 }
 
 Timeline_View :: struct {
+	// The window onto the track; detached while the user moved it by hand (wheel, Ctrl+wheel, scrollbar, a
+	// group zoom) until the playhead is back in it, a seek or playback starts (timeline_follow).
 	view:          timeline.View,
 	// The track's rect in window pixels as of the last timeline_draw (its width maps zoom anchors).
 	track:         Rect,
 	drag:          Timeline_Drag,
-	// The user moved the window by hand (wheel, Ctrl+wheel, scrollbar, a group zoom), so the playback follow
-	// leaves it alone until the playhead is back in the window, a seek or playback starts (timeline_follow).
-	detached:      bool,
 	// The last time a drag seeked to, for the exact seek on release.
 	drag_ms:       i64,
 	// Where in the scrollbar thumb the pointer grabbed it.
@@ -59,6 +61,9 @@ Timeline_View :: struct {
 	mark_owner:    Id,
 	// The marker under the pointer last frame; it is drawn enlarged and on top.
 	hover_marker:    Id,
+	// The bare track under the pointer, as of build `hover_build` (0 = never); see timeline_hover.
+	hover:           Timeline_Hover,
+	hover_build:     u64,
 	// The group pills laid out last frame.
 	groups:          [dynamic]Timeline_Group,
 	// The marker group whose popover is open (0 = none) and the popover row under the pointer (-1 = none),
@@ -74,9 +79,16 @@ Timeline_View :: struct {
 	popover_rows:    [dynamic]Timeline_Popover_Row,
 }
 
+// Timeline_Hover is where the pointer rests on the bare track: absolute time `ms`, half the time one track
+// pixel spans (`slack_ms`), the pointer's window x and the timeline's top.
+Timeline_Hover :: struct {
+	ms, slack_ms: i64,
+	x, top:       f32,
+}
+
 timeline_init :: proc(a: ^App) {
 	a.timeline = {
-		view            = {zoom = timeline.MIN_ZOOM},
+		view            = {zoom = TIMELINE_MIN_ZOOM, fit = true},
 		group_hover_row = -1,
 		groups          = make([dynamic]Timeline_Group),
 		group_members   = make([dynamic]Timeline_Member),
@@ -91,28 +103,32 @@ timeline_destroy :: proc(a: ^App) {
 	a.timeline = {}
 }
 
-// timeline_zoom multiplies the zoom by `factor`, rounded to two decimals and clamped to 1-20, keeping the
-// time `anchor_secs` under the same x (E37); an anchor outside the visible window zooms about its centre.
-timeline_zoom :: proc(a: ^App, factor: f64, anchor_secs: f64) {
-	tl := &a.timeline
+// timeline_scale lays the view over the whole buffer: zoom 1 shows all of it, without a tail.
+timeline_scale :: proc(a: ^App) -> timeline.Scale {
 	total := a.track.total_secs
-	timeline.view_clamp(&tl.view, total)
-	prev := tl.view.zoom
-	next := clamp(math.round(prev * factor * 100) / 100, timeline.MIN_ZOOM, timeline.MAX_ZOOM)
-	if next == prev {
-		return
+	return {
+		unit_secs = total,
+		min_zoom = TIMELINE_MIN_ZOOM,
+		max_zoom = TIMELINE_MAX_ZOOM,
+		content_secs = total,
 	}
-	visible := timeline.view_visible_secs(tl.view, total)
-	anchor := anchor_secs
-	if math.is_nan(anchor) || anchor < tl.view.start_secs || anchor > tl.view.start_secs + visible {
-		anchor = tl.view.start_secs + visible / 2
-	}
-	x := timeline.view_x(tl.view, total, tl.track.width, anchor)
-	timeline.view_zoom_at(&tl.view, total, tl.track.width, x, next)
+}
+
+// timeline_hover is the bare track under the pointer when the latest build found it there; the hover
+// thumbnail follows it.
+timeline_hover :: proc(a: ^App) -> (hover: Timeline_Hover, ok: bool) {
+	tl := &a.timeline
+	return tl.hover, tl.hover_build != 0 && tl.hover_build == a.ui.build
+}
+
+// timeline_zoom multiplies the zoom by `factor` about the time `anchor_secs` (timeline.view_zoom).
+timeline_zoom :: proc(a: ^App, factor: f64, anchor_secs: f64) {
+	timeline.view_zoom(&a.timeline.view, timeline_scale(a), factor, anchor_secs)
 }
 
 timeline_fit :: proc(a: ^App) {
-	a.timeline.view = {zoom = timeline.MIN_ZOOM}
+	v := &a.timeline.view
+	v.zoom, v.start_secs, v.fit = TIMELINE_MIN_ZOOM, 0, true
 }
 
 // TIMELINE_SPAN_MARGIN is the share of a fitted span left free on each side.
@@ -120,19 +136,23 @@ timeline_fit :: proc(a: ^App) {
 TIMELINE_SPAN_MARGIN :: 0.02
 
 // timeline_fit_span zooms so absolute times start_ms..end_ms fill the viewport, centred with a small margin,
-// as far as MAX_ZOOM allows; the playback follow leaves the window alone until the playhead is in it.
+// as far as TIMELINE_MAX_ZOOM allows; the playback follow leaves the window alone until the playhead is in
+// it.
 timeline_fit_span :: proc(a: ^App, start_ms, end_ms: i64) {
 	total := a.track.total_secs
 	if len(a.track.items) == 0 || !(total > 0) {return}
+	s := timeline_scale(a)
 	lo := timeline.abs_to_pos_snapped(a.track, start_ms)
 	hi := timeline.abs_to_pos_snapped(a.track, end_ms)
 	span := max(hi - lo, 1) * (1 + 2 * TIMELINE_SPAN_MARGIN)
-	v := timeline.View{zoom = total / span}
-	timeline.view_clamp(&v, total)
-	v.start_secs = (lo + hi) / 2 - timeline.view_visible_secs(v, total) / 2
-	timeline.view_clamp(&v, total)
+	v := timeline.View {
+		zoom     = total / span,
+		detached = true,
+	}
+	timeline.view_clamp(&v, s)
+	v.start_secs = (lo + hi) / 2 - timeline.view_span(v, s) / 2
+	timeline.view_clamp(&v, s)
 	a.timeline.view = v
-	a.timeline.detached = true
 }
 
 // timeline_fit_session fits the current session, or the whole buffer when there are no sessions.
@@ -147,7 +167,7 @@ timeline_fit_session :: proc(a: ^App) {
 
 // timeline_follow lets the playback follow page the window to the playhead again after the user moved it.
 timeline_follow :: proc(a: ^App) {
-	a.timeline.detached = false
+	a.timeline.view.detached = false
 }
 
 // timeline_clock_text is `HH:MM:SS` local wall-clock text of `ms`, valid for this frame.
@@ -156,10 +176,10 @@ timeline_clock_text :: proc(ms: i64) -> string {
 	return strings.clone(timeline.format_clock(ms, buf[:]), context.temp_allocator)
 }
 
-// timeline_duration_text is `m:ss` / `h:mm:ss` text of `secs`, valid for this frame.
-timeline_duration_text :: proc(secs: f64) -> string {
+// timeline_duration_text is `m:ss` / `h:mm:ss` text of `secs` (`m:ss.t` with `tenths`), valid for this frame.
+timeline_duration_text :: proc(secs: f64, tenths := false) -> string {
 	buf: [16]u8
-	return strings.clone(timeline.format_duration(secs, buf[:]), context.temp_allocator)
+	return strings.clone(timeline.format_duration(secs, buf[:], tenths), context.temp_allocator)
 }
 
 // timeline_draw draws the timeline viewport `r` (1 px outline, the track and the 6 DIP scrollbar) and handles
@@ -174,45 +194,29 @@ timeline_draw :: proc(a: ^App, r: Rect) {
 	bar := cut_bottom(&inner, dp(a, 6))
 	track := inner
 	tl.track = track
-	total := a.track.total_secs
-	timeline.view_clamp(&tl.view, total)
-	has_track := len(a.track.items) > 0 && total > 0
-	playhead := viewer_position_secs(a)
-	if tl.detached && timeline.view_contains(tl.view, total, playhead) {
-		tl.detached = false
-	}
+	s := timeline_scale(a)
+	timeline.view_clamp(&tl.view, s)
+	has_track := len(a.track.items) > 0 && s.unit_secs > 0
 	moving := viewer_playing(a) || viewer_frame_key_playing(a)
-	if has_track && moving && !viewer_previewing(a) && tl.drag == .None && !tl.detached {
-		timeline.view_follow(&tl.view, total, playhead)
-	}
+	following := has_track && moving && !viewer_previewing(a) && tl.drag == .None
+	timeline.view_follow(&tl.view, s, viewer_position_secs(a), following)
 	modal := modal_open(a)
 
 	// The track itself: click and drag to seek, right-click for the menu. The wheel anywhere on the
-	// viewport (track, ruler, markers, scrollbar) pans: down or right is later, a tenth of the visible span
-	// per notch; Ctrl+wheel zooms about the cursor (E4: the wheel never also scrolls anything else). Either
-	// way the window stays where the user put it while playing.
+	// viewport (track, ruler, markers, scrollbar) pans or zooms (E4: the wheel never also scrolls anything
+	// else).
 	track_hit := interact(a, id_of("timeline.track"), track)
 	if !modal {
-		notches_y, notches_x := wheel_take(a, r)
-		if has_track && .Control in a.ui.modifiers {
-			if notches_y != 0 {
-				x := clamp(a.ui.wheel_pos.x, track.x, track.x + track.width) - track.x
-				anchor := timeline.view_sec(tl.view, total, track.width, x)
-				timeline_zoom(a, math.pow(TIMELINE_WHEEL_ZOOM, f64(notches_y)), anchor)
-				tl.detached = true
-			}
-		} else if has_track && (notches_y != 0 || notches_x != 0) {
-			step := timeline.view_visible_secs(tl.view, total) / 10
-			timeline.view_pan(&tl.view, total, -f64(notches_y + notches_x) * step)
-			tl.detached = true
-		}
+		timeline_wheel(a, r, track, &tl.view, s)
 		timeline_track_input(a, track, track_hit, has_track)
 		// The bare track (not a marker, a group or a handle, which own their hover) shows the hover
 		// thumbnail, except while dragging or with a menu or popover open.
 		quiet := tl.drag == .None && !popup_any_open(a) && !timeline_group_open(a)
 		if has_track && track_hit.hovered && quiet {
-			pixel_ms := timeline.view_visible_secs(tl.view, total) * 1000 / f64(max(track.width, 1))
-			thumbnail_hover(a, timeline_time_at(a, track, a.ui.pointer.x), pixel_ms, a.ui.pointer.x, r.y)
+			pixel_ms := timeline.view_span(tl.view, s) * 1000 / f64(max(track.width, 1))
+			x := a.ui.pointer.x
+			tl.hover = {timeline_time_at(a, track, x), i64(pixel_ms / 2), x, r.y}
+			tl.hover_build = a.ui.build
 		}
 	}
 
@@ -239,20 +243,61 @@ timeline_draw :: proc(a: ^App, r: Rect) {
 		timeline_draw_playhead(a, r, track)
 	}
 	timeline_draw_handles(a, r, track, modal)
-	timeline_scrollbar(a, bar, modal)
+	mark: Maybe(f64)
+	if ms, ok := viewer_current_ms(a); ok && !viewer_previewing(a) {
+		mark = timeline.abs_to_pos_snapped(a.track, ms)
+	}
+	free, held := !modal && tl.drag == .None, tl.drag == .Thumb
+	if timeline_scrollbar(a, bar, "timeline.scrollbar", &tl.view, s, free, held, &tl.thumb_grab, mark) {
+		tl.drag = .Thumb
+	}
+	if tl.drag == .Thumb && .Left not_in a.ui.mouse_down {
+		tl.drag = .None
+	}
+}
+
+// The share of the window one wheel notch pans.
+@(private = "file")
+TIMELINE_WHEEL_PAN :: 0.1
+
+// timeline_wheel runs the wheel turned over `r` on view `v` of a track laid over `track`: it pans a tenth of
+// the window per notch (down or right is later), and with Ctrl zooms about the time under the pointer. Either
+// way the playback follow then leaves the window where the user put it. Both timelines use it.
+timeline_wheel :: proc(a: ^App, r, track: Rect, v: ^timeline.View, s: timeline.Scale) {
+	notches_y, notches_x := wheel_take(a, r)
+	span := timeline.view_span(v^, s)
+	if span <= 0 || (notches_y == 0 && notches_x == 0) {
+		return
+	}
+	if .Control not_in a.ui.modifiers {
+		timeline.view_pan(v, s, -f64(notches_y + notches_x) * span * TIMELINE_WHEEL_PAN)
+		return
+	}
+	if notches_y != 0 {
+		x := clamp(a.ui.wheel_pos.x, track.x, track.x + track.width) - track.x
+		anchor := timeline.view_sec(v^, s, track.width, x)
+		timeline.view_zoom(v, s, math.pow(timeline.WHEEL_ZOOM, f64(notches_y)), anchor)
+		v.detached = true
+	}
 }
 
 // timeline_time_at is the absolute time under window x, clamped to the track (spec-buffer-ui 4.5).
 @(private = "file")
 timeline_time_at :: proc(a: ^App, track: Rect, x: f32) -> i64 {
-	sec := timeline.view_sec(a.timeline.view, a.track.total_secs, track.width, x - track.x)
+	sec := timeline.view_sec(a.timeline.view, timeline_scale(a), track.width, x - track.x)
 	return timeline.pos_to_abs(a.track, clamp(sec, 0, a.track.total_secs))
 }
 
-// timeline_x is the window x of timeline position `sec`.
-@(private = "file")
-timeline_x :: proc(a: ^App, track: Rect, sec: f64) -> f32 {
-	return track.x + timeline.view_x(a.timeline.view, a.track.total_secs, track.width, sec)
+// timeline_x is the window x of timeline position `sec` on the track as last laid out.
+timeline_x :: proc(a: ^App, sec: f64) -> f32 {
+	track := a.timeline.track
+	return track.x + timeline.view_x(a.timeline.view, timeline_scale(a), track.width, sec)
+}
+
+// timeline_sec_at is the timeline position under window x on the track as last laid out, not clamped.
+timeline_sec_at :: proc(a: ^App, x: f32) -> f64 {
+	track := a.timeline.track
+	return timeline.view_sec(a.timeline.view, timeline_scale(a), track.width, x - track.x)
 }
 
 // timeline_track_input turns presses on the empty track into seeks: a click seeks exactly, a drag scrubs on
@@ -355,10 +400,13 @@ timeline_marker_press :: proc(a: ^App, id: Id, hit: Interaction, ms: i64) {
 @(private = "file")
 timeline_draw_ruler :: proc(a: ^App, track: Rect) {
 	pal := palette(a)
-	total := a.track.total_secs
-	ticks := timeline.ticks(a.timeline.view, total, track.width, context.temp_allocator)
+	spacing := timeline.Tick_Spacing {
+		label_gap = track.width / TIMELINE_TICKS_PER_VIEWPORT,
+		min_step  = 1,
+	}
+	ticks := timeline.ticks(a.timeline.view, timeline_scale(a), track.width, spacing, context.temp_allocator)
 	for tick in ticks {
-		x := math.round(timeline_x(a, track, tick.sec))
+		x := math.round(timeline_x(a, tick.sec))
 		label := Rect{x + dp(a, 3), track.y + dp(a, 2), dp(a, 64), dp(a, 14)}
 		text(a, label, tick.label, .Tiny, pal.muted)
 	}
@@ -369,7 +417,7 @@ timeline_draw_ruler :: proc(a: ^App, track: Rect) {
 		if block.start_ms <= first_ms {
 			continue
 		}
-		x := math.round(timeline_x(a, track, timeline.abs_to_pos_snapped(a.track, block.start_ms)))
+		x := math.round(timeline_x(a, timeline.abs_to_pos_snapped(a.track, block.start_ms)))
 		if x > track.x && x <= track.x + track.width {
 			line_v(a, x, track.y, track.y + track.height, color, dp(a, 1))
 		}
@@ -390,8 +438,8 @@ timeline_draw_session :: proc(a: ^App, track: Rect) {
 		return
 	}
 	session := a.sessions[i]
-	lo := math.round(timeline_x(a, track, timeline.abs_to_pos_snapped(a.track, session.start_ms)))
-	hi := math.round(timeline_x(a, track, timeline.abs_to_pos_snapped(a.track, session.end_ms)))
+	lo := math.round(timeline_x(a, timeline.abs_to_pos_snapped(a.track, session.start_ms)))
+	hi := math.round(timeline_x(a, timeline.abs_to_pos_snapped(a.track, session.end_ms)))
 	lo, hi = max(lo, track.x), min(hi, track.x + track.width)
 	if hi <= lo {
 		return
@@ -422,7 +470,7 @@ timeline_bound_x :: proc(a: ^App, track: Rect, start: bool) -> (x: f32, ok: bool
 		return
 	}
 	ms := r.in_ms if start else r.out_ms
-	return timeline_x(a, track, timeline.abs_to_pos_snapped(a.track, ms)), true
+	return timeline_x(a, timeline.abs_to_pos_snapped(a.track, ms)), true
 }
 
 // Timeline_Marker is one drawn pill: a single event, or a group of nearby events shown by its strongest
@@ -462,102 +510,61 @@ Timeline_Popover_Row :: struct {
 }
 
 // TIMELINE_GROUP_SPAN is how many pill spacings a group may span before the next marker starts a new one.
+@(private = "file")
 TIMELINE_GROUP_SPAN :: 3
+
+// A marker pill is at least this wide, in DIPs, and a hovered single one grows by this factor.
+@(private = "file")
+TIMELINE_MARKER_MIN_W :: 19
+@(private = "file")
+TIMELINE_MARKER_HOVER_GROWTH :: 1.25
 
 // The marker row's centre, as a share of the track's height from its top: below the ruler labels.
 TIMELINE_MARKER_ROW :: 0.56
 
-// timeline_draw_markers draws the events on the visible track that the filter shows. Only events whose pills
-// would overlap are grouped (timeline cluster_markers): a group draws one pill, its strongest member's glyph
-// and tag with a `+N` count, over thin ticks at each member's real time. A single marker enlarges on hover
-// with its tooltip and seeks five seconds before the event on click (E21); a group opens its popover on hover
-// and seeks before its first event on click.
+// timeline_draw_markers draws the events on the visible track that the filter shows, laid out by
+// timeline_marker_layout. A single marker enlarges on hover with its tooltip and seeks five seconds before
+// the event on click (E21); a group opens its popover on hover and seeks before its first event on click.
 @(private = "file")
 timeline_draw_markers :: proc(a: ^App, clip: Rect, track: Rect, modal: bool) {
 	tl := &a.timeline
-	pal := palette(a)
 	scoped := services_track_events(a, a.buf.hidden_events)
-	Entry :: struct {
-		member: Timeline_Member,
-		id:     string,
-		width:  f32,
-	}
-	entries := make([dynamic]Entry, 0, len(scoped), context.temp_allocator)
-	widest := dp(a, 19)
+	members := make([dynamic]Timeline_Member, 0, len(scoped), context.temp_allocator)
+	ids := make([dynamic]string, 0, len(scoped), context.temp_allocator)
 	for e in scoped {
 		sec := timeline.abs_to_pos_snapped(a.track, e.timestamp_ms)
-		x := timeline_x(a, track, sec)
+		x := timeline_x(a, sec)
 		if x < track.x || x > track.x + track.width {
 			continue
 		}
-		tier := events.kind_tier(e.kind)
-		width := timeline_marker_rect(a, x, 0, tier, events.kind_tag(e.kind)).width
-		widest = max(widest, width)
-		append(&entries, Entry{{e.timestamp_ms, sec, x, e.kind, e.label}, e.id, width})
+		append(&members, Timeline_Member{e.timestamp_ms, sec, x, e.kind, e.label})
+		append(&ids, e.id)
 	}
-	members := make([]Timeline_Member, len(entries), context.temp_allocator)
-	xs := make([]f32, len(entries), context.temp_allocator)
-	widths := make([]f32, len(entries), context.temp_allocator)
-	for entry, i in entries {
-		members[i], xs[i], widths[i] = entry.member, entry.member.x, entry.width
+	xs := make([]f32, len(members), context.temp_allocator)
+	kinds := make([]events.Kind, len(members), context.temp_allocator)
+	for m, i in members {
+		xs[i], kinds[i] = m.x, m.kind
 	}
-	badge_w := timeline_badge_width(a)
-	gap := dp(a, 2)
-	// A group pill is at most this wide; it bounds the span a group may cover and keeps pills on the track.
-	pill := widest + badge_w + gap
-	lo, hi := track.x + pill / 2, track.x + track.width - pill / 2
-	span := TIMELINE_GROUP_SPAN * pill
-	clusters := timeline.cluster_markers(xs, widths, gap, badge_w, span, lo, hi, context.temp_allocator)
+	centre_y := track.y + track.height * TIMELINE_MARKER_ROW
+	clusters, markers := timeline_marker_layout(a, xs, kinds, track.x, track.x + track.width, centre_y)
 
 	clear(&tl.groups)
-	open_found := false
+	open := -1
 	hover: Id
-	centre_y := track.y + track.height * TIMELINE_MARKER_ROW
-	layer_push(a, clip)
-	// Ticks first, along the track's bottom edge at each event's real time: every kill in its event colour,
-	// so kills merged into a group pill still show where they happened, and every member of the open
-	// group in the accent, the hovered popover row's taller.
-	bottom := track.y + track.height
-	for c in clusters {
-		open := c.count > 1 && id_of(entries[c.first].id, c.count) == tl.group_key
-		for m, i in members[c.first:][:c.count] {
-			if !open && !events.kind_is_kill(m.kind) {
-				continue
-			}
-			lit := open && i == tl.group_hover_row
-			tick_h := dp(a, 9) if lit else dp(a, 6)
-			color := pal.accent if open else event_color(a, m.kind)
-			line_v(a, math.round(m.x), bottom - tick_h, bottom, color, dp(a, 2) if lit else dp(a, 1))
-		}
-	}
 	hovered_single := -1
 	for c, k in clusters {
 		group := members[c.first:][:c.count]
 		if c.count == 1 {
-			if id_of(entries[c.first].id) == tl.hover_marker {
-				// Drawn last, over its neighbours.
+			if id_of(ids[c.first]) == tl.hover_marker {
+				// It takes the pointer before its neighbours, as it draws over them.
 				hovered_single = k
 				continue
 			}
-			timeline_single_marker(a, group[0], entries[c.first].id, c.x, centre_y, modal, &hover)
+			timeline_single_marker(a, &markers[k], group[0], id_of(ids[c.first]), modal, &hover)
 			continue
 		}
-		lead := group[0]
-		for m in group {
-			if events.kind_tier(m.kind) > events.kind_tier(lead.kind) {
-				lead = m
-			}
-		}
-		marker := Timeline_Marker {
-			kind = lead.kind,
-			tier = events.kind_tier(lead.kind),
-			tag  = events.kind_tag(lead.kind),
-			more = c.count - 1,
-		}
-		marker.rect = timeline_marker_rect(a, c.x, centre_y, marker.tier, marker.tag)
-		marker.rect.width += badge_w
-		marker.rect.x = math.round(c.x - marker.rect.width / 2)
-		key := id_of(entries[c.first].id, c.count)
+		marker := &markers[k]
+		key := id_of(ids[c.first], c.count)
 		append(&tl.groups, Timeline_Group{key, marker.rect, c.count, group[0].ms, group[c.count - 1].ms})
 		hit := interact(a, key, marker.rect, .Hand)
 		if !modal {
@@ -569,54 +576,145 @@ timeline_draw_markers :: proc(a: ^App, clip: Rect, track: Rect, modal: bool) {
 			timeline_marker_press(a, key, hit, group[0].ms)
 		}
 		if key == tl.group_key {
-			open_found = true
+			open = k
 			tl.group_seen, tl.group_pill = true, marker.rect
 			clear(&tl.group_members)
 			append(&tl.group_members, ..group)
 		}
 		marker.hovered = hit.hovered || key == tl.group_key
-		timeline_draw_marker(a, marker)
 	}
-	layer_pop(a)
 	if hovered_single >= 0 {
-		c := clusters[hovered_single]
-		layer_push(a, clip)
-		timeline_single_marker(a, members[c.first], entries[c.first].id, c.x, centre_y, modal, &hover)
-		layer_pop(a)
+		first := clusters[hovered_single].first
+		timeline_single_marker(a, &markers[hovered_single], members[first], id_of(ids[first]), modal, &hover)
 	}
 	tl.hover_marker = hover
-	if tl.group_key != 0 && !open_found {
+	layer_push(a, clip)
+	timeline_marker_ticks(a, xs, kinds, clusters, track.y + track.height, open, tl.group_hover_row)
+	timeline_markers_draw(a, markers)
+	layer_pop(a)
+	if tl.group_key != 0 && open < 0 {
 		timeline_group_close(a)
 	}
 }
 
-// timeline_single_marker draws one ungrouped event marker at `x` (enlarged while hovered; the caller draws
-// that one last, in its own layer) and runs its tooltip and click.
+// timeline_single_marker runs an ungrouped event marker, enlarged while it was hovered last frame: its
+// tooltip `<label> (<clock>)` and its presses (timeline_marker_press), which do not reach the track.
 @(private = "file")
 timeline_single_marker :: proc(
 	a: ^App,
+	marker: ^Timeline_Marker,
 	m: Timeline_Member,
-	event_id: string,
-	x, centre_y: f32,
+	id: Id,
 	modal: bool,
 	hover: ^Id,
 ) {
-	id := id_of(event_id)
-	marker := Timeline_Marker {
-		kind    = m.kind,
-		tier    = events.kind_tier(m.kind),
-		tag     = events.kind_tag(m.kind),
-		hovered = a.timeline.hover_marker == id,
-	}
-	marker.rect = timeline_marker_rect(a, x, centre_y, marker.tier, marker.tag)
-	if marker.hovered {
-		marker.rect = timeline_scale_rect(marker.rect, 1.25)
+	if a.timeline.hover_marker == id {
+		timeline_marker_hover(marker)
 	}
 	hit := interact(a, id, marker.rect, .Hand)
-	if !modal {
-		timeline_marker_input(a, m, id, marker.rect, hit, hover)
+	if modal {
+		return
 	}
-	timeline_draw_marker(a, marker)
+	if hit.hovered {
+		hover^ = id
+		tooltip_set(a, id, marker.rect, fmt.tprintf("%s (%s)", m.label, timeline_clock_text(m.ms)))
+	}
+	timeline_marker_press(a, id, hit, m.ms)
+}
+
+// timeline_marker_layout lays out markers of `kinds` at window xs (ascending) on a row centred at
+// `centre_y`, kept between `lo` and `hi`. Only markers whose pills would overlap are grouped
+// (timeline.cluster_markers): a group is one pill showing its strongest member's glyph and tag with a `+N`
+// count. Both timelines lay their markers out with it. In the temp allocator.
+timeline_marker_layout :: proc(
+	a: ^App,
+	xs: []f32,
+	kinds: []events.Kind,
+	lo, hi, centre_y: f32,
+) -> (
+	clusters: []timeline.Cluster,
+	markers: []Timeline_Marker,
+) {
+	widths := make([]f32, len(xs), context.temp_allocator)
+	widest := dp(a, TIMELINE_MARKER_MIN_W)
+	for kind, i in kinds {
+		widths[i] = timeline_marker_rect(a, xs[i], 0, events.kind_tier(kind), events.kind_tag(kind)).width
+		widest = max(widest, widths[i])
+	}
+	badge_w := timeline_badge_width(a)
+	gap := dp(a, 2)
+	// A group pill is at most this wide; it bounds the span a group may cover and keeps pills in range.
+	pill := widest + badge_w + gap
+	span := TIMELINE_GROUP_SPAN * pill
+	found := timeline.cluster_markers(xs, widths, gap, badge_w, span, lo + pill / 2, hi - pill / 2,
+		context.temp_allocator)
+	markers = make([]Timeline_Marker, len(found), context.temp_allocator)
+	for c, k in found {
+		lead := kinds[c.first]
+		for kind in kinds[c.first:][:c.count] {
+			if events.kind_tier(kind) > events.kind_tier(lead) {
+				lead = kind
+			}
+		}
+		m := Timeline_Marker {
+			kind = lead,
+			tier = events.kind_tier(lead),
+			tag  = events.kind_tag(lead),
+			more = c.count - 1,
+		}
+		m.rect = timeline_marker_rect(a, c.x, centre_y, m.tier, m.tag)
+		if c.count > 1 {
+			m.rect.width += badge_w
+			m.rect.x = math.round(c.x - m.rect.width / 2)
+		}
+		markers[k] = m
+	}
+	return found[:], markers
+}
+
+// timeline_marker_ticks draws a tick up from `bottom` at each marker's real x: every kill in its event
+// colour, so kills merged into a group pill still show where they happened, and every member of cluster
+// `open` (-1 for none) in the accent, its member `lit` taller.
+timeline_marker_ticks :: proc(
+	a: ^App,
+	xs: []f32,
+	kinds: []events.Kind,
+	clusters: []timeline.Cluster,
+	bottom: f32,
+	open := -1,
+	lit := -1,
+) {
+	pal := palette(a)
+	for c, k in clusters {
+		opened := k == open
+		for kind, i in kinds[c.first:][:c.count] {
+			if !opened && !events.kind_is_kill(kind) {
+				continue
+			}
+			bright := opened && i == lit
+			tick_h := dp(a, 9) if bright else dp(a, 6)
+			color := pal.accent if opened else event_color(a, kind)
+			line_v(a, math.round(xs[c.first + i]), bottom - tick_h, bottom, color, dp(a, 2) if bright else dp(a, 1))
+		}
+	}
+}
+
+// timeline_marker_hover marks a marker hovered; a single one grows.
+timeline_marker_hover :: proc(m: ^Timeline_Marker) {
+	m.hovered = true
+	if m.more == 0 {
+		m.rect = timeline_scale_rect(m.rect, TIMELINE_MARKER_HOVER_GROWTH)
+	}
+}
+
+// timeline_markers_draw draws the markers, hovered ones last, over their neighbours.
+timeline_markers_draw :: proc(a: ^App, markers: []Timeline_Marker) {
+	for m in markers {
+		if !m.hovered {timeline_draw_marker(a, m)}
+	}
+	for m in markers {
+		if m.hovered {timeline_draw_marker(a, m)}
+	}
 }
 
 timeline_group_close :: proc(a: ^App) {
@@ -703,30 +801,21 @@ timeline_popover_draw :: proc(a: ^App) {
 }
 
 // timeline_badge_width is the room a group pill adds for its `+N` count.
+@(private = "file")
 timeline_badge_width :: proc(a: ^App) -> f32 {
 	return math.round(text_width(a, "+99", .Tiny) + dp(a, 8))
 }
 
 // timeline_marker_rect is a marker pill centred on x: icon plus the short tag, or icon only for "".
+@(private = "file")
 timeline_marker_rect :: proc(a: ^App, x, centre_y: f32, tier: events.Tier, tag: string) -> Rect {
 	h, pad, icon := timeline_marker_metrics(a, tier)
 	w := pad * 2 + icon
 	if tag != "" {
 		w += dp(a, 3) + text_width(a, tag, .Tiny)
 	}
-	w = max(w, dp(a, 19))
+	w = max(w, dp(a, TIMELINE_MARKER_MIN_W))
 	return {math.round(x - w / 2), math.round(centre_y - h / 2), w, h}
-}
-
-// timeline_marker_input gives a single marker its tooltip `<label> (<clock>)` and its presses
-// (timeline_marker_press), which do not reach the track.
-@(private = "file")
-timeline_marker_input :: proc(a: ^App, m: Timeline_Member, id: Id, rect: Rect, hit: Interaction, hover: ^Id) {
-	if hit.hovered {
-		hover^ = id
-		tooltip_set(a, id, rect, fmt.tprintf("%s (%s)", m.label, timeline_clock_text(m.ms)))
-	}
-	timeline_marker_press(a, id, hit, m.ms)
 }
 
 // timeline_marker_metrics is a marker's height, horizontal padding and icon size for its tier (4.4).
@@ -743,6 +832,7 @@ timeline_marker_metrics :: proc(a: ^App, tier: events.Tier) -> (height, pad, ico
 	return dp(a, 19), dp(a, 4), dp(a, 10)
 }
 
+@(private = "file")
 timeline_draw_marker :: proc(a: ^App, m: Timeline_Marker) {
 	pal := palette(a)
 	color := event_color(a, m.kind)
@@ -796,7 +886,7 @@ timeline_draw_playhead :: proc(a: ^App, clip: Rect, track: Rect) {
 	if _, ok := viewer_current_ms(a); !ok {
 		return
 	}
-	x := math.round(timeline_x(a, track, viewer_position_secs(a)))
+	x := math.round(timeline_x(a, viewer_position_secs(a)))
 	if x < track.x - 1 || x > track.x + track.width + 1 {
 		return
 	}
@@ -898,53 +988,53 @@ timeline_handle_input :: proc(a: ^App, track: Rect, kind: Timeline_Drag, hit: In
 	viewer_seek_ms(a, target, false)
 }
 
-// timeline_scrollbar draws the 6 DIP horizontal scrollbar: a draggable thumb, a press beside it centres the
-// window there, and an accent mark shows where the playhead is in the whole buffer.
-@(private = "file")
-timeline_scrollbar :: proc(a: ^App, bar: Rect, modal: bool) {
-	tl := &a.timeline
+// timeline_scrollbar draws the horizontal scrollbar `bar` of view `v` over scale `s`, named `name`: a thumb
+// as wide as the window's share of the extent, which a press grabs (when `free`) and the pointer then drags
+// (while `held`), a press beside it centring the thumb there; and an accent mark at timeline position
+// `mark`. Returns true when a press grabbed the thumb, `grab` then holding where; the caller holds the drag
+// until the button is up. Both timelines use it.
+timeline_scrollbar :: proc(
+	a: ^App,
+	bar: Rect,
+	name: string,
+	v: ^timeline.View,
+	s: timeline.Scale,
+	free, held: bool,
+	grab: ^f32,
+	mark: Maybe(f64),
+) -> (
+	grabbed: bool,
+) {
 	pal := palette(a)
-	total := a.track.total_secs
-	visible := timeline.view_visible_secs(tl.view, total)
-	if !(total > 0) || visible >= total {
-		return
+	min_size := dp(a, 16)
+	offset, size, ok := timeline.view_thumb(v^, s, bar.width, min_size)
+	if !ok {
+		return false
 	}
-	thumb_w := max(bar.width * f32(visible / total), dp(a, 16))
-	room := bar.width - thumb_w
-	thumb_x := bar.x + room * f32(tl.view.start_secs / (total - visible))
-	thumb := Rect{thumb_x, bar.y + dp(a, 1), thumb_w, bar.height - dp(a, 2)}
-	bar_hit := interact(a, id_of("timeline.scrollbar"), bar)
-	thumb_hit := interact(a, id_of("timeline.thumb"), thumb)
-	if !modal {
-		if thumb_hit.pressed && tl.drag == .None {
-			tl.drag = .Thumb
-			tl.thumb_grab = thumb_hit.pos.x - thumb.x
-		} else if bar_hit.pressed && tl.drag == .None {
-			tl.drag = .Thumb
-			tl.thumb_grab = thumb_w / 2
-		}
-		if tl.drag == .Thumb {
-			pos := a.ui.pointer
-			if room > 0 {
-				frac := clamp((pos.x - tl.thumb_grab - bar.x) / room, 0, 1)
-				tl.view.start_secs = f64(frac) * (total - visible)
-				timeline.view_clamp(&tl.view, total)
-				tl.detached = true
-			}
-			if .Left not_in a.ui.mouse_down {
-				tl.drag = .None
-			}
-		}
+	thumb := Rect{bar.x + offset, bar.y + dp(a, 1), size, bar.height - dp(a, 2)}
+	bar_hit := interact(a, id_of(name), bar)
+	thumb_hit := interact(a, id_of(name, 1), thumb)
+	if free && thumb_hit.pressed {
+		grab^, grabbed = thumb_hit.pos.x - thumb.x, true
+	} else if free && bar_hit.pressed {
+		grab^, grabbed = size / 2, true
 	}
-	color := pal.muted if tl.drag == .Thumb || thumb_hit.hovered else pal.faint
+	if held || grabbed {
+		timeline.view_scroll_to(v, s, bar.width, size, a.ui.pointer.x - grab^ - bar.x)
+		offset, _, _ = timeline.view_thumb(v^, s, bar.width, min_size)
+		thumb.x = bar.x + offset
+	}
+	color := pal.muted if held || grabbed || thumb_hit.hovered else pal.faint
 	fill(a, thumb, color, ui.pill_radius(thumb))
-	if ms, ok := viewer_current_ms(a); ok && !viewer_previewing(a) {
-		frac := clamp(timeline.abs_to_pos_snapped(a.track, ms) / total, 0, 1)
+	if sec, has := mark.?; has {
+		frac := clamp(sec / timeline.view_extent(v^, s), 0, 1)
 		x := math.round(bar.x + f32(frac) * (bar.width - dp(a, 2)))
 		accent_bar(a, {x, bar.y, dp(a, 2), bar.height}, pal.accent, dp(a, 1))
 	}
+	return
 }
 
+@(private = "file")
 timeline_scale_rect :: proc(r: Rect, factor: f32) -> Rect {
 	w, h := r.width * factor, r.height * factor
 	return {r.x - (w - r.width) / 2, r.y - (h - r.height) / 2, w, h}

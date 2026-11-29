@@ -179,7 +179,7 @@ check_alt_drag :: proc(t: ^testing.T, a: ^app.App) {
 	pump(a, 3, nil)
 	tl := a.timeline
 	sec := timeline.abs_to_pos_snapped(a.track, a.buf.range.out_ms)
-	x := tl.track.x + timeline.view_x(tl.view, a.track.total_secs, tl.track.width, sec)
+	x := app.timeline_x(a, sec)
 	y := tl.track.y + tl.track.height / 2
 	alt := input.Modifiers{.Alt}
 	dx := f32(60)
@@ -288,7 +288,7 @@ check_track_click :: proc(t: ^testing.T, a: ^app.App) {
 	pump(a, 10, nil)
 	tl := a.timeline
 	at := [2]f32{math.round(tl.track.x + tl.track.width * 0.7), tl.track.y + tl.track.height / 2}
-	sec := timeline.view_sec(tl.view, a.track.total_secs, tl.track.width, at.x - tl.track.x)
+	sec := app.timeline_sec_at(a, at.x)
 	want := timeline.pos_to_abs(a.track, sec)
 	move(a, at)
 	click(a, at, 11_000_000_000)
@@ -387,9 +387,8 @@ check_wheel :: proc(t: ^testing.T, a: ^app.App) {
 	app.timeline_zoom(a, 4, a.track.total_secs / 2)
 	pump(a, 3, nil)
 	tl := &a.timeline
-	total := a.track.total_secs
 	zoom, start := tl.view.zoom, tl.view.start_secs
-	visible := timeline.view_visible_secs(tl.view, total)
+	visible := timeline.view_span(tl.view, app.timeline_scale(a))
 	at := [2]f32{math.round(tl.track.x + tl.track.width / 2), math.round(tl.track.y + tl.track.height * 0.2)}
 	move(a, at)
 	wheel(a, at, -1, {})
@@ -400,11 +399,11 @@ check_wheel :: proc(t: ^testing.T, a: ^app.App) {
 
 	at.x = math.round(tl.track.x + tl.track.width * 0.3)
 	move(a, at)
-	sec := timeline.view_sec(tl.view, total, tl.track.width, at.x - tl.track.x)
+	sec := app.timeline_sec_at(a, at.x)
 	zoom = tl.view.zoom
 	wheel(a, at, 1, {.Control})
 	testing.expectf(t, tl.view.zoom > zoom, "Ctrl+wheel left the zoom at %v", tl.view.zoom)
-	after := tl.track.x + timeline.view_x(tl.view, total, tl.track.width, sec)
+	after := app.timeline_x(a, sec)
 	testing.expectf(t, abs(after - at.x) <= 1, "the time under the cursor moved from x %v to %v", at.x, after)
 	app.timeline_fit(a)
 	pump(a, 3, nil)
@@ -429,7 +428,7 @@ check_pan_while_playing :: proc(t: ^testing.T, a: ^app.App) {
 	for _ in 0 ..< 15 {wheel(a, at, 1, {})}
 	start := tl.view.start_secs
 	playhead_in_view :: proc(a: ^app.App) -> bool {
-		return timeline.view_contains(a.timeline.view, a.track.total_secs, app.viewer_position_secs(a))
+		return timeline.view_contains(a.timeline.view, app.timeline_scale(a), app.viewer_position_secs(a))
 	}
 	testing.expect(t, !playhead_in_view(a), "the pan left the playhead in the window")
 	pump(a, 20, nil)

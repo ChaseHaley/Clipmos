@@ -5,6 +5,7 @@ import "core:math"
 import "core:strconv"
 import "core:strings"
 import "clipmos:montage"
+import "clipmos:timeline"
 
 // Layout of the Editor body, in DIPs.
 EDITOR_PAD_X :: 10
@@ -137,14 +138,6 @@ editor_draw :: proc(a: ^App, r: Rect) -> (toast_area: Rect) {
 	return body
 }
 
-// The output time as m:ss.t, floored; negative times read as 0.
-editor_fmt_secs :: proc(secs: f64) -> string {
-	s := max(secs, 0) if secs == secs else 0
-	whole := int(math.floor(s))
-	tenths := int(math.floor((s - f64(whole)) * 10))
-	return fmt.tprintf("%d:%02d.%d", whole / 60, whole % 60, tenths)
-}
-
 // A speed as its chip shows it: "0.5x", "1x", "1.35x".
 editor_speed_label :: proc(speed: f64) -> string {
 	return fmt.tprintf("%sx", editor_speed_digits(speed))
@@ -178,25 +171,14 @@ editor_select :: proc(a: ^App, id: u64) {
 	if index, ok := montage.find_part(a.montage, id); ok {e.selected_index = index}
 }
 
-// Moves the playhead to the previous (`dir` -1) or next (1) edit point: the start or end of the montage, a
-// part boundary, or an audio clip's edge.
+// Moves the playhead to the previous (`dir` -1) or next (1) edit point (montage.edit_points): the start or
+// end of the montage, a part boundary, or an audio clip's edge.
 editor_jump_edit :: proc(a: ^App, dir: int) {
 	t := a.editor.out_secs
 	best := 0.0 if dir < 0 else montage.total_out_secs(a.montage)
-	consider :: proc(best: ^f64, t, point: f64, dir: int) {
-		if dir < 0 && point < t - 0.001 && point > best^ {best^ = point}
-		if dir > 0 && point > t + 0.001 && point < best^ {best^ = point}
-	}
-	at: f64
-	for part in a.montage.parts {
-		consider(&best, t, at, dir)
-		at += montage.part_out_secs(part)
-	}
-	for track in a.montage.tracks {
-		for c in track.clips {
-			consider(&best, t, c.at_secs, dir)
-			consider(&best, t, montage.audio_clip_end(c), dir)
-		}
+	for point in montage.edit_points(a.montage, allocator = context.temp_allocator) {
+		if dir < 0 && point < t - 0.001 && point > best {best = point}
+		if dir > 0 && point > t + 0.001 && point < best {best = point}
 	}
 	editor_seek(a, best, true)
 }
@@ -226,10 +208,10 @@ editor_keys :: proc(a: ^App) {
 	if key_pressed(a, .Comma) || key_pressed(a, .Comma, {.Shift}) {editor_step_frame(a, false)}
 	if key_pressed(a, .Period) || key_pressed(a, .Period, {.Shift}) {editor_step_frame(a, true)}
 	if key_pressed(a, .Equal) || key_pressed(a, .Equal, {.Shift}) || key_pressed(a, .Numpad_Add) {
-		editor_zoom(a, TIMELINE_BUTTON_ZOOM, e.out_secs)
+		editor_zoom(a, timeline.BUTTON_ZOOM, e.out_secs)
 	}
 	if key_pressed(a, .Minus) || key_pressed(a, .Numpad_Subtract) {
-		editor_zoom(a, 1 / TIMELINE_BUTTON_ZOOM, e.out_secs)
+		editor_zoom(a, 1 / timeline.BUTTON_ZOOM, e.out_secs)
 	}
 	if key_pressed(a, .Digit_0) || key_pressed(a, .Numpad_0) {editor_zoom_fit(a)}
 }
@@ -294,14 +276,15 @@ editor_transport_draw :: proc(a: ^App, r: Rect) {
 	split := editor_actions[.Split]
 	split_w := button_width(a, split.label, split.glyph)
 	total := montage.total_out_secs(a.montage)
-	clock := fmt.tprintf("%s / %s", editor_fmt_secs(e.out_secs), editor_fmt_secs(total))
+	now, length := timeline_duration_text(e.out_secs, true), timeline_duration_text(total, true)
+	clock := fmt.tprintf("%s / %s", now, length)
 	clock_w := text_width(a, clock, .Mono) + gap
 	job := jobs_status(a)
 	exporting := job.kind == .Export_Montage
 	export_label := "Copying..." if job.target == .Copy else "Rendering..."
 	if !exporting {
 		secs := montage.covered_out_secs(a.montage, services_segments(a))
-		export_label = fmt.tprintf("Export (%s)", editor_fmt_secs(secs))
+		export_label = fmt.tprintf("Export (%s)", timeline_duration_text(secs, true))
 	}
 	export_w := button_width(a, export_label, .Download, .Primary)
 	rest := gap * 6 + split_w + clock_w + export_w + icon + dp(a, 60)
@@ -472,7 +455,7 @@ editor_audio_inspector_draw :: proc(a: ^App, area: ^Rect, c: montage.Audio_Clip,
 	small_gap := dp(a, 4)
 	head := cut_top(area, dp(a, EDITOR_ROW_H))
 	text(a, head, "Selected Audio", .Title, pal.text)
-	text(a, head, editor_fmt_secs(c.length_secs), .Mono, pal.muted, .Right)
+	text(a, head, timeline_duration_text(c.length_secs, true), .Mono, pal.muted, .Right)
 	_ = cut_top(area, small_gap)
 	text(a, cut_top(area, dp(a, 18)), c.source.filename, .Small, pal.muted)
 	_ = cut_top(area, gap)

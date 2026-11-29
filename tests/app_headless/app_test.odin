@@ -384,7 +384,7 @@ editor_drags :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	// Round 1's end (at 2 s) dragged half a second left trims half a second of its footage.
 	end_before := a.montage.parts[0].end_ms
 	edge := x(a, 2) - 1
-	drag(a, {edge, clips_y}, {edge - f32(0.5 * tl.px_per_sec), clips_y}, {.Alt})
+	drag(a, {edge, clips_y}, {edge - f32(0.5 * app.editor_px_per_sec(tl)), clips_y}, {.Alt})
 	trimmed := end_before - a.montage.parts[0].end_ms
 	testing.expectf(t, abs(trimmed - 500) <= 20, "%s: the end trim took %d ms off, not 500", name, trimmed)
 
@@ -520,18 +520,15 @@ buffer_exports_clip :: proc(t: ^testing.T, a: ^app.App, name: string) {
 // The time on the Buffer timeline under window x, as a press there finds it.
 @(private = "file")
 track_time_at :: proc(a: ^app.App, x: f32) -> i64 {
-	track := a.timeline.track
 	total := a.track.total_secs
-	sec := timeline.view_sec(a.timeline.view, total, track.width, x - track.x)
+	sec := app.timeline_sec_at(a, x)
 	return timeline.pos_to_abs(a.track, clamp(sec, 0, total))
 }
 
 // The window x of absolute time `ms` on the Buffer timeline.
 @(private = "file")
 track_x :: proc(a: ^app.App, ms: i64) -> f32 {
-	track := a.timeline.track
-	sec := timeline.abs_to_pos_snapped(a.track, ms)
-	return math.round(track.x + timeline.view_x(a.timeline.view, a.track.total_secs, track.width, sec))
+	return math.round(app.timeline_x(a, timeline.abs_to_pos_snapped(a.track, ms)))
 }
 
 // Double-clicks at `from` and, unless `to` is `from`, holds the second press and drags it to `to` in eight
@@ -872,7 +869,7 @@ frame_key_hold :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	tl := a.timeline
 	mid := (round.start_ms + round.end_ms) / 2
 	sec := timeline.abs_to_pos_snapped(a.track, mid)
-	x := tl.track.x + timeline.view_x(tl.view, a.track.total_secs, tl.track.width, sec)
+	x := app.timeline_x(a, sec)
 	y := tl.track.y + tl.track.height * 0.15
 	app.clear_range(a)
 	for pressed in ([2]bool{true, false}) {
@@ -1064,12 +1061,13 @@ timeline_thumbnail :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	y := tl.track.y + 3 * a.scale
 	for share in ([2]f32{0.2, 0.8}) {
 		x := math.round(tl.track.x + tl.track.width * share)
-		sec := timeline.view_sec(tl.view, a.track.total_secs, tl.track.width, x - tl.track.x)
+		sec := app.timeline_sec_at(a, x)
 		want := timeline.pos_to_abs(a.track, sec)
 		app.app_event(a, input.Mouse_Move_Event{window = a.window, x = i32(x), y = i32(y)})
 		exact :: proc(a: ^app.App) -> bool {
+			hover, hovered := app.timeline_hover(a)
 			th := &a.thumbnail
-			return th.hovered && th.exact && th.pictured && !th.player.state.loading && th.sought_ms == th.hover_ms
+			return hovered && th.exact && th.pictured && !th.player.state.loading && th.sought_ms == hover.ms
 		}
 		if !testing.expectf(t, pump(a, 600, exact), "%s: no exact thumbnail at %.1f", name, share) {return}
 		th := &a.thumbnail
@@ -1077,7 +1075,8 @@ timeline_thumbnail :: proc(t: ^testing.T, a: ^app.App, name: string) {
 		thumbnail_serial = th.player.picture.serial
 		arrived :: proc(a: ^app.App) -> bool {return a.thumbnail.player.picture.serial > thumbnail_serial}
 		if !testing.expectf(t, pump(a, 200, arrived), "%s: no picture at %.1f", name, share) {return}
-		testing.expectf(t, th.hover_ms == want, "%s: hovered %d, want %d", name, th.hover_ms, want)
+		hover, _ := app.timeline_hover(a)
+		testing.expectf(t, hover.ms == want, "%s: hovered %d, want %d", name, hover.ms, want)
 		secs, _ := app.buffer_parts_secs(th.parts[:], want)
 		got := th.player.state.time_pos
 		testing.expectf(t, abs(got - secs) <= 0.034, "%s: the thumbnail is at %.3f s, want %.3f s", name, got, secs)

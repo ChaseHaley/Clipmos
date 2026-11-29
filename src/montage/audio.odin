@@ -275,12 +275,19 @@ place_audio_clip :: proc(m: ^Montage, source: Audio_Source, at, length, file_sec
 		return 0
 	}
 	start := max(at, 0)
-	for track in m.tracks {
-		if audio_fits(track, 0, start, playable) {
-			return add_audio_clip(m, track.id, source, start, 0, playable, file_secs)
-		}
+	if index, found := track_with_room(m^, start, playable); found {
+		return add_audio_clip(m, m.tracks[index].id, source, start, 0, playable, file_secs)
 	}
 	return add_audio_clip(m, add_track(m), source, start, 0, playable, file_secs)
+}
+
+// Returns the index of the first track, top down, where a clip `length` long fits at `at`; place_audio_clip
+// puts a clip there.
+track_with_room :: proc(m: Montage, at, length: f64) -> (index: int, found: bool) {
+	for track, i in m.tracks {
+		if audio_fits(track, 0, at, length) {return i, true}
+	}
+	return -1, false
 }
 
 // Moves the audio clip with the given id onto the track with id `track_id`, at the free start nearest to

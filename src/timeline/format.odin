@@ -31,16 +31,25 @@ format_clock :: proc(ms: i64, buf: []u8) -> string {
 }
 
 // format_duration writes `secs` floored to whole seconds as `m:ss`, or `h:mm:ss` from one hour up, into
-// `buf` and returns that slice of it. Negative and non-finite inputs format as `0:00`. `buf` needs at least
-// 7 bytes for durations under 100 hours; a shorter buffer yields the truncated text.
-format_duration :: proc(secs: f64, buf: []u8) -> string {
-	total := 0
+// `buf` and returns that slice of it; with `tenths` it floors to tenths and appends them (`m:ss.t`).
+// Negative and non-finite inputs format as `0:00`. `buf` needs at least 9 bytes for durations under 100
+// hours; a shorter buffer yields the truncated text.
+format_duration :: proc(secs: f64, buf: []u8, tenths := false) -> string {
+	// The tenths lie a hair below their value when they are sums of float steps (3 * 0.1).
+	scaled := 0
 	if secs > 0 && !math.is_inf(secs) {
-		total = int(math.floor(secs))
+		scaled = int(math.floor(secs * 10 + 0.000_001)) if tenths else int(math.floor(secs))
 	}
+	total := scaled / 10 if tenths else scaled
 	hours := total / 3600
 	minutes := total % 3600 / 60
 	seconds := total % 60
+	if tenths && hours > 0 {
+		return fmt.bprintf(buf, "%d:%02d:%02d.%d", hours, minutes, seconds, scaled % 10)
+	}
+	if tenths {
+		return fmt.bprintf(buf, "%d:%02d.%d", minutes, seconds, scaled % 10)
+	}
 	if hours > 0 {
 		return fmt.bprintf(buf, "%d:%02d:%02d", hours, minutes, seconds)
 	}
