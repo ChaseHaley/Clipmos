@@ -880,13 +880,11 @@ segment_pair :: proc(
 	selected_right: bool,
 	left_id, right_id: Id,
 	left_label, right_label: string,
-	bordered := false,
 ) -> (
 	clicked_left, clicked_right: bool,
 ) {
 	pal := palette(a)
 	fill(a, group, pal.glass_track, ui.pill_radius(group))
-	if bordered {stroke(a, group, pal.border, ui.pill_radius(group), 1)}
 
 	hit_l := interact(a, left_id, left_r, .Hand)
 	hit_r := interact(a, right_id, right_r, .Hand)
@@ -1091,24 +1089,24 @@ button_content :: proc(a: ^App, face: Rect, label: string, glyph: Glyph, kind: T
 	}
 }
 
-// The status dot of a pill.
+// The status a dot shows beside its label.
 Dot :: enum {
-	None,
 	Ok,
 	Warning,
 	Danger,
 	Muted,
 }
 
+// A status dot's size and its gap to the label, in DIPs.
 @(private = "file")
-PILL_DOT :: 6
+DOT_SIZE :: 6
 @(private = "file")
-PILL_GLYPH :: 12
+DOT_GAP :: 6
 
+@(private = "file")
 dot_color :: proc(a: ^App, dot: Dot) -> [4]f32 {
 	pal := palette(a)
 	switch dot {
-	case .None:
 	case .Ok:
 		return pal.success
 	case .Warning:
@@ -1121,34 +1119,34 @@ dot_color :: proc(a: ^App, dot: Dot) -> [4]f32 {
 	return {}
 }
 
-// The width a pill needs for its dot, glyph and label.
-pill_width :: proc(a: ^App, label: string, dot: Dot = .None, glyph: Glyph = .None) -> f32 {
-	w := 2 * BUTTON_PADDING * a.scale + text_width(a, label, .Small)
-	if dot != .None {w += (PILL_DOT + BUTTON_GAP) * a.scale}
-	if glyph != .None {w += (PILL_GLYPH + BUTTON_GAP) * a.scale}
-	return math.ceil(w)
+// The width a status dot and its label take side by side, in whole pixels.
+dot_label_width :: proc(a: ^App, label: string) -> f32 {
+	return dp(a, DOT_SIZE) + dp(a, DOT_GAP) + math.ceil(text_width(a, label, .Small))
 }
 
-// An inert status pill: a rounded capsule with an optional status dot or glyph and a label.
-pill :: proc(a: ^App, r: Rect, label: string, dot: Dot = .None, tooltip := "", glyph: Glyph = .None) {
+// A status dot and its label in `ink`, centred in `r`; from its left edge, the label elided, when `r` is too
+// narrow.
+dot_label :: proc(a: ^App, r: Rect, label: string, dot: Dot, ink: [4]f32) {
+	size := dp(a, DOT_SIZE)
+	x := math.round(r.x + max(0, (r.width - dot_label_width(a, label)) / 2))
+	mark := Rect{x, math.round(r.y + (r.height - size) / 2), size, size}
+	fill(a, mark, dot_color(a, dot), ui.pill_radius(mark))
+	text_x := x + size + dp(a, DOT_GAP)
+	text(a, {text_x, r.y, max(0, r.x + r.width - text_x), r.height}, label, .Small, ink)
+}
+
+// The width a pill or a button needs to show a status dot and `label`.
+pill_width :: proc(a: ^App, label: string) -> f32 {
+	return 2 * dp(a, BUTTON_PADDING) + dot_label_width(a, label)
+}
+
+// An inert status pill: a rounded capsule with a status dot and a label, and the tooltip of control `id`.
+pill :: proc(a: ^App, id: Id, r: Rect, label: string, dot: Dot, tooltip: string) {
 	pal := palette(a)
-	if tooltip != "" {tooltip_set(a, id_of("pill", int(r.x) * 65536 + int(r.y)), r, tooltip)}
+	tooltip_set(a, id, r, tooltip)
 	fill(a, r, pal.card, ui.pill_radius(r))
 	stroke(a, r, pal.border, ui.pill_radius(r), 1)
-	x := r.x + BUTTON_PADDING * a.scale
-	if dot != .None {
-		size := PILL_DOT * a.scale
-		mark := Rect{math.round(x), math.round(r.y + (r.height - size) / 2), size, size}
-		fill(a, mark, dot_color(a, dot), ui.pill_radius(mark))
-		x += size + BUTTON_GAP * a.scale
-	}
-	if glyph != .None {
-		size := PILL_GLYPH * a.scale
-		glyph_draw(a, glyph, {math.round(x), r.y, size, r.height}, pal.muted)
-		x += size + BUTTON_GAP * a.scale
-	}
-	right := r.x + r.width - BUTTON_PADDING * a.scale
-	text(a, {math.round(x), r.y, max(0, right - x), r.height}, label, .Small, pal.text)
+	dot_label(a, rect_inset(r, dp(a, BUTTON_PADDING), 0), label, dot, pal.text)
 }
 
 // A checkbox with its label; true when the click changed `value`.

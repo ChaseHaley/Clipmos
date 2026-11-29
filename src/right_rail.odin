@@ -148,8 +148,9 @@ right_rail_queue :: proc(a: ^App, body: Rect) {
 		if !covered {
 			warning := "Footage pruned"
 			warning_y := card.y + pad_y + row_h + row_gap
-			warning_r := Rect{card.x + pad_x, warning_y, pill_width(a, warning, .Warning), row_h}
-			pill(a, warning_r, warning, .Warning, "This part's footage is no longer in the buffer")
+			warning_r := Rect{card.x + pad_x, warning_y, pill_width(a, warning), row_h}
+			pruned_tip := "This part's footage is no longer in the buffer"
+			pill(a, id_of("right_rail.part_pruned", int(part.id)), warning_r, warning, .Warning, pruned_tip)
 		}
 	}
 	scroll_end(a, scroll_id, scroll, body, y + pad - origin)
