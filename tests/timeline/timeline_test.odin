@@ -34,21 +34,9 @@ track_build_collapses_gaps_and_extends_active :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(track.items), 3)
 	testing.expect_value(t, track.total_secs, 60.0)
 	expected := [3]timeline.Item {
-		{segment = 0, start_sec = 0, duration_secs = 10, start_ms = BASE_MS, end_ms = BASE_MS + 10_000},
-		{
-			segment = 1,
-			start_sec = 10,
-			duration_secs = 20,
-			start_ms = BASE_MS + 100_000,
-			end_ms = BASE_MS + 120_000,
-		},
-		{
-			segment = 2,
-			start_sec = 30,
-			duration_secs = 30,
-			start_ms = BASE_MS + 200_000,
-			end_ms = BASE_MS + 230_000,
-		},
+		{start_sec = 0, duration_secs = 10, start_ms = BASE_MS, end_ms = BASE_MS + 10_000},
+		{start_sec = 10, duration_secs = 20, start_ms = BASE_MS + 100_000, end_ms = BASE_MS + 120_000},
+		{start_sec = 30, duration_secs = 30, start_ms = BASE_MS + 200_000, end_ms = BASE_MS + 230_000},
 	}
 	for item, index in track.items {
 		testing.expectf(t, item == expected[index], "item %d: got %v, want %v", index, item, expected[index])
@@ -78,12 +66,8 @@ track_build_empty :: proc(t: ^testing.T) {
 	testing.expect(t, !ok, "an empty track has no span")
 	testing.expect_value(t, timeline.abs_to_pos_snapped(track, BASE_MS), 0.0)
 	testing.expect_value(t, timeline.pos_to_abs(track, 5), i64(0))
-	item, offset := timeline.locate(track, 5)
-	testing.expect_value(t, item, -1)
-	testing.expect_value(t, offset, 0.0)
-	item, offset = timeline.locate_abs(track, BASE_MS)
-	testing.expect_value(t, item, -1)
-	testing.expect_value(t, offset, 0.0)
+	_, snapped := timeline.snap_abs(track, BASE_MS)
+	testing.expect(t, !snapped, "an empty track snaps nothing")
 }
 
 @(test)
@@ -136,52 +120,45 @@ gap_times_snap_to_next_segment :: proc(t: ^testing.T) {
 	testing.expect_value(t, timeline.abs_to_pos_snapped(track, BASE_MS + 105_000), 15.0)
 
 	// Seeking into a gap lands on the next segment's start, not the end of the buffer.
-	item, offset := timeline.locate_abs(track, gap_ms)
-	testing.expect_value(t, item, 1)
-	testing.expect_value(t, offset, 0.0)
-	item, offset = timeline.locate_abs(track, BASE_MS - 5_000)
-	testing.expect_value(t, item, 0)
-	testing.expect_value(t, offset, 0.0)
-	item, offset = timeline.locate_abs(track, BASE_MS + 999_999)
-	testing.expect_value(t, item, 2)
-	testing.expect_value(t, offset, 30.0)
-	item, offset = timeline.locate_abs(track, BASE_MS + 104_500)
-	testing.expect_value(t, item, 1)
-	testing.expect_value(t, offset, 4.5)
+	Case :: struct {
+		ms, want: i64,
+	}
+	cases := [?]Case {
+		{gap_ms, BASE_MS + 100_000},
+		{BASE_MS - 5_000, BASE_MS},
+		{BASE_MS + 999_999, BASE_MS + 230_000},
+		{BASE_MS + 104_500, BASE_MS + 104_500},
+	}
+	for c in cases {
+		got, ok := timeline.snap_abs(track, c.ms)
+		testing.expectf(t, ok && got == c.want, "snap_abs(%d) = %d, want %d", c.ms, got, c.want)
+	}
 }
 
+// A position exactly on a boundary belongs to the earlier segment; positions outside the track clamp to it.
 @(test)
-locate_at_boundaries :: proc(t: ^testing.T) {
+pos_to_abs_at_boundaries :: proc(t: ^testing.T) {
 	track := sample_track()
 	defer timeline.track_destroy(&track)
 
 	Case :: struct {
-		sec:    f64,
-		item:   int,
-		offset: f64,
+		sec: f64,
+		ms:  i64,
 	}
 	cases := [?]Case {
-		{sec = -1, item = 0, offset = 0},
-		{sec = 0, item = 0, offset = 0},
-		{sec = 10, item = 0, offset = 10},
-		{sec = 10.5, item = 1, offset = 0.5},
-		{sec = 30, item = 1, offset = 20},
-		{sec = 30.25, item = 2, offset = 0.25},
-		{sec = 60, item = 2, offset = 30},
-		{sec = 75, item = 2, offset = 30},
-		{sec = math.nan_f64(), item = 0, offset = 0},
+		{sec = -1, ms = BASE_MS},
+		{sec = 0, ms = BASE_MS},
+		{sec = 10, ms = BASE_MS + 10_000},
+		{sec = 10.5, ms = BASE_MS + 100_500},
+		{sec = 30, ms = BASE_MS + 120_000},
+		{sec = 30.25, ms = BASE_MS + 200_250},
+		{sec = 60, ms = BASE_MS + 230_000},
+		{sec = 75, ms = BASE_MS + 230_000},
+		{sec = math.nan_f64(), ms = BASE_MS},
 	}
 	for c in cases {
-		item, offset := timeline.locate(track, c.sec)
-		testing.expectf(t, item == c.item, "locate(%v): item %d, want %d", c.sec, item, c.item)
-		testing.expectf(
-			t,
-			math.abs(offset - c.offset) < 1e-9,
-			"locate(%v): offset %v, want %v",
-			c.sec,
-			offset,
-			c.offset,
-		)
+		got := timeline.pos_to_abs(track, c.sec)
+		testing.expectf(t, got == c.ms, "pos_to_abs(%v) = %d, want %d", c.sec, got, c.ms)
 	}
 }
 
@@ -555,7 +532,9 @@ ticks_are_ordered_labelled_and_evenly_dense :: proc(t: ^testing.T) {
 				span := timeline.view_span(v, s)
 				v.start_secs = (total - span) * fraction
 				list := timeline.ticks(v, s, width, BUFFER_SPACING, context.temp_allocator)
-				step := timeline.tick_step(span, width, BUFFER_SPACING)
+				ticked := testing.expectf(t, len(list) >= 2, "%v s @ %vx: %d ticks", total, zoom, len(list))
+				if !ticked {continue}
+				step := list[1].sec - list[0].sec
 				step_px := step / span * f64(width)
 				testing.expectf(t, step >= 1, "%v s @ %vx: step %v under a second", total, zoom, step)
 				testing.expectf(t, step_px >= 100 - 1e-6, "%v s @ %vx: step %v px", total, zoom, step_px)
@@ -592,7 +571,6 @@ ticks_are_ordered_labelled_and_evenly_dense :: proc(t: ^testing.T) {
 					}
 					previous_sec = tick.sec
 				}
-				testing.expectf(t, len(list) >= 1, "%v s @ %vx from %v: no tick", total, zoom, v.start_secs)
 			}
 		}
 	}
@@ -639,7 +617,7 @@ ticks_minor_and_tenths_when_close :: proc(t: ^testing.T) {
 	spacing.label_gap = 40
 	v = {zoom = 8}
 	list = timeline.ticks(v, editor_scale(800, 200), 800, spacing, context.temp_allocator)
-	testing.expect_value(t, timeline.tick_step(100, 800, spacing), 5.0)
+	testing.expect_value(t, list[2].sec, 5.0)
 	testing.expect_value(t, list[1].sec, 2.5)
 	testing.expect_value(t, list[1].label, "")
 	testing.expect_value(t, list[2].label, "0:05")

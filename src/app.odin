@@ -124,15 +124,8 @@ App :: struct {
 	telemetry:        Telemetry,
 }
 
-// Which list the lower half of the right rail shows.
-Sidebar_Tab :: enum {
-	Events,
-	Clips,
-}
-
 // The Buffer view's shared selection: the rails, the viewer and the dock all read and write it.
 Buffer_State :: struct {
-	sidebar_tab:     Sidebar_Tab,
 	// The clip range; only timeline.Range's procs write it (buffer_actions.odin).
 	range:           timeline.Range,
 }

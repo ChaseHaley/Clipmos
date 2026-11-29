@@ -144,7 +144,6 @@ app_init :: proc(a: ^App, driver: render.Driver, options: App_Options) -> bool {
 	// need no start too.
 	viewer_init(a)
 	timeline_init(a)
-	left_rail_init(a)
 	editor_init(a)
 	waveform_init(a)
 	jobs_init(a)
@@ -371,6 +370,7 @@ app_tick :: proc(a: ^App, wait_frames := false) {
 	obs_setup_poll(a)
 	settings_poll(a)
 	jobs_poll(a)
+	left_rail_poll(a)
 	update_poll(a)
 	for learned in waveform_poll(a) {montage_learn_file_secs(a, learned.path, learned.secs)}
 	viewer_poll(a)
@@ -501,8 +501,8 @@ device_make :: proc(
 }
 
 // Draws the next frame. The players draw into their textures first, on the device's immediate context;
-// the keyboard shortcuts act before the views draw, so the frame shows their effect, and the fullscreen
-// panels settle which of them show. `wait` waits for the swap chain's room (see app_tick).
+// the fullscreen panels settle which of them show before the views draw. `wait` waits for the swap chain's
+// room (see app_tick).
 app_frame :: proc(a: ^App, wait := false) {
 	surface := host.surface_get(a.surface)
 	if surface == nil {return}
@@ -519,7 +519,6 @@ app_frame :: proc(a: ^App, wait := false) {
 	editor_render(a)
 	a.dirty = false
 	ui_frame_begin(a, frame, now)
-	shortcuts_frame(a)
 	fullscreen_update(a)
 	built := host.frame_build(&a.list, a.device, a, app_build)
 	ui_frame_end(a)
@@ -555,14 +554,13 @@ app_show :: proc(a: ^App, minimized := false) {
 }
 
 // The window's islands, in DIPs (spec-buffer-ui 2): the gap around and between them, the topbar's height,
-// the rails' widths, the dock's height and the share of the right rail that its Editor Clips island takes.
-// Fullscreen lays its panels out with the same sizes.
+// the rails' widths and the share of the right rail that its Editor Clips island takes; the dock is
+// DOCK_ROWS tall. Fullscreen lays its panels out with the same sizes.
 ISLAND_GAP :: 10
 @(private = "file")
 TOPBAR_HEIGHT :: 38
 LEFT_RAIL_WIDTH :: 204
 RIGHT_RAIL_WIDTH :: 276
-DOCK_HEIGHT :: 128
 RIGHT_RAIL_MONTAGE_SHARE :: 1.0 / 3
 // The smallest centre column and video the Buffer view lays out without overlap, and the smallest client
 // area that leaves them, in DIPs (spec-buffer-ui 2.5).
@@ -571,7 +569,7 @@ CENTER_MIN_WIDTH :: 600
 @(private = "file")
 VIDEO_MIN_HEIGHT :: 434
 WINDOW_MIN_WIDTH :: 4 * ISLAND_GAP + LEFT_RAIL_WIDTH + CENTER_MIN_WIDTH + RIGHT_RAIL_WIDTH
-WINDOW_MIN_HEIGHT :: 4 * ISLAND_GAP + TOPBAR_HEIGHT + VIDEO_MIN_HEIGHT + DOCK_HEIGHT
+WINDOW_MIN_HEIGHT :: 4 * ISLAND_GAP + TOPBAR_HEIGHT + VIDEO_MIN_HEIGHT + DOCK_ROWS
 
 // Where the window's floating islands go this frame, in pixels.
 @(private = "file")
@@ -612,9 +610,9 @@ right_rail_split :: proc(r: Rect, gap: f32, montage_max: f32 = math.F32_MAX) -> 
 }
 
 // The draw list of one frame, built in drawing order: the topbar, the mode's view, then the floating
-// surfaces over everything, the modal ones last. An atlas reset builds it again; the widget layer then
-// redraws without acting on the input twice. Fullscreen Buffer has no topbar: the video fills the window
-// under its panels.
+// surfaces over everything, the modal ones last. The Buffer shortcuts run once the popups have taken their
+// keys. An atlas reset builds it again; the widget layer then redraws without acting on the input twice.
+// Fullscreen Buffer has no topbar: the video fills the window under its panels.
 @(private = "file")
 app_build :: proc(a: ^App) {
 	accent_update(a)
@@ -636,6 +634,7 @@ app_build :: proc(a: ^App) {
 	export_quality_popup_draw(a)
 	topbar_menu_draw(a)
 	layer_pop(a)
+	shortcuts_frame(a)
 	settings_draw(a)
 	overlays_draw(a, toast_area)
 }

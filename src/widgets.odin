@@ -528,7 +528,7 @@ ui_frame_begin :: proc(a: ^App, frame: ui.Frame_Time, now: time.Tick) {
 	u.frame, u.now = frame, now
 	u.animations = platform.client_animations_enabled()
 	u.animating = false
-	// Input taken before the build (the shortcuts) is live and outside any modal surface.
+	// Input read before the build (fullscreen_update) is live and outside any modal surface.
 	u.replay, u.modal_scope = false, 0
 	u.clip_depth = 0
 	u.clips[0] = {0, 0, f32(a.width), f32(a.height)}
@@ -673,6 +673,13 @@ popup_is_open :: proc(a: ^App, anchor: Id) -> bool {
 // Whether any popup is open. An open popup has Escape and the arrow keys.
 popup_any_open :: proc(a: ^App) -> bool {
 	return a.ui.popup != 0
+}
+
+// Where the open popup's anchor was in the last frame; false when no popup is open or that frame did not draw
+// its anchor.
+popup_anchor_rect :: proc(a: ^App) -> (at: Rect, ok: bool) {
+	if a.ui.popup == 0 {return}
+	return ui_region_prev(a, a.ui.popup)
 }
 
 // Which side of its anchor a popup opens on.
@@ -1037,11 +1044,21 @@ slide_step :: proc(a: ^App, m: ^ui.Motion, target: f32) -> f32 {
 	return m.value
 }
 
-// Draws a pill-shaped 2-option segmented button group whose accent pill smoothly slides between options.
+// The gap around and between a segment_pair's halves, in DIPs.
+@(private = "file")
+SEGMENT_PAD :: 2
+
+// The width of a segment_pair group whose halves are `left_w` and `right_w` wide.
+segment_pair_width :: proc(a: ^App, left_w, right_w: f32) -> f32 {
+	return left_w + right_w + 3 * dp(a, SEGMENT_PAD)
+}
+
+// Draws a pill-shaped 2-option segmented button group in `group`, its left half `left_w` wide and the right
+// half the rest, whose accent pill smoothly slides between options.
 segment_pair :: proc(
 	a: ^App,
 	group: Rect,
-	left_r, right_r: Rect,
+	left_w: f32,
 	slide: ^ui.Motion,
 	selected_right: bool,
 	left_id, right_id: Id,
@@ -1051,6 +1068,9 @@ segment_pair :: proc(
 ) {
 	pal := palette(a)
 	fill(a, group, pal.glass_track, ui.pill_radius(group))
+	pad := dp(a, SEGMENT_PAD)
+	left_r := Rect{group.x + pad, group.y + pad, left_w, group.height - 2 * pad}
+	right_r := Rect{left_r.x + left_w + pad, left_r.y, group.width - left_w - 3 * pad, left_r.height}
 
 	hit_l := interact(a, left_id, left_r, .Hand)
 	hit_r := interact(a, right_id, right_r, .Hand)
@@ -1545,22 +1565,28 @@ text_focused :: proc(a: ^App) -> bool {
 	return a.ui.focus != 0
 }
 
-// A scrolling list's position: `offset` pixels scrolled down a list `content` pixels tall. A list
-// `pinned_bottom` follows its end as it grows until the user scrolls away from the end.
+// A scrolling list's position: `offset` pixels scrolled down a list `content` pixels tall.
 Scroll :: struct {
 	offset, content: f32,
-	pinned_bottom:   bool,
 	drag:            ui.Scroll_Drag,
 }
 
 // Starts a scrolling list in `r`: what is drawn until scroll_end is clipped to `r`. Returns the y where the
 // content starts.
 scroll_begin :: proc(a: ^App, s: ^Scroll, r: Rect) -> (origin_y: f32) {
-	room := max(0, s.content - r.height)
-	if s.pinned_bottom {s.offset = room}
-	s.offset = clamp(s.offset, 0, room)
+	s.offset = clamp(s.offset, 0, max(0, s.content - r.height))
 	layer_push(a, r)
 	return math.round(r.y - s.offset)
+}
+
+// Starts a scrolling list as scroll_begin does, one that follows its end: a list left at its end (as of last
+// frame, and on its first frame) moves to the end of this frame's `content` height, so it shows the newest
+// rows at once as it grows; scrolled away from its end it stays put.
+scroll_begin_following :: proc(a: ^App, s: ^Scroll, r: Rect, content: f32) -> (origin_y: f32) {
+	at_end := s.offset >= max(0, s.content - r.height) - 1
+	s.content = content
+	if at_end {s.offset = max(0, content - r.height)}
+	return scroll_begin(a, s, r)
 }
 
 // Ends the list scroll_begin started: the wheel over it scrolls it unless `wheel` is false (a popup over the
@@ -1569,13 +1595,9 @@ scroll_end :: proc(a: ^App, id: Id, s: ^Scroll, r: Rect, content_height: f32, wh
 	layer_pop(a)
 	s.content = content_height
 	room := max(0, content_height - r.height)
-	moved := false
 	notches: f32
 	if wheel {notches, _ = wheel_take(a, r)}
-	if notches != 0 {
-		s.offset -= notches * SCROLL_NOTCH_DIPS * a.scale
-		moved = true
-	}
+	s.offset -= notches * SCROLL_NOTCH_DIPS * a.scale
 	s.offset = clamp(s.offset, 0, room)
 	if room > 0 {
 		extent := ui.Scroll_Extent{int(content_height), int(r.height), int(s.offset)}
@@ -1583,10 +1605,8 @@ scroll_end :: proc(a: ^App, id: Id, s: ^Scroll, r: Rect, content_height: f32, wh
 		it := interact(a, Id(u64(id) ~ 0x9e3779b97f4a7c15), bar.track)
 		if it.pressed {
 			s.offset = f32(ui.scrollbar_press(&s.drag, bar, it.press_pos.y))
-			moved = true
 		} else if it.dragging && s.drag.active {
 			s.offset = f32(ui.scrollbar_drag(s.drag, bar, it.pos.y))
-			moved = true
 		}
 		if !it.dragging {s.drag = {}}
 		s.offset = clamp(s.offset, 0, room)
@@ -1597,7 +1617,6 @@ scroll_end :: proc(a: ^App, id: Id, s: ^Scroll, r: Rect, content_height: f32, wh
 	} else {
 		s.drag = {}
 	}
-	if moved && s.pinned_bottom {s.pinned_bottom = s.offset >= room - 1}
 }
 
 // Takes a press of `key` with exactly `modifiers` held from this frame's keys. Keys belong to the focused

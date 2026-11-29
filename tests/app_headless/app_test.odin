@@ -532,9 +532,9 @@ buffer_exports_clip :: proc(t: ^testing.T, a: ^app.App, name: string) {
 // The time on the Buffer timeline under window x, as a press there finds it.
 @(private = "file")
 track_time_at :: proc(a: ^app.App, x: f32) -> i64 {
-	total := a.track.total_secs
-	sec := app.timeline_sec_at(a, x)
-	return timeline.pos_to_abs(a.track, clamp(sec, 0, total))
+	tl := &a.timeline
+	sec := timeline.view_sec(tl.view, app.timeline_scale(a), tl.track.width, x - tl.track.x)
+	return timeline.pos_to_abs(a.track, clamp(sec, 0, a.track.total_secs))
 }
 
 // The window x of absolute time `ms` on the Buffer timeline.
@@ -611,7 +611,7 @@ clip_marks :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	y := track.y + track.height - 3
 
 	a.config.auto_clip_bounds = false
-	app.clear_range(a)
+	timeline.range_clear(&a.buf.range)
 	x := track_x(a, base + 6500)
 	double_click_drag(a, {x, y}, {x, y})
 	b := a.buf.range
@@ -631,7 +631,7 @@ clip_marks :: proc(t: ^testing.T, a: ^app.App, name: string) {
 
 	// Inside round 1 (3.5 s to 7 s), the clip gets the default end, not the round's.
 	a.config.auto_clip_bounds = true
-	app.clear_range(a)
+	timeline.range_clear(&a.buf.range)
 	x = track_x(a, base + 4500)
 	double_click_drag(a, {x, y}, {x, y})
 	b = a.buf.range
@@ -642,7 +642,7 @@ clip_marks :: proc(t: ^testing.T, a: ^app.App, name: string) {
 		b.out_ms, want, buffer_end)
 
 	// On the ACE marker, a little right of the event's time.
-	app.clear_range(a)
+	timeline.range_clear(&a.buf.range)
 	x = track_x(a, base + 9500) + 4
 	marker_y := track.y + track.height * app.TIMELINE_MARKER_ROW
 	double_click_drag(a, {x, marker_y}, {x, marker_y})
@@ -654,7 +654,7 @@ clip_marks :: proc(t: ^testing.T, a: ^app.App, name: string) {
 		name, b.in_ms, at, want)
 
 	// Held, the double click's drag pulls the end out to the pointer.
-	app.clear_range(a)
+	timeline.range_clear(&a.buf.range)
 	x = track_x(a, base + 2000)
 	end_x := track_x(a, base + 5000)
 	double_click_drag(a, {x, y}, {end_x, y})
@@ -665,7 +665,7 @@ clip_marks :: proc(t: ^testing.T, a: ^app.App, name: string) {
 		want_in, want_out)
 
 	// Back past the start, the pointer drives the start and the double click's time ends the clip.
-	app.clear_range(a)
+	timeline.range_clear(&a.buf.range)
 	x = track_x(a, base + 6000)
 	back_x := track_x(a, base + 3000)
 	double_click_drag(a, {x, y}, {back_x, y})
@@ -681,9 +681,9 @@ clip_marks :: proc(t: ^testing.T, a: ^app.App, name: string) {
 play_clip :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	segments := app.services_segments(a)
 	start := segments[1].start_ms + 500
-	app.clear_range(a)
+	timeline.range_clear(&a.buf.range)
 	app.mark_in(a, start)
-	app.mark_out(a, start + 1000)
+	timeline.range_mark_out(&a.buf.range, start + 1000)
 	app.viewer_play_clip(a)
 	testing.expectf(t, app.viewer_playing(a), "%s: Play clip did not play", name)
 	paused :: proc(a: ^app.App) -> bool {return !app.viewer_playing(a)}
@@ -801,7 +801,7 @@ event_ribbon :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	// mpv draws the seeked frame within a few hundred milliseconds.
 	pump(a, 60, nil)
 	ribbon := a.event_ribbon.rect
-	shown := a.event_ribbon.event_ms == base + 9500 && ribbon.height > 0
+	shown := a.viewer.event_ms == base + 9500 && ribbon.height > 0
 	if !testing.expectf(t, shown, "%s: no ribbon for the ACE", name) {return}
 	box := a.viewer.box
 	video_bottom := box.y + box.height
@@ -882,7 +882,7 @@ frame_key_hold :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	sec := timeline.abs_to_pos_snapped(a.track, mid)
 	x := app.timeline_x(a, sec)
 	y := tl.track.y + tl.track.height * 0.15
-	app.clear_range(a)
+	timeline.range_clear(&a.buf.range)
 	for pressed in ([2]bool{true, false}) {
 		drag_clock += 1_000_000_000
 		e := input.Mouse_Button_Event {
@@ -900,16 +900,21 @@ frame_key_hold :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	testing.expectf(t, unset, "%s: a track click set the clip", name)
 }
 
-// Adds a run of ten events within 2.7 s beside the scene's isolated ones, then hovers the biggest marker group
-// at 1x so its popover shows in the capture.
+// Adds a run of ten events within 2.7 s beside the scene's isolated ones, then hovers their marker group at
+// 1x so its popover shows in the capture.
 @(private = "file")
 dense_hover :: proc(t: ^testing.T, a: ^app.App, name: string) {
-	biggest, grouped := dense_group(t, a, name, 300)
+	group, grouped := dense_group(t, a, name, 300)
 	if !grouped {return}
-	at := [2]f32{biggest.pill.x + biggest.pill.width / 2, biggest.pill.y + biggest.pill.height / 2}
+	at := [2]f32{group.pill.x + group.pill.width / 2, group.pill.y + group.pill.height / 2}
 	app.app_event(a, input.Mouse_Move_Event{window = a.window, x = i32(at.x), y = i32(at.y)})
 	pump(a, 3, nil)
-	testing.expectf(t, len(a.timeline.popover_rows) == biggest.count, "%s: the popover did not open", name)
+	members := len(a.timeline.group_members)
+	listed := members >= 5 && len(popover_rows(a)) == members
+	if !testing.expectf(t, listed, "%s: the popover did not list the dense run (%d events)", name, members) {
+		return
+	}
+	first_ms := a.timeline.group_members[0].ms
 
 	// A click on the pill seeks before its first event, as a single marker does; the popover stays while
 	// the pointer rests on the pill.
@@ -926,15 +931,15 @@ dense_hover :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	}
 	pump(a, 3, nil)
 	at_ms, _ := app.viewer_current_ms(a)
-	after := at_ms > biggest.first_ms
-	testing.expectf(t, !after, "%s: the click left the playhead at %d, after %d", name, at_ms, biggest.first_ms)
-	testing.expectf(t, len(a.timeline.popover_rows) == biggest.count, "%s: the popover closed", name)
+	after := at_ms > first_ms
+	testing.expectf(t, !after, "%s: the click left the playhead at %d, after %d", name, at_ms, first_ms)
+	testing.expectf(t, len(popover_rows(a)) == members, "%s: the popover closed", name)
 }
 
 // Adds a dense run of events `step_ms` apart to the timeline, fitted to the whole buffer, and returns the
-// biggest group of markers it makes.
+// marker group nearest the run's middle.
 @(private = "file")
-dense_group :: proc(t: ^testing.T, a: ^app.App, name: string, step_ms: i64) -> (biggest: app.Timeline_Group, ok: bool) {
+dense_group :: proc(t: ^testing.T, a: ^app.App, name: string, step_ms: i64) -> (group: app.Timeline_Group, ok: bool) {
 	base := app.services_segments(a)[0].start_ms
 	kinds := [?]events.Kind {
 		.Kill, .Headshot, .Kill, .Multikill_3k, .Kill, .Death, .Kill, .Headshot, .Mvp, .Kill,
@@ -955,11 +960,33 @@ dense_group :: proc(t: ^testing.T, a: ^app.App, name: string, step_ms: i64) -> (
 	}
 	app.timeline_fit(a)
 	pump(a, 5, nil)
+	middle_ms := base + 1000 + i64(len(kinds) - 1) * step_ms / 2
+	x := app.timeline_x(a, timeline.abs_to_pos_snapped(a.track, middle_ms))
+	nearest := max(f32)
 	for g in a.timeline.groups {
-		if g.count > biggest.count {biggest = g}
+		if d := abs(g.pill.x + g.pill.width / 2 - x); d < nearest {
+			group, ok, nearest = g, true, d
+		}
 	}
-	ok = testing.expectf(t, biggest.count >= 5, "%s: the dense run is not grouped", name)
+	ok = testing.expectf(t, ok, "%s: the dense run is not grouped", name)
 	return
+}
+
+// The rows of the group popover as drawn last frame, top to bottom. Frame scratch.
+@(private = "file")
+popover_rows :: proc(a: ^app.App) -> []app.Rect {
+	rows := make([dynamic]app.Rect, context.temp_allocator)
+	for i := 0; ; i += 1 {
+		found := false
+		for g in a.ui.regions {
+			if g.id == app.id_of("timeline.popover.row", i) {
+				append(&rows, g.rect)
+				found = true
+				break
+			}
+		}
+		if !found {return rows[:]}
+	}
 }
 
 // Fullscreen panels come out while the pointer is in the area they cover and go as soon as it leaves; the
@@ -1036,14 +1063,15 @@ fullscreen_panels :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	// Over a group pill, then up onto its popover above the dock: the dock stays.
 	// The fullscreen track is wider, so the run is closer together to group.
 	move(a, w / 2, h - 2)
-	biggest, grouped := dense_group(t, a, name, 50)
+	group, grouped := dense_group(t, a, name, 50)
 	if !grouped {return}
-	move(a, biggest.pill.x + biggest.pill.width / 2, biggest.pill.y + biggest.pill.height / 2)
-	if !testing.expectf(t, len(a.timeline.popover_rows) > 0, "%s: the popover did not open", name) {return}
-	row := a.timeline.popover_rows[0].rect
+	move(a, group.pill.x + group.pill.width / 2, group.pill.y + group.pill.height / 2)
+	rows := popover_rows(a)
+	if !testing.expectf(t, len(rows) > 0, "%s: the popover did not open", name) {return}
+	row := rows[0]
 	testing.expectf(t, row.y + row.height / 2 < dock_top, "%s: the popover's first row is on the dock", name)
 	move(a, row.x + row.width / 2, row.y + row.height / 2)
-	testing.expectf(t, len(a.timeline.popover_rows) > 0, "%s: the popover closed on its way up", name)
+	testing.expectf(t, len(popover_rows(a)) > 0, "%s: the popover closed on its way up", name)
 	shown = a.fullscreen.shown
 	testing.expectf(t, shown == only(.Bottom), "%s: on the open popover, panels %v", name, shown)
 
@@ -1071,7 +1099,7 @@ timeline_thumbnail :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	y := tl.track.y + 3 * a.scale
 	for share in ([2]f32{0.2, 0.8}) {
 		x := math.round(tl.track.x + tl.track.width * share)
-		sec := app.timeline_sec_at(a, x)
+		sec := timeline.view_sec(tl.view, app.timeline_scale(a), tl.track.width, x - tl.track.x)
 		want := timeline.pos_to_abs(a.track, sec)
 		app.app_event(a, input.Mouse_Move_Event{window = a.window, x = i32(x), y = i32(y)})
 		exact :: proc(a: ^app.App) -> bool {
@@ -1280,7 +1308,7 @@ load_scene :: proc(t: ^testing.T, a: ^app.App, media: string) -> bool {
 	}
 	testing.expect(t, dust2, "no de_dust2 session was derived")
 	app.mark_in(a, base + 4000)
-	app.mark_out(a, base + 7000)
+	timeline.range_mark_out(&a.buf.range, base + 7000)
 	_ = montage.add_part(&a.montage, base + 1000, base + 3000, "Round 1")
 	_ = montage.add_part(&a.montage, base + 5000, base + 8000, "3K")
 	return true

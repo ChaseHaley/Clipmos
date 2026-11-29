@@ -29,6 +29,7 @@ Tick :: struct {
 
 // tick_step is the labelled tick interval for a window `width` pixels wide showing `span` seconds: the first
 // TICK_STEPS entry from `spacing.min_step` whose ticks lie `spacing.label_gap` apart, else the largest entry.
+@(private = "file")
 tick_step :: proc(span: f64, width: f32, spacing: Tick_Spacing) -> f64 {
 	steps := TICK_STEPS
 	for step in steps {

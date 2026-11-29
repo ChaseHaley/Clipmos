@@ -7,6 +7,7 @@ package main
 import "core:fmt"
 import "core:math"
 import "cosmos:ui"
+import "clipmos:timeline"
 
 // The dock's rows top to bottom, in DIPs: padding, meta row, gap, timeline viewport, gap, controls row,
 // padding; the rows sit DOCK_PAD_X in from the sides.
@@ -25,10 +26,13 @@ DOCK_PAD_BOTTOM :: 10
 @(private = "file")
 DOCK_PAD_X :: 10
 
-// dock_height is the dock's height in pixels: the sum of its rows.
+// The dock's height in DIPs: the sum of its rows.
+DOCK_ROWS ::
+	DOCK_PAD_TOP + DOCK_META + DOCK_ROW_GAP + DOCK_VIEWPORT + DOCK_ROW_GAP + DOCK_CONTROLS + DOCK_PAD_BOTTOM
+
+// dock_height is the dock's height in pixels.
 dock_height :: proc(a: ^App) -> f32 {
-	rows :: DOCK_PAD_TOP + DOCK_META + DOCK_ROW_GAP + DOCK_VIEWPORT + DOCK_ROW_GAP + DOCK_CONTROLS
-	return dp(a, rows + DOCK_PAD_BOTTOM)
+	return dp(a, DOCK_ROWS)
 }
 
 dock_draw :: proc(a: ^App, r: Rect) {
@@ -145,7 +149,7 @@ dock_status_text :: proc(a: ^App) -> string {
 	if ms, ok := viewer_current_ms(a); ok {
 		status = timeline_clock_text(ms)
 	}
-	if range_valid(a) {
+	if timeline.range_valid(a.buf.range) {
 		clip := range_length_text(a)
 		status = fmt.tprintf("%s · %s", status, clip) if status != "" else clip
 	}
@@ -337,14 +341,6 @@ DOCK_SPEED :: "dock.speed_menu"
 // The speed popup's narrowest width, in DIPs.
 @(private = "file")
 DOCK_SPEED_MENU_MIN_WIDTH :: 96
-
-// Whether a popup of the dock's is open (the speed, volume and quality popups, the timeline's menu or a
-// group popover), which keeps the fullscreen dock out.
-dock_popup_open :: proc(a: ^App) -> bool {
-	controls := popup_is_open(a, id_of(DOCK_SPEED)) || volume_popup_open(a, .Viewer)
-	quality := export_quality_showing(a, .Clip, .Copy) || export_quality_showing(a, .Clip, .Save)
-	return controls || quality || timeline_menu_is_open(a) || timeline_group_open(a)
-}
 
 // Draws the dock's open popup over everything: the volume popup or the speed popup.
 dock_popups_draw :: proc(a: ^App) {

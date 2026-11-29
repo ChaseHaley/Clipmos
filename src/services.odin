@@ -10,6 +10,7 @@ import "clipmos:games"
 import "clipmos:gsi"
 import "clipmos:montage"
 import "clipmos:recorder"
+import "clipmos:timeline"
 import "cosmos:host"
 
 // How long montage.json and config.json wait for their edits to be quiet before they are written, so a slider
@@ -435,7 +436,7 @@ services_recorder_message :: proc(a: ^App, m: ^recorder.Message) {
 	case recorder.Cleared:
 		// The recorder already posted the "Cleared buffer" toast; reset what pointed into the old buffer (E18).
 		events.store_clear(&a.event_store)
-		clear_range(a)
+		timeline.range_clear(&a.buf.range)
 	case recorder.Deleted_Range:
 		// The events and the selection changed when the delete was asked; the recorder has posted the
 		// toast, and the snapshot after its rescan shows the files gone.

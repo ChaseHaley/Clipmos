@@ -19,7 +19,6 @@ TOPBAR_WIN_PAD :: 5
 TOPBAR_WIN_BTN_W :: 28
 TOPBAR_WIN_BTN_GAP :: 2
 TOPBAR_CONTROL :: 26
-TOPBAR_SEGMENT_PAD :: 2
 TOPBAR_BRAND_ICON :: 16
 TOPBAR_BRAND_GAP :: 6
 // The brand button's padding around the icon and name.
@@ -85,11 +84,9 @@ topbar_draw :: proc(a: ^App, r: Rect) {
 	icon_gap, inset := dp(a, TOPBAR_BRAND_GAP), dp(a, TOPBAR_BRAND_INSET)
 	brand_w := text_width(a, "Clipmos", .Strong)
 	brand_btn_w := inset + icon + icon_gap + brand_w + inset
-	seg_pad := dp(a, TOPBAR_SEGMENT_PAD)
 	editor_label := fmt.tprintf("Editor (%d)", len(a.montage.parts))
 	buffer_w := button_width(a, "Buffer", .None, .Segment)
-	editor_w := button_width(a, editor_label, .None, .Segment)
-	seg_w := buffer_w + editor_w + seg_pad * 3
+	seg_w := segment_pair_width(a, buffer_w, button_width(a, editor_label, .None, .Segment))
 	left_w := pad_x + brand_btn_w + gap + seg_w + pad_x
 
 	snapshot := services_snapshot(a)
@@ -170,14 +167,10 @@ topbar_draw :: proc(a: ^App, r: Rect) {
 	text(a, {face.x + inset + icon + icon_gap, face.y, brand_w, face.height}, "Clipmos", .Strong, pal.text)
 	x += brand_btn_w + gap
 
-	seg_rect := Rect{x, y, seg_w, h}
-	buf_r := Rect{x + seg_pad, y + seg_pad, buffer_w, h - seg_pad * 2}
-	ed_r := Rect{buf_r.x + buffer_w + seg_pad, y + seg_pad, editor_w, h - seg_pad * 2}
 	pick_buf, pick_ed := segment_pair(
 		a,
-		seg_rect,
-		buf_r,
-		ed_r,
+		{x, y, seg_w, h},
+		buffer_w,
 		&tb.mode_slide,
 		a.mode == .Editor,
 		id_of("topbar.mode.buffer"),

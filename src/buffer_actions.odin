@@ -10,6 +10,7 @@ import "cosmos:input"
 import "clipmos:montage"
 import "clipmos:timeline"
 
+// In table order: the timeline menu offers its actions in this order.
 Buffer_Action :: enum {
 	Play_Pause,
 	Back_5s,
@@ -22,10 +23,10 @@ Buffer_Action :: enum {
 	Volume_Down,
 	Start_Clip,
 	End_Clip,
+	Add_To_Editor,
+	Bookmark,
 	Clear_Range,
 	Play_Clip,
-	Bookmark,
-	Add_To_Editor,
 	Copy_Clip,
 	Export_Clip,
 	Zoom_In,
@@ -42,7 +43,8 @@ Key_Chord :: struct {
 
 /*
 What a Buffer action shows and which keys run it. `label` is its button text, `menu` its timeline menu text
-("" when the menu does not offer it), `tip` its tooltip before the key `hint`. `keys` lists the chords
+("" when the menu does not offer it), `tip` its tooltip before the key `hint`; actions the dock draws no
+button for keep only the hint, for the tooltips that name their keys. `keys` lists the chords
 shortcuts_frame runs it on (.Unidentified for none); Space and the frame keys are bound by their hold
 machines in shortcuts_frame instead, so their rows carry only the hint.
 */
@@ -57,7 +59,7 @@ Buffer_Action_Info :: struct {
 
 @(rodata)
 BUFFER_ACTIONS := [Buffer_Action]Buffer_Action_Info {
-	.Play_Pause = {label = "Play", glyph = .Play, tip = "Play", hint = "Space", keys = {{key = .K}, {}, {}}},
+	.Play_Pause = {glyph = .Play, tip = "Play", hint = "Space", keys = {{key = .K}, {}, {}}},
 	.Back_5s = {glyph = .Rewind, tip = "Back 5 seconds", hint = "Left", keys = {{key = .Arrow_Left}, {}, {}}},
 	.Step_Back = {glyph = .Step_Back, tip = "Previous frame", hint = ","},
 	.Step_Forward = {glyph = .Step_Forward, tip = "Next frame", hint = "."},
@@ -67,10 +69,10 @@ BUFFER_ACTIONS := [Buffer_Action]Buffer_Action_Info {
 		hint = "Right",
 		keys = {{key = .Arrow_Right}, {}, {}},
 	},
-	.Slower = {tip = "Slower", hint = "[", keys = {{key = .Bracket_Left}, {}, {}}},
-	.Faster = {tip = "Faster", hint = "]", keys = {{key = .Bracket_Right}, {}, {}}},
-	.Volume_Up = {tip = "Louder", hint = "Up", keys = {{key = .Arrow_Up}, {}, {}}},
-	.Volume_Down = {tip = "Quieter", hint = "Down", keys = {{key = .Arrow_Down}, {}, {}}},
+	.Slower = {hint = "[", keys = {{key = .Bracket_Left}, {}, {}}},
+	.Faster = {hint = "]", keys = {{key = .Bracket_Right}, {}, {}}},
+	.Volume_Up = {hint = "Up", keys = {{key = .Arrow_Up}, {}, {}}},
+	.Volume_Down = {hint = "Down", keys = {{key = .Arrow_Down}, {}, {}}},
 	.Start_Clip = {
 		label = "Start clip",
 		menu = "Start clip here",
@@ -87,23 +89,6 @@ BUFFER_ACTIONS := [Buffer_Action]Buffer_Action_Info {
 		hint = "O",
 		keys = {{key = .O}, {}, {}},
 	},
-	.Clear_Range = {
-		label = "Clear clip range",
-		menu = "Clear clip range",
-		glyph = .Close,
-		tip = "Clear the clip range",
-		hint = "X",
-		keys = {{key = .X}, {}, {}},
-	},
-	.Play_Clip = {label = "Play clip", glyph = .Play, tip = "Play the clip range from its start"},
-	.Bookmark = {
-		label = "Bookmark",
-		menu = "Add bookmark here",
-		glyph = .Bookmark,
-		tip = "Bookmark at the playhead",
-		hint = "B",
-		keys = {{key = .B}, {}, {}},
-	},
 	.Add_To_Editor = {
 		label = "Add to Editor",
 		menu = "Add selection to Editor",
@@ -112,6 +97,16 @@ BUFFER_ACTIONS := [Buffer_Action]Buffer_Action_Info {
 		hint = "M",
 		keys = {{key = .M}, {}, {}},
 	},
+	.Bookmark = {
+		label = "Bookmark",
+		menu = "Add bookmark here",
+		glyph = .Bookmark,
+		tip = "Bookmark at the playhead",
+		hint = "B",
+		keys = {{key = .B}, {}, {}},
+	},
+	.Clear_Range = {menu = "Clear clip range", glyph = .Close, keys = {{key = .X}, {}, {}}},
+	.Play_Clip = {label = "Play clip", glyph = .Play, tip = "Play the clip range from its start"},
 	.Copy_Clip = {
 		label = "Copy clip",
 		glyph = .Copy,
@@ -168,7 +163,7 @@ buffer_action_info :: proc(a: ^App, action: Buffer_Action) -> Buffer_Action_Info
 	info := BUFFER_ACTIONS[action]
 	#partial switch action {
 	case .Play_Pause:
-		if viewer_playing(a) {info.label, info.glyph, info.tip = "Pause", .Pause, "Pause"}
+		if viewer_playing(a) {info.glyph, info.tip = .Pause, "Pause"}
 	case .Fullscreen:
 		if app_fullscreen(a) {info.glyph, info.tip = .Exit_Fullscreen, "Exit fullscreen"}
 	case .Fit_Session:
@@ -194,14 +189,11 @@ a range, and Start/End clip a time to set.
 buffer_action_enabled :: proc(a: ^App, action: Buffer_Action, at_ms: Maybe(i64) = nil) -> bool {
 	if modal_open(a) {return false}
 	_, has_current := viewer_current_ms(a)
-	valid := range_valid(a)
+	valid := timeline.range_valid(a.buf.range)
 	view, scale := a.timeline.view, timeline_scale(a)
 	switch action {
 	case .Play_Pause, .Back_5s, .Step_Back, .Step_Forward, .Forward_5s:
 		return has_current || viewer_previewing(a)
-	case .Volume_Up, .Volume_Down:
-		// An open popup takes Up and Down.
-		return !popup_any_open(a)
 	case .Start_Clip, .End_Clip:
 		_, given := at_ms.?
 		return given || has_current
@@ -217,7 +209,7 @@ buffer_action_enabled :: proc(a: ^App, action: Buffer_Action, at_ms: Maybe(i64) 
 		return timeline.view_can_zoom(view, scale, true)
 	case .Zoom_Out, .Fit:
 		return timeline.view_can_zoom(view, scale, false)
-	case .Slower, .Faster, .Bookmark, .Fit_Session, .Fullscreen:
+	case .Slower, .Faster, .Volume_Up, .Volume_Down, .Bookmark, .Fit_Session, .Fullscreen:
 		return true
 	}
 	return false
@@ -252,9 +244,9 @@ buffer_action_run :: proc(a: ^App, action: Buffer_Action, at_ms: Maybe(i64) = ni
 	case .Start_Clip:
 		mark_in(a, buffer_action_ms(a, at_ms))
 	case .End_Clip:
-		mark_out(a, buffer_action_ms(a, at_ms))
+		timeline.range_mark_out(&a.buf.range, buffer_action_ms(a, at_ms))
 	case .Clear_Range:
-		clear_range(a)
+		timeline.range_clear(&a.buf.range)
 	case .Play_Clip:
 		viewer_play_clip(a)
 	case .Bookmark:
@@ -293,18 +285,6 @@ mark_in :: proc(a: ^App, ms: i64) {
 	_, buffer_end, has_track := timeline.track_span(a.track)
 	auto_len := i64(AUTO_CLIP_MS) if a.config.auto_clip_bounds && has_track else 0
 	timeline.range_mark_in(&a.buf.range, ms, auto_len, buffer_end)
-}
-
-mark_out :: proc(a: ^App, ms: i64) {
-	timeline.range_mark_out(&a.buf.range, ms)
-}
-
-clear_range :: proc(a: ^App) {
-	timeline.range_clear(&a.buf.range)
-}
-
-range_valid :: proc(a: ^App) -> bool {
-	return timeline.range_valid(a.buf.range)
 }
 
 // range_length_text is the clip range's length as `m:ss`, valid for this frame.

@@ -161,27 +161,27 @@ check_step :: proc(t: ^testing.T, a: ^app.App) {
 @(private = "file")
 check_mark_in :: proc(t: ^testing.T, a: ^app.App) {
 	segs := app.services_snapshot(a).buffer.segments
-	app.clear_range(a)
+	timeline.range_clear(&a.buf.range)
 	at := segs[0].start_ms + 1000
 	app.mark_in(a, at)
 	testing.expect(t, a.buf.range.has_in && a.buf.range.has_out, "Start clip opened no range")
 	testing.expect_value(t, a.buf.range.out_ms - a.buf.range.in_ms, i64(30_000))
-	app.clear_range(a)
+	timeline.range_clear(&a.buf.range)
 	end := a.track.items[len(a.track.items) - 1].end_ms
 	app.mark_in(a, end - 5000)
 	testing.expect(t, a.buf.range.has_out, "Start clip near the end opened no range")
 	testing.expect_value(t, a.buf.range.out_ms, end)
-	app.clear_range(a)
+	timeline.range_clear(&a.buf.range)
 }
 
 // Alt+drag on the End handle shifts both bounds by the same amount and keeps the length.
 @(private = "file")
 check_alt_drag :: proc(t: ^testing.T, a: ^app.App) {
 	segs := app.services_snapshot(a).buffer.segments
-	app.clear_range(a)
+	timeline.range_clear(&a.buf.range)
 	start := segs[0].start_ms + 2000
 	app.mark_in(a, start)
-	app.mark_out(a, start + 5000)
+	timeline.range_mark_out(&a.buf.range, start + 5000)
 	pump(a, 3, nil)
 	tl := a.timeline
 	sec := timeline.abs_to_pos_snapped(a.track, a.buf.range.out_ms)
@@ -198,7 +198,7 @@ check_alt_drag :: proc(t: ^testing.T, a: ^app.App) {
 	testing.expectf(t, moved_in > 0, "the range did not move (in moved %d ms)", moved_in)
 	testing.expect_value(t, moved_out, moved_in)
 	testing.expect_value(t, a.buf.range.out_ms - a.buf.range.in_ms, i64(5000))
-	app.clear_range(a)
+	timeline.range_clear(&a.buf.range)
 	pump(a, 10, nil)
 }
 
@@ -227,7 +227,7 @@ check_video_clicks :: proc(t: ^testing.T, a: ^app.App) {
 @(private = "file")
 check_start_button :: proc(t: ^testing.T, a: ^app.App) {
 	segs := app.services_snapshot(a).buffer.segments
-	app.clear_range(a)
+	timeline.range_clear(&a.buf.range)
 	app.viewer_seek_ms(a, segs[0].start_ms + 2000)
 	if !testing.expect(t, pump(a, 300, shows), "the seek showed no frame") {return}
 	pump(a, 40, nil)
@@ -240,7 +240,7 @@ check_start_button :: proc(t: ^testing.T, a: ^app.App) {
 	testing.expect(t, a.buf.range.has_in && a.buf.range.has_out, "Start clip opened no range")
 	testing.expect_value(t, a.buf.range.in_ms, playhead)
 	testing.expect_value(t, a.buf.range.out_ms - a.buf.range.in_ms, i64(30_000))
-	app.clear_range(a)
+	timeline.range_clear(&a.buf.range)
 	pump(a, 3, nil)
 }
 
@@ -294,7 +294,7 @@ check_track_click :: proc(t: ^testing.T, a: ^app.App) {
 	pump(a, 10, nil)
 	tl := a.timeline
 	at := [2]f32{math.round(tl.track.x + tl.track.width * 0.7), tl.track.y + tl.track.height / 2}
-	sec := app.timeline_sec_at(a, at.x)
+	sec := timeline.view_sec(tl.view, app.timeline_scale(a), tl.track.width, at.x - tl.track.x)
 	want := timeline.pos_to_abs(a.track, sec)
 	move(a, at)
 	click(a, at, 11_000_000_000)
@@ -330,30 +330,53 @@ add_events :: proc(a: ^app.App) {
 	}
 }
 
-// The biggest marker group laid out last frame.
+// The group pill nearest the middle of the dense run add_events adds, as laid out last frame.
 @(private = "file")
-largest_group :: proc(a: ^app.App) -> (group: app.Timeline_Group, ok: bool) {
+dense_group :: proc(a: ^app.App) -> (group: app.Timeline_Group, ok: bool) {
+	base := app.services_snapshot(a).buffer.segments[0].start_ms
+	x := app.timeline_x(a, timeline.abs_to_pos_snapped(a.track, base + 21_350))
+	nearest := max(f32)
 	for g in a.timeline.groups {
-		if g.count > group.count {
-			group, ok = g, true
+		if d := abs(g.pill.x + g.pill.width / 2 - x); d < nearest {
+			group, ok, nearest = g, true, d
 		}
 	}
 	return
+}
+
+// The rows of the group popover as drawn last frame, top to bottom. Frame scratch.
+@(private = "file")
+popover_rows :: proc(a: ^app.App) -> []app.Rect {
+	rows := make([dynamic]app.Rect, context.temp_allocator)
+	for i := 0; ; i += 1 {
+		found := false
+		for g in a.ui.regions {
+			if g.id == app.id_of("timeline.popover.row", i) {
+				append(&rows, g.rect)
+				found = true
+				break
+			}
+		}
+		if !found {return rows[:]}
+	}
 }
 
 // Hovering the dense group opens its popover; clicking its second row seeks five seconds before that event.
 @(private = "file")
 check_group_popover :: proc(t: ^testing.T, a: ^app.App) {
 	pump(a, 5, nil)
-	group, ok := largest_group(a)
-	if !testing.expect(t, ok && group.count >= 5, "the dense run is not grouped") {return}
+	group, ok := dense_group(a)
+	if !testing.expect(t, ok, "the dense run is not grouped") {return}
 	pill := group.pill
 	move(a, {pill.x + pill.width / 2, pill.y + pill.height / 2})
 	pump(a, 2, nil)
-	rows := a.timeline.popover_rows
-	if !testing.expectf(t, len(rows) == group.count, "the popover lists %d rows", len(rows)) {return}
+	rows := popover_rows(a)
+	members := len(a.timeline.group_members)
+	listed := members >= 5 && len(rows) == members
+	if !testing.expectf(t, listed, "the popover lists %d rows for %d events", len(rows), members) {return}
 	row := rows[1]
-	at := [2]f32{row.rect.x + row.rect.width / 2, row.rect.y + row.rect.height / 2}
+	row_ms := a.timeline.group_members[1].ms
+	at := [2]f32{row.x + row.width / 2, row.y + row.height / 2}
 	move(a, at)
 	testing.expect(t, app.timeline_group_open(a), "the popover closed on the way to its rows")
 	click(a, at, 14_000_000_000)
@@ -361,7 +384,7 @@ check_group_popover :: proc(t: ^testing.T, a: ^app.App) {
 	pump(a, 300, shows)
 	pump(a, 60, nil)
 	got, _ := app.viewer_current_ms(a)
-	testing.expectf(t, abs(got - (row.ms - 5000)) <= 34, "the row seeked to %v, not %v", got, row.ms - 5000)
+	testing.expectf(t, abs(got - (row_ms - 5000)) <= 34, "the row seeked to %v, not %v", got, row_ms - 5000)
 }
 
 // Clicking the group pill seeks five seconds before its first event, as a single marker does, and leaves
@@ -370,16 +393,19 @@ check_group_popover :: proc(t: ^testing.T, a: ^app.App) {
 check_group_click :: proc(t: ^testing.T, a: ^app.App) {
 	app.timeline_fit(a)
 	pump(a, 5, nil)
-	group, ok := largest_group(a)
+	group, ok := dense_group(a)
 	if !testing.expect(t, ok, "no group to click") {return}
 	zoom := a.timeline.view.zoom
 	pill := group.pill
 	at := [2]f32{pill.x + pill.width / 2, pill.y + pill.height / 2}
 	move(a, at)
+	pump(a, 2, nil)
+	if !testing.expect(t, app.timeline_group_open(a), "hovering the group opened no popover") {return}
+	first_ms := a.timeline.group_members[0].ms
 	click(a, at, 17_000_000_000)
 	pump(a, 3, nil)
 	testing.expect_value(t, a.timeline.view.zoom, zoom)
-	want := max(group.first_ms - 5000, a.track.items[0].start_ms)
+	want := max(first_ms - 5000, a.track.items[0].start_ms)
 	got, _ := app.viewer_current_ms(a)
 	testing.expectf(t, abs(got - want) <= 34, "the group click seeked to %v, not %v", got, want)
 }
@@ -404,7 +430,7 @@ check_wheel :: proc(t: ^testing.T, a: ^app.App) {
 
 	at.x = math.round(tl.track.x + tl.track.width * 0.3)
 	move(a, at)
-	sec := app.timeline_sec_at(a, at.x)
+	sec := timeline.view_sec(tl.view, app.timeline_scale(a), tl.track.width, at.x - tl.track.x)
 	zoom = tl.view.zoom
 	wheel(a, at, 1, {.Control})
 	testing.expectf(t, tl.view.zoom > zoom, "Ctrl+wheel left the zoom at %v", tl.view.zoom)

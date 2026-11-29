@@ -535,7 +535,7 @@ jobs_done :: proc(a: ^App, done: Jobs_Done) {
 			jobs_copied(a, r.saved)
 		case:
 			notify(a, .Success, fmt.tprintf("Saved: %s", r.saved.filename))
-			a.buf.sidebar_tab = .Clips
+			right_rail_show_clips(a)
 			services_refresh(a)
 		}
 	case .Youtube_Import, .Ytdlp_Install, .Ytdlp_Update:

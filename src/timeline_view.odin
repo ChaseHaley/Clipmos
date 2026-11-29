@@ -21,10 +21,6 @@ TIMELINE_MAX_ZOOM :: 20.0
 @(private = "file")
 TIMELINE_TICKS_PER_VIEWPORT :: 8
 
-// How long after a handle drag a press on the track is swallowed, so the release does not also seek (E6).
-@(private = "file")
-TIMELINE_SWALLOW_MS :: 60
-
 Timeline_Drag :: enum {
 	None,
 	In_Handle,
@@ -36,8 +32,8 @@ Timeline_Drag :: enum {
 }
 
 Timeline_View :: struct {
-	// The window onto the track; detached while the user moved it by hand (wheel, Ctrl+wheel, scrollbar, a
-	// group zoom) until the playhead is back in it, a seek or playback starts (timeline_follow).
+	// The window onto the track; detached while the user moved it by hand (wheel, Ctrl+wheel, scrollbar) until
+	// the playhead is back in it, a seek or playback starts (timeline_follow).
 	view:          timeline.View,
 	// The track's rect in window pixels as of the last timeline_draw (its width maps zoom anchors).
 	track:         Rect,
@@ -46,7 +42,6 @@ Timeline_View :: struct {
 	drag_ms:       i64,
 	// Where in the scrollbar thumb the pointer grabbed it.
 	thumb_grab:    f32,
-	swallow_until: i64,
 	// An Alt+drag on a handle moves the whole range: the time under the press and the range it started
 	// from.
 	move_range:    bool,
@@ -75,7 +70,6 @@ Timeline_View :: struct {
 	group_members:   [dynamic]Timeline_Member,
 	group_build:     u64,
 	popover_scroll:  Scroll,
-	popover_rows:    [dynamic]Timeline_Popover_Row,
 }
 
 // Timeline_Hover is where the pointer rests on the bare track: absolute time `ms`, half the time one track
@@ -91,14 +85,12 @@ timeline_init :: proc(a: ^App) {
 		group_hover_row = -1,
 		groups          = make([dynamic]Timeline_Group),
 		group_members   = make([dynamic]Timeline_Member),
-		popover_rows    = make([dynamic]Timeline_Popover_Row),
 	}
 }
 
 timeline_destroy :: proc(a: ^App) {
 	delete(a.timeline.groups)
 	delete(a.timeline.group_members)
-	delete(a.timeline.popover_rows)
 	a.timeline = {}
 }
 
@@ -169,10 +161,11 @@ timeline_follow :: proc(a: ^App) {
 	a.timeline.view.detached = false
 }
 
-// timeline_clock_text is `HH:MM:SS` local wall-clock text of `ms`, valid for this frame.
-timeline_clock_text :: proc(ms: i64) -> string {
+// timeline_clock_text is `HH:MM:SS` local wall-clock text of `ms` (`HH:MM` without `seconds`), valid for
+// this frame.
+timeline_clock_text :: proc(ms: i64, seconds := true) -> string {
 	buf: [16]u8
-	return strings.clone(timeline.format_clock(ms, buf[:]), context.temp_allocator)
+	return strings.clone(timeline.format_clock(ms, buf[:], seconds), context.temp_allocator)
 }
 
 // timeline_duration_text is `m:ss` / `h:mm:ss` text of `secs` (`m:ss.t` with `tenths`), valid for this frame.
@@ -293,12 +286,6 @@ timeline_x :: proc(a: ^App, sec: f64) -> f32 {
 	return track.x + timeline.view_x(a.timeline.view, timeline_scale(a), track.width, sec)
 }
 
-// timeline_sec_at is the timeline position under window x on the track as last laid out, not clamped.
-timeline_sec_at :: proc(a: ^App, x: f32) -> f64 {
-	track := a.timeline.track
-	return timeline.view_sec(a.timeline.view, timeline_scale(a), track.width, x - track.x)
-}
-
 // timeline_track_input turns presses on the empty track into seeks: a click seeks exactly, a drag scrubs on
 // keyframes and seeks exactly on release (4.6); a double click starts a clip there (timeline_mark_press); a
 // right-click opens the menu at that time (4.8). It also runs a held double click's drag, wherever it
@@ -314,9 +301,6 @@ timeline_track_input :: proc(a: ^App, track: Rect, hit: Interaction, has_track: 
 		return
 	}
 	if hit.pressed && tl.drag == .None {
-		if a.now_ms < tl.swallow_until {
-			return
-		}
 		if hit.double_clicked {
 			timeline_mark_press(a, hit.pos.x, 0)
 		} else {
@@ -493,19 +477,10 @@ Timeline_Member :: struct {
 	label: string,
 }
 
-// Timeline_Group is a group pill as last laid out, for hit tests and tests: its id, rect, member count and
-// the times of its first and last member.
+// Timeline_Group is a group pill as last laid out, for hit tests: its id and rect.
 Timeline_Group :: struct {
-	key:               Id,
-	pill:              Rect,
-	count:             int,
-	first_ms, last_ms: i64,
-}
-
-// Timeline_Popover_Row is a row of the group popover as last drawn: its rect and its event's time.
-Timeline_Popover_Row :: struct {
-	rect: Rect,
-	ms:   i64,
+	key:  Id,
+	pill: Rect,
 }
 
 // TIMELINE_GROUP_SPAN is how many pill spacings a group may span before the next marker starts a new one.
@@ -564,7 +539,7 @@ timeline_draw_markers :: proc(a: ^App, clip: Rect, track: Rect, modal: bool) {
 		}
 		marker := &markers[k]
 		key := id_of(ids[c.first], c.count)
-		append(&tl.groups, Timeline_Group{key, marker.rect, c.count, group[0].ms, group[c.count - 1].ms})
+		append(&tl.groups, Timeline_Group{key, marker.rect})
 		hit := interact(a, key, marker.rect, .Hand)
 		if !modal {
 			if hit.hovered && !popup_is_open(a, key) && (!popup_any_open(a) || timeline_group_open(a)) {
@@ -721,7 +696,6 @@ timeline_group_close :: proc(a: ^App) {
 	tl := &a.timeline
 	if timeline_group_open(a) {popup_close(a)}
 	tl.group_key, tl.group_hover_row = 0, -1
-	clear(&tl.popover_rows)
 }
 
 timeline_group_open :: proc(a: ^App) -> bool {
@@ -734,7 +708,6 @@ timeline_group_open :: proc(a: ^App) -> bool {
 // is over the pill, the popover or the strip between them; a press elsewhere or Escape closes it.
 timeline_popover_draw :: proc(a: ^App) {
 	tl := &a.timeline
-	clear(&tl.popover_rows)
 	if !timeline_group_open(a) {
 		return
 	}
@@ -777,7 +750,6 @@ timeline_popover_draw :: proc(a: ^App) {
 	for m, i in tl.group_members {
 		row := Rect{body.x, origin + f32(i) * row_h, body.width, row_h}
 		hit := interact(a, id_of("timeline.popover.row", i), row, .Hand)
-		append(&tl.popover_rows, Timeline_Popover_Row{row, m.ms})
 		if hit.hovered {
 			tl.group_hover_row = i
 			fill(a, row, pal.selection, ui.pill_radius(row))
@@ -930,7 +902,7 @@ timeline_draw_handles :: proc(a: ^App, clip: Rect, track: Rect, modal: bool) {
 	layer_push(a, clip)
 	defer layer_pop(a)
 	half := dp(a, 6)
-	whole := range_valid(a)
+	whole := timeline.range_valid(a.buf.range)
 	kinds := [2]Timeline_Drag{.In_Handle, .Out_Handle}
 	for kind, i in kinds {
 		x := timeline_bound_x(a, track, kind == .In_Handle) or_continue
@@ -971,7 +943,6 @@ timeline_handle_input :: proc(a: ^App, track: Rect, kind: Timeline_Drag, hit: In
 	if hit.released || .Left not_in a.ui.mouse_down {
 		tl.drag = .None
 		tl.move_range = false
-		tl.swallow_until = a.now_ms + TIMELINE_SWALLOW_MS
 		viewer_seek_ms(a, tl.drag_ms, true)
 		return
 	}

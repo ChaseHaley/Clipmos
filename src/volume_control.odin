@@ -101,11 +101,6 @@ volume_slider_room :: proc(a: ^App) -> f32 {
 	return dp(a, VOLUME_GAP) + dp(a, VOLUME_SLIDER_W)
 }
 
-// Whether the volume popup of `of` is open.
-volume_popup_open :: proc(a: ^App, of: Volume_Of) -> bool {
-	return popup_is_open(a, id_of(volume_names(of).speaker))
-}
-
 /*
 Draws the speaker button of `of` off the left of `row` (as tall as the row) and, unless `folded` or out of
 room, the inline slider after it. The button mutes and unmutes; folded, it opens and closes the popup
@@ -118,7 +113,7 @@ volume_control_draw :: proc(a: ^App, of: Volume_Of, row: ^Rect, folded: bool) {
 	speaker := id_of(names.speaker)
 	icon_r := cut_left(row, h)
 	tip := "Unmute" if volume_muted_of(a, of) else "Mute"
-	if folded {tip = fmt.tprintf("%s (Up / Down)", names.name)}
+	if folded {tip = fmt.tprintf("%s (%s)", names.name, volume_keys(of))}
 	open := popup_is_open(a, speaker)
 	if icon_button(a, speaker, icon_r, volume_glyph(a, of), tip, true, .Normal, folded && open) {
 		if folded {popup_toggle(a, speaker)} else {volume_toggle_mute_of(a, of)}
@@ -128,6 +123,19 @@ volume_control_draw :: proc(a: ^App, of: Volume_Of, row: ^Rect, folded: bool) {
 	if folded || volume_slider_room(a) > row.width {return}
 	_ = cut_left(row, dp(a, VOLUME_GAP))
 	volume_slider(a, of, id_of(names.slider), cut_left(row, dp(a, VOLUME_SLIDER_W)))
+}
+
+// The keys that move the level of `of`, for its tooltip.
+@(private = "file")
+volume_keys :: proc(of: Volume_Of) -> string {
+	switch of {
+	case .Viewer:
+		actions := &BUFFER_ACTIONS
+		return fmt.tprintf("%s / %s", actions[.Volume_Up].hint, actions[.Volume_Down].hint)
+	case .Editor_Master:
+		return "Up / Down"
+	}
+	return ""
 }
 
 /*

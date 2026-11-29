@@ -4,22 +4,6 @@ import "core:fmt"
 import "core:math"
 import "core:strings"
 import "clipmos:events"
-import "clipmos:timeline"
-
-// Shared rail metrics in DIPs (spec-buffer-ui 2.1): the fixed rail-head, the scrolling rail-body's padding
-// and item gap, and the line heights the cards and rows lay their text out on.
-RAIL_HEAD_HEIGHT :: 28
-RAIL_HEAD_INSET :: 10
-RAIL_PADDING :: 8
-RAIL_GAP :: 6
-RAIL_ICON :: 22
-RAIL_LINE_BODY :: 16
-RAIL_LINE_SMALL :: 15
-RAIL_CARD_PAD_X :: 8
-RAIL_CARD_PAD_Y :: 7
-RAIL_FOOTER_PAD_X :: 8
-RAIL_FOOTER_PAD_Y :: 7
-RAIL_FOOTER_CONTROL :: 28
 
 // Left-rail metrics in DIPs (spec-buffer-ui 3): session card title/sub gap, the compact trash button inside a
 // session card, the rounds sub-header margins, round tiles and the continuous-mode note's padding.
@@ -45,24 +29,23 @@ LEFT_RAIL_CLEAR_MESSAGE ::
 // The left rail's state across frames.
 Left_Rail :: struct {
 	scroll:          Scroll,
-	// The session card Shift+click marks a range from: the last one clicked, -1 for none.
-	session_anchor:  int,
-	// The current session last frame (-1 for none), so the list reveals it when it changes.
-	current_session: int,
+	// The id of the session card Shift+click marks a range from: the last one clicked, "" for none (owned).
+	session_anchor:  string,
+	// The id of the current session last frame, "" for none (owned), so the list reveals it when it changes.
+	current_session: string,
 	// The questions Clear Buffer and a session's trash asked, and the sessions that one deletes (owned).
 	clear_question:  Confirm_Id,
 	delete_question: Confirm_Id,
 	delete_ids:      []string,
 }
 
-left_rail_init :: proc(a: ^App) {
-	a.left_rail.session_anchor = -1
-	a.left_rail.current_session = -1
-}
-
-// Frees the sessions a question asks to delete.
+// Frees the remembered session ids and the sessions a question asks to delete.
 left_rail_destroy :: proc(a: ^App) {
-	left_rail_delete_ids_free(&a.left_rail)
+	r := &a.left_rail
+	delete(r.session_anchor)
+	delete(r.current_session)
+	r.session_anchor, r.current_session = "", ""
+	left_rail_delete_ids_free(r)
 }
 
 @(private = "file")
@@ -72,9 +55,17 @@ left_rail_delete_ids_free :: proc(r: ^Left_Rail) {
 	r.delete_ids = nil
 }
 
-// Acts on the answers to the rail's questions.
+// Remembers session id `id` in `kept` (an owned id); true when it changed.
 @(private = "file")
-left_rail_answers :: proc(a: ^App) {
+left_rail_keep_id :: proc(kept: ^string, id: string) -> (changed: bool) {
+	if kept^ == id {return false}
+	delete(kept^)
+	kept^ = strings.clone(id)
+	return true
+}
+
+// Acts on the answers to the rail's questions, each turn of the loop whether the rail draws or not.
+left_rail_poll :: proc(a: ^App) {
 	r := &a.left_rail
 	if _, accepted := confirm_answer(a, &r.clear_question); accepted {services_clear_buffer(a)}
 	if answered, accepted := confirm_answer(a, &r.delete_question); answered {
@@ -83,12 +74,18 @@ left_rail_answers :: proc(a: ^App) {
 	}
 }
 
+// The rail's height for its content as of its last draw: the head over the scrolling list; false before
+// the list was first drawn.
+left_rail_height :: proc(a: ^App) -> (height: f32, known: bool) {
+	content := a.left_rail.scroll.content
+	return dp(a, RAIL_HEAD_HEIGHT) + content, content > 0
+}
+
 // The left rail's head and list in `r`: the "Sessions" head with Clear Buffer and Refresh, then the scrolling
 // list of the Full Rolling Buffer card, one card per session (oldest first) and the current session's rounds
 // grid or continuous-mode note.
 left_rail_content :: proc(a: ^App, r: Rect) {
 	area := r
-	left_rail_answers(a)
 	head := cut_top(&area, dp(a, RAIL_HEAD_HEIGHT))
 	// The body registers its hit areas first so the head, registered afterwards, sits on top of any card
 	// scrolled underneath it.
@@ -136,9 +133,8 @@ left_rail_body :: proc(a: ^App, body: Rect) {
 	// The Full Buffer card sums the buffer; a click drops the session marks, as a plain click on a session
 	// card does, and fits the whole buffer. It never seeks. Kept sessions are not part of its total.
 	rolling_secs, _, kept_secs := sessions_rolling_totals(a)
-	duration_buf, kept_buf: [32]u8
-	sub := timeline.format_duration(rolling_secs, duration_buf[:])
-	if kept_secs > 0 {sub = fmt.tprintf("%s · %s kept", sub, timeline.format_duration(kept_secs, kept_buf[:]))}
+	sub := timeline_duration_text(rolling_secs)
+	if kept_secs > 0 {sub = fmt.tprintf("%s · %s kept", sub, timeline_duration_text(kept_secs))}
 	full := Rect{x, y, w, card_h}
 	full_card := Left_Rail_Card {
 		title       = "Full Buffer",
@@ -156,8 +152,8 @@ left_rail_body :: proc(a: ^App, body: Rect) {
 	// unless sessions are marked, and keeps its play mark either way. When it changes the list scrolls it
 	// into view.
 	current := sessions_current(a)
-	reveal := current != a.left_rail.current_session
-	a.left_rail.current_session = current
+	current_id := a.sessions[current].id if current >= 0 else ""
+	reveal := left_rail_keep_id(&a.left_rail.current_session, current_id)
 	marking := len(sessions_marked(a)) > 0
 	for &session, i in a.sessions {
 		y += gap
@@ -177,16 +173,12 @@ left_rail_body :: proc(a: ^App, body: Rect) {
 		kept := sessions_is_kept(a, session.id)
 
 		secs := max(1, f64(session.end_ms - session.start_ms) / 1000)
-		session_buf: [32]u8
-		start_buf, end_buf: [16]u8
-		start_clock := timeline.format_clock(session.start_ms, start_buf[:])
-		end_clock := timeline.format_clock(session.end_ms, end_buf[:])
 		info := Left_Rail_Card {
 			title         = session.title,
 			sub           = fmt.tprintf(
 				"%s · %s%s",
 				session.subtitle,
-				timeline.format_duration(secs, session_buf[:]),
+				timeline_duration_text(secs),
 				" · Kept" if kept else "",
 			),
 			title_color   = pal.text,
@@ -197,8 +189,8 @@ left_rail_body :: proc(a: ^App, body: Rect) {
 			exclude       = Rect{keep.x, keep.y, trash.x + trash.width - keep.x, icon},
 			tooltip       = fmt.tprintf(
 				"%s–%s · Ctrl+click or Shift+click to mark several",
-				start_clock[:5],
-				end_clock[:5],
+				timeline_clock_text(session.start_ms, seconds = false),
+				timeline_clock_text(session.end_ms, seconds = false),
 			),
 		}
 		if left_rail_card(a, id_of("left_rail.session", i), card, body, info) {
@@ -246,9 +238,12 @@ left_rail_body :: proc(a: ^App, body: Rect) {
 @(private = "file")
 left_rail_session_click :: proc(a: ^App, i: int) {
 	session := a.sessions[i]
-	anchor := a.left_rail.session_anchor
+	anchor := -1
+	for s, k in a.sessions {
+		if s.id == a.left_rail.session_anchor {anchor = k}
+	}
 	switch {
-	case .Shift in a.ui.modifiers && 0 <= anchor && anchor < len(a.sessions):
+	case .Shift in a.ui.modifiers && anchor >= 0:
 		for k in min(anchor, i) ..= max(anchor, i) {
 			sessions_mark(a, a.sessions[k].id, true)
 		}
@@ -259,12 +254,13 @@ left_rail_session_click :: proc(a: ^App, i: int) {
 			}
 		}
 		sessions_mark(a, session.id, !sessions_is_marked(a, session.id))
-		a.left_rail.session_anchor = i
+		_ = left_rail_keep_id(&a.left_rail.session_anchor, session.id)
 	case:
 		sessions_unmark_all(a)
+		// After the seek: viewer_seek_ms lets the timeline follow the playhead again, which the fit detaches.
 		viewer_seek_ms(a, session.start_ms)
 		timeline_fit_span(a, session.start_ms, session.end_ms)
-		a.left_rail.session_anchor = i
+		_ = left_rail_keep_id(&a.left_rail.session_anchor, session.id)
 	}
 }
 
@@ -366,11 +362,8 @@ left_rail_rounds :: proc(a: ^App, session: ^events.Session_Block, area: Rect, cl
 		tier := clamp(round.kills - 2, 0, 3)
 		fill_alpha := [4]f32{0, 0.12, 0.22, 0.32}
 		edge_alpha := [4]f32{0, 0.45, 0.7, 1}
-		// The ACE glow lies under an opaque base, so it only rims the tile even where the raised surface is
-		// translucent (on fullscreen's glass).
 		if tier == 3 {
-			glow(a, tile, tag_color, radius, dp(a, 8))
-			fill(a, tile, pal.surface, radius)
+			rail_ace_glow(a, tile, tag_color, radius, dp(a, 8))
 		}
 		fill(a, tile, pal.card, radius)
 		// Won rounds are tinted green and lost ones red; a multikill tier's colour lies over that.
