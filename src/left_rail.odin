@@ -363,10 +363,10 @@ left_rail_rounds :: proc(a: ^App, session: ^events.Session_Block, area: Rect, cl
 		tag := ""
 		tag_glyph := Glyph.None
 		tag_color := pal.text
-		if kind, has_kind := events.round_best_kind(round.best); has_kind {
+		if kind, has_kind := events.round_best_kind(round); has_kind {
 			tag, tag_glyph, tag_color = events.kind_tag(kind), event_glyph(kind), event_color(a, kind)
 		}
-		tier := max(0, int(round.best) - int(events.Round_Best.K2))
+		tier := clamp(round.kills - 2, 0, 3)
 		fill_alpha := [4]f32{0, 0.12, 0.22, 0.32}
 		edge_alpha := [4]f32{0, 0.45, 0.7, 1}
 		// The ACE glow lies under an opaque base, so it only rims the tile even where the raised surface is
@@ -401,7 +401,7 @@ left_rail_rounds :: proc(a: ^App, session: ^events.Session_Block, area: Rect, cl
 		number := fmt.tprintf("R%d", round.round_num)
 		text(a, inner, number, .Strong, pal.text)
 		// A round with kills but no multikill gets a small accent dot after its number.
-		if round.kills > 0 && round.best < .K2 {
+		if round.kills == 1 {
 			dot := dp(a, 5)
 			x := inner.x + text_width(a, number, .Strong) + dp(a, 4)
 			fill(a, {x, math.round(inner.y + (inner.height - dot) / 2), dot, dot}, pal.accent, dot / 2)
