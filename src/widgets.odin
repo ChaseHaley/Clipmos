@@ -595,6 +595,12 @@ pointer_wake :: proc(a: ^App) {
 	a.ui.pointer_moved = host.clock_now(&a.clock)
 }
 
+// Hides the pointer this frame over the control just registered; one registered later and hovered shows its
+// own cursor again.
+cursor_hide :: proc(a: ^App) {
+	a.ui.cursor = .Hidden
+}
+
 // Opens modal surface `id` over everything open: from now on only it takes input, while it builds between
 // modal_begin and modal_end, until modal_leave. A popup closes under it.
 modal_enter :: proc(a: ^App, id: Id) {
@@ -1377,6 +1383,11 @@ field_hit :: proc(box: ui.Field_Box, f: ^Field, password: bool, x: f32) -> int {
 		runes -= 1
 	}
 	return len(value)
+}
+
+// Gives text field `id` the keys, as a click on it would.
+focus_set :: proc(a: ^App, id: Id) {
+	a.ui.focus = id
 }
 
 focus_clear :: proc(a: ^App) {

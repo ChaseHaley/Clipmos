@@ -521,8 +521,6 @@ app_frame :: proc(a: ^App, wait := false) {
 	shortcuts_frame(a)
 	fullscreen_update(a)
 	built := host.frame_build(&a.list, a.device, a, app_build)
-	// Over the bare video the resting cursor hides, whatever the widget layer chose.
-	if viewer_cursor_hidden(a) {a.ui.cursor = .Hidden}
 	ui_frame_end(a)
 	if !built {
 		a.dirty = true
