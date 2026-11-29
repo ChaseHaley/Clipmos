@@ -26,7 +26,7 @@ Part :: struct {
 	label:    string,
 	start_ms: i64,
 	end_ms:   i64,
-	// The playback speed factor; see part_speed for the clamped value preview and export use.
+	// The playback speed factor, kept in [SPEED_MIN, SPEED_MAX] by every setter.
 	speed:    f64,
 	// Silences the clip audio of this part only.
 	muted:    bool,
@@ -57,7 +57,7 @@ Edge :: enum {
 	End,
 }
 
-// Every part's speed is kept in this range, and preview and export clamp to it as well.
+// Every part's speed is kept in this range.
 SPEED_MIN :: 0.1
 SPEED_MAX :: 16
 
@@ -71,6 +71,10 @@ DEFAULT_TITLE :: "highlight"
 DEFAULT_CLIP_VOLUME :: 1.0
 CLIP_VOLUME_MAX :: 1.5
 PART_VOLUME_MAX :: 2.0
+
+// The id that stands for the Clip Audio track, which holds every part's own audio and has no Audio_Track;
+// set_volume and set_muted take it.
+CLIP_AUDIO_ID :: max(u64)
 
 // Sets up an empty montage with the defaults. Every string the montage later holds is allocated with
 // allocator.
@@ -114,15 +118,6 @@ montage_clone :: proc(m: Montage, allocator := context.allocator) -> Montage {
 		append(&clone.tracks, track_clone(track, allocator))
 	}
 	return clone
-}
-
-// Returns the speed preview and export use for p: its speed clamped to [SPEED_MIN, SPEED_MAX], or 1 when
-// the stored value is not a number.
-part_speed :: proc(p: Part) -> f64 {
-	if p.speed != p.speed {
-		return 1
-	}
-	return clamp(p.speed, SPEED_MIN, SPEED_MAX)
 }
 
 // The gain preview and export give p's own audio: its volume times the Clip Audio volume, both kept within
@@ -244,23 +239,47 @@ set_speed :: proc(m: ^Montage, id: u64, speed: f64) {
 	}
 }
 
+/*
+Mutes or unmutes the part or audio track with id `id`, or the Clip Audio track (every part's own audio)
+for CLIP_AUDIO_ID. Audio clips have no mute of their own.
+*/
 set_muted :: proc(m: ^Montage, id: u64, muted: bool) {
-	index, ok := find_part(m^, id)
-	if ok && m.parts[index].muted != muted {
-		m.parts[index].muted = muted
+	flag: ^bool
+	if id == CLIP_AUDIO_ID {
+		flag = &m.clip_muted
+	} else if part, is_part := find_part(m^, id); is_part {
+		flag = &m.parts[part].muted
+	} else if track, is_track := find_track(m^, id); is_track {
+		flag = &m.tracks[track].muted
+	}
+	if flag != nil && flag^ != muted {
+		flag^ = muted
 		m.revision += 1
 	}
 }
 
-// Sets a part's audio gain, clamped to [0, PART_VOLUME_MAX]. A value that is not a number is ignored.
-set_part_volume :: proc(m: ^Montage, id: u64, volume: f64) {
-	index, ok := find_part(m^, id)
-	if !ok {
+/*
+Sets the gain of the part, audio clip or audio track with id `id`, or of the Clip Audio track for
+CLIP_AUDIO_ID, clamped to [0, the limit for that kind]. A value that is not a number is ignored.
+*/
+set_volume :: proc(m: ^Montage, id: u64, volume: f64) {
+	gain: ^f64
+	hi: f64
+	if id == CLIP_AUDIO_ID {
+		gain, hi = &m.clip_volume, CLIP_VOLUME_MAX
+	} else if part, is_part := find_part(m^, id); is_part {
+		gain, hi = &m.parts[part].volume, PART_VOLUME_MAX
+	} else if ti, ci, is_clip := find_audio_clip(m^, id); is_clip {
+		gain, hi = &m.tracks[ti].clips[ci].volume, AUDIO_VOLUME_MAX
+	} else if track, is_track := find_track(m^, id); is_track {
+		gain, hi = &m.tracks[track].volume, TRACK_VOLUME_MAX
+	}
+	if gain == nil {
 		return
 	}
-	clamped := clamp_finite(volume, 0, PART_VOLUME_MAX, m.parts[index].volume)
-	if m.parts[index].volume != clamped {
-		m.parts[index].volume = clamped
+	clamped := clamp_finite(volume, 0, hi, gain^)
+	if gain^ != clamped {
+		gain^ = clamped
 		m.revision += 1
 	}
 }
@@ -349,23 +368,7 @@ set_title :: proc(m: ^Montage, title: string) {
 	m.revision += 1
 }
 
-// Sets the Clip Audio volume, clamped to [0, CLIP_VOLUME_MAX].
-set_clip_volume :: proc(m: ^Montage, volume: f64) {
-	clamped := clamp_finite(volume, 0, CLIP_VOLUME_MAX, m.clip_volume)
-	if clamped != m.clip_volume {
-		m.clip_volume = clamped
-		m.revision += 1
-	}
-}
-
-// Mutes or unmutes the Clip Audio track: every part's own audio.
-set_clip_muted :: proc(m: ^Montage, muted: bool) {
-	if m.clip_muted != muted {
-		m.clip_muted = muted
-		m.revision += 1
-	}
-}
-
+// Ids count up from 1, so none ever reaches CLIP_AUDIO_ID.
 @(private)
 take_id :: proc(m: ^Montage) -> u64 {
 	id := max(m.next_id, 1)

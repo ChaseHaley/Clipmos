@@ -147,7 +147,7 @@ right_rail_queue :: proc(a: ^App, body: Rect) {
 
 		// Row 2, only for parts whose footage left the buffer: preview and export skip them.
 		if !covered {
-			warning := "Footage pruned"
+			warning := FOOTAGE_PRUNED
 			warning_y := card.y + pad_y + row_h + row_gap
 			warning_r := Rect{card.x + pad_x, warning_y, pill_width(a, warning), row_h}
 			pruned_tip := "This part's footage is no longer in the buffer"

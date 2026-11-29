@@ -359,9 +359,9 @@ montage_request_carries_covered_parts_resolved :: proc(t: ^testing.T) {
 	b := montage.add_part(&m, 20_000, 22_000, "b")
 	montage.set_speed(&m, b, 8)
 	montage.set_muted(&m, b, true)
-	montage.set_part_volume(&m, pruned, 0.5)
-	montage.set_part_volume(&m, b, 1.5)
-	montage.set_clip_volume(&m, 0.8)
+	montage.set_volume(&m, pruned, 0.5)
+	montage.set_volume(&m, b, 1.5)
+	montage.set_volume(&m, montage.CLIP_AUDIO_ID, 0.8)
 
 	req, skipped := export.montage_request(m, segments, `C:\clips`)
 	defer export.request_destroy(&req)
@@ -378,7 +378,7 @@ montage_request_carries_covered_parts_resolved :: proc(t: ^testing.T) {
 	testing.expect(t, abs(p1.volume - 1.2) < 1e-9)
 
 	// Muting the Clip Audio track mutes every part.
-	montage.set_clip_muted(&m, true)
+	montage.set_muted(&m, montage.CLIP_AUDIO_ID, true)
 	muted, _ := export.montage_request(m, segments, "")
 	defer export.request_destroy(&muted)
 	for part in muted.parts {testing.expect(t, part.muted)}
@@ -397,7 +397,7 @@ montage_request_audio_follows_the_exported_parts :: proc(t: ^testing.T) {
 	montage.add_part(&m, 20_000, 24_000, "c")
 	song := montage.Audio_Source{path = "song.mp3", filename = "song.mp3", serve_name = "u_song.mp3"}
 	music := montage.add_track(&m)
-	montage.set_track_volume(&m, music, 0.5)
+	montage.set_volume(&m, music, 0.5)
 	// 2..10 s: across the pruned part, so it is cut into two pieces.
 	across := montage.add_audio_clip(&m, music, song, 2, 1, 8, 0)
 	montage.set_audio_fades(&m, across, 1, 1)
@@ -405,7 +405,7 @@ montage_request_audio_follows_the_exported_parts :: proc(t: ^testing.T) {
 	_ = montage.add_audio_clip(&m, music, song, 10, 0, 10, 0)
 	muted := montage.add_track(&m)
 	_ = montage.add_audio_clip(&m, muted, song, 0, 0, 4, 0)
-	montage.set_track_muted(&m, muted, true)
+	montage.set_muted(&m, muted, true)
 
 	pruned := []buffer.Segment{{start_ms = 0, end_ms = 5_000}, {start_ms = 19_000, end_ms = 25_000}}
 	req, _ := export.montage_request(m, pruned, "")

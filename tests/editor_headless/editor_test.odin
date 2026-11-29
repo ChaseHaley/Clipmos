@@ -157,8 +157,8 @@ check_master_volume :: proc(t: ^testing.T, a: ^app.App, root: string) {
 	source := montage.Audio_Source{path = music, filename = "music.m4a", serve_name = "music.m4a"}
 	track = montage.add_track(&a.montage)
 	montage.add_audio_clip(&a.montage, track, source, 0, 0, 10, 10)
-	montage.set_track_volume(&a.montage, track, 0.5)
-	montage.set_clip_volume(&a.montage, 0.8)
+	montage.set_volume(&a.montage, track, 0.5)
+	montage.set_volume(&a.montage, montage.CLIP_AUDIO_ID, 0.8)
 	next = 1
 	app.editor_seek(a, montage.out_of_part(a.montage, next) - LEAD_SECS, true)
 	if !testing.expect(t, wait_for(a, before_boundary), "master volume: the first part never showed") {return}

@@ -161,27 +161,6 @@ move_track :: proc(m: ^Montage, id: u64, delta: int) -> bool {
 	return true
 }
 
-set_track_muted :: proc(m: ^Montage, id: u64, muted: bool) {
-	index, ok := find_track(m^, id)
-	if ok && m.tracks[index].muted != muted {
-		m.tracks[index].muted = muted
-		m.revision += 1
-	}
-}
-
-// Sets a track's volume, clamped to [0, TRACK_VOLUME_MAX]. A value that is not a number is ignored.
-set_track_volume :: proc(m: ^Montage, id: u64, volume: f64) {
-	index, ok := find_track(m^, id)
-	if !ok {
-		return
-	}
-	clamped := clamp_finite(volume, 0, TRACK_VOLUME_MAX, m.tracks[index].volume)
-	if m.tracks[index].volume != clamped {
-		m.tracks[index].volume = clamped
-		m.revision += 1
-	}
-}
-
 // Renames the track with the given id to a copy of `name`; a blank name keeps the old one.
 set_track_name :: proc(m: ^Montage, id: u64, name: string) {
 	index, ok := find_track(m^, id)
@@ -417,20 +396,6 @@ duplicate_audio_clip :: proc(m: ^Montage, id: u64) -> u64 {
 	track_insert(track, c)
 	m.revision += 1
 	return c.id
-}
-
-// Sets an audio clip's gain, clamped to [0, AUDIO_VOLUME_MAX]. A value that is not a number is ignored.
-set_audio_clip_volume :: proc(m: ^Montage, id: u64, volume: f64) {
-	ti, ci, ok := find_audio_clip(m^, id)
-	if !ok {
-		return
-	}
-	c := &m.tracks[ti].clips[ci]
-	clamped := clamp_finite(volume, 0, AUDIO_VOLUME_MAX, c.volume)
-	if c.volume != clamped {
-		c.volume = clamped
-		m.revision += 1
-	}
 }
 
 // Sets an audio clip's fades. Each is kept within the clip, the fade in first; values that are not

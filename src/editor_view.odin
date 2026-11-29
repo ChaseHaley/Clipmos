@@ -83,13 +83,18 @@ editor_selection_fix :: proc(a: ^App) {
 		return
 	}
 	if _, _, ok := montage.find_audio_clip(a.montage, e.selected); ok {return}
+	editor_select_part_at(a, e.selected_index)
+}
+
+// Selects the part at `index`, or the last part when there are fewer; nothing when `index` is negative or
+// there are no parts.
+editor_select_part_at :: proc(a: ^App, index: int) {
 	n := len(a.montage.parts)
-	if e.selected_index < 0 || n == 0 {
-		e.selected, e.selected_index = 0, -1
+	if index < 0 || n == 0 {
+		editor_select(a, 0)
 		return
 	}
-	e.selected_index = clamp(e.selected_index, 0, n - 1)
-	e.selected = a.montage.parts[e.selected_index].id
+	editor_select(a, a.montage.parts[min(index, n - 1)].id)
 }
 
 // Catches the Editor up with montage edits made anywhere: the selection moves off what is gone, and after
@@ -274,7 +279,7 @@ editor_transport_draw :: proc(a: ^App, r: Rect) {
 
 	// The master volume folds into a popup when the rest of the row would not fit beside its slider.
 	split := editor_actions[.Split]
-	split_w := button_width(a, split.label, split.glyph)
+	split_w := editor_action_width(a, .Split)
 	total := montage.total_out_secs(a.montage)
 	now, length := timeline_duration_text(e.out_secs, true), timeline_duration_text(total, true)
 	clock := fmt.tprintf("%s / %s", now, length)
@@ -295,7 +300,7 @@ editor_transport_draw :: proc(a: ^App, r: Rect) {
 	_ = cut_left(&row, gap)
 	split_r := cut_left(&row, split_w)
 	if button(a, id_of("editor.split"), split_r, split.label, .Normal, split.glyph, tooltip = split.shortcut) {
-		editor_act(a, .Split, editor_playhead_target(a))
+		editor_act(a, .Split)
 	}
 	_ = cut_left(&row, gap * 2)
 	text(a, cut_left(&row, clock_w), clock, .Mono, pal.text)
@@ -391,27 +396,28 @@ editor_part_inspector_draw :: proc(a: ^App, area: ^Rect, part: montage.Part) {
 	volume_row := cut_top(area, dp(a, EDITOR_ROW_H))
 	if editor_level_row(a, volume_row, id_of("editor.part_volume"), "Volume", &volume, montage.PART_VOLUME_MAX,
 		   editor_percent(volume)) {
-		editor_set_volume(a, part.id, volume)
+		montage.set_volume(&a.montage, part.id, volume)
 	}
 	_ = cut_top(area, gap)
 
 	trims := cut_top(area, dp(a, EDITOR_ROW_H))
 	trim_w := (trims.width - small_gap * 3) / 4
 	Trim :: struct {
-		label: string,
 		edge:  montage.Edge,
 		delta: i64,
 	}
 	trim_buttons := [4]Trim {
-		{"Start -1s", .Start, -EDITOR_TRIM_MS},
-		{"Start +1s", .Start, EDITOR_TRIM_MS},
-		{"End -1s", .End, -EDITOR_TRIM_MS},
-		{"End +1s", .End, EDITOR_TRIM_MS},
+		{.Start, -EDITOR_TRIM_MS},
+		{.Start, EDITOR_TRIM_MS},
+		{.End, -EDITOR_TRIM_MS},
+		{.End, EDITOR_TRIM_MS},
 	}
 	for t, i in trim_buttons {
 		cell := cut_left(&trims, trim_w)
 		_ = cut_left(&trims, small_gap)
-		if button(a, id_of("editor.trim", i), cell, t.label, .Normal) {
+		edge := "Start" if t.edge == .Start else "End"
+		trim := fmt.tprintf("%s %s%gs", edge, "+" if t.delta > 0 else "-", f64(abs(t.delta)) / 1000)
+		if button(a, id_of("editor.trim", i), cell, trim, .Normal) {
 			_ = editor_trim_part(a, part.id, t.edge, t.delta)
 		}
 	}
@@ -420,9 +426,9 @@ editor_part_inspector_draw :: proc(a: ^App, area: ^Rect, part: montage.Part) {
 	actions := cut_top(area, dp(a, EDITOR_ROW_H))
 	mute: Editor_Action = .Unmute if part.muted else .Mute
 	mute_info := editor_actions[mute]
-	mute_w := max(button_width(a, "Unmute", .Volume), button_width(a, "Mute", .Mute))
+	mute_w := max(editor_action_width(a, .Unmute), editor_action_width(a, .Mute))
 	if button(a, id_of("editor.mute"), cut_left(&actions, mute_w), mute_info.label, .Normal, mute_info.glyph) {
-		editor_act(a, mute, part.id)
+		editor_act(a, mute)
 	}
 	icon := dp(a, EDITOR_ROW_H)
 	index, _ := montage.find_part(a.montage, part.id)
@@ -439,10 +445,11 @@ editor_part_inspector_draw :: proc(a: ^App, area: ^Rect, part: montage.Part) {
 	for b, i in buttons {
 		if i > 0 {_ = cut_right(&actions, small_gap)}
 		r := cut_right(&actions, icon)
-		kind: Button_Kind = .Danger if b.action == .Delete else .Ghost
-		glyph, tip := editor_actions[b.action].glyph, editor_action_tip(b.action)
-		if icon_button(a, id_of("editor.part_action", int(b.action)), r, glyph, tip, b.enabled, kind) {
-			editor_act(a, b.action, part.id)
+		info := editor_actions[b.action]
+		kind: Button_Kind = .Danger if info.danger else .Ghost
+		tip := editor_action_tip(b.action)
+		if icon_button(a, id_of("editor.part_action", int(b.action)), r, info.glyph, tip, b.enabled, kind) {
+			editor_act(a, b.action)
 		}
 	}
 }
@@ -464,7 +471,7 @@ editor_audio_inspector_draw :: proc(a: ^App, area: ^Rect, c: montage.Audio_Clip,
 	row := cut_top(area, dp(a, EDITOR_ROW_H))
 	if editor_level_row(a, row, id_of("editor.audio_volume"), "Volume", &volume, montage.AUDIO_VOLUME_MAX,
 		   editor_percent(volume)) {
-		editor_set_volume(a, c.id, volume)
+		montage.set_volume(&a.montage, c.id, volume)
 	}
 	_ = cut_top(area, small_gap)
 	fade_in, fade_out := c.fade_in_secs, c.fade_out_secs
@@ -487,10 +494,11 @@ editor_audio_inspector_draw :: proc(a: ^App, area: ^Rect, c: montage.Audio_Clip,
 	for action, i in ([?]Editor_Action{.Delete, .Duplicate, .Split}) {
 		if i > 0 {_ = cut_right(&actions, small_gap)}
 		r := cut_right(&actions, icon)
-		kind: Button_Kind = .Danger if action == .Delete else .Ghost
-		glyph, tip := editor_actions[action].glyph, editor_action_tip(action)
-		if icon_button(a, id_of("editor.audio_action", int(action)), r, glyph, tip, kind = kind) {
-			editor_act(a, action, editor_playhead_target(a) if action == .Split else c.id)
+		info := editor_actions[action]
+		kind: Button_Kind = .Danger if info.danger else .Ghost
+		tip := editor_action_tip(action)
+		if icon_button(a, id_of("editor.audio_action", int(action)), r, info.glyph, tip, kind = kind) {
+			editor_act(a, action)
 		}
 	}
 }
@@ -530,7 +538,7 @@ editor_speed_fine_draw :: proc(a: ^App, r: Rect, id: u64) {
 
 	// The slider moves through log(speed), so 0.1x-1x gets as much room as 1x-10x.
 	speed := a.montage.parts[index].speed
-	position := math.ln(clamp(speed, montage.SPEED_MIN, montage.SPEED_MAX))
+	position := math.ln(speed)
 	lo, hi := math.ln_f64(montage.SPEED_MIN), math.ln_f64(montage.SPEED_MAX)
 	if slider(a, id_of("editor.speed_slider"), row, &position, lo, hi, 0) {
 		editor_set_speed(a, id, math.exp(position))

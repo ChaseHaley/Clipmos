@@ -85,9 +85,9 @@ part_edits_follow_the_prototype :: proc(t: ^testing.T) {
 	testing.expect(t, montage.move_part_to(&m, b, 1))
 	expect_labels(t, m, {"C", "B", "A"})
 
-	montage.set_part_volume(&m, b, 3)
+	montage.set_volume(&m, b, 3)
 	testing.expect_value(t, m.parts[1].volume, 2.0)
-	montage.set_part_volume(&m, b, 1)
+	montage.set_volume(&m, b, 1)
 	testing.expect(t, !montage.move_part(&m, 999, 1))
 
 	montage.set_speed(&m, b, 4)
@@ -403,21 +403,21 @@ montage_json_round_trips_tracks_and_clips :: proc(t: ^testing.T) {
 	montage.montage_init(&saved)
 	defer montage.montage_destroy(&saved)
 	montage.set_title(&saved, "Ace \"round\" ünïcode")
-	montage.set_clip_volume(&saved, 1.25)
-	montage.set_clip_muted(&saved, true)
+	montage.set_volume(&saved, montage.CLIP_AUDIO_ID, 1.25)
+	montage.set_muted(&saved, montage.CLIP_AUDIO_ID, true)
 	first := montage.add_part(&saved, 1_700_000_000_000, 1_700_000_004_000, "R1 (0:04)")
 	second := montage.add_part(&saved, 1_700_000_010_000, 1_700_000_020_000, "日本")
 	montage.set_speed(&saved, second, 2)
 	montage.set_muted(&saved, second, true)
-	montage.set_part_volume(&saved, second, 0.4)
+	montage.set_volume(&saved, second, 0.4)
 	montage.remove_part(&saved, first)
 	third := montage.add_part(&saved, 1_700_000_030_000, 1_700_000_031_000, "last")
 	song := montage.Audio_Source{path = `C:\Music\a b.mp3`, filename = "a b.mp3", serve_name = "uuid_a b.mp3"}
 	music := montage.add_track(&saved)
-	montage.set_track_volume(&saved, music, 0.7)
-	montage.set_track_muted(&saved, music, true)
+	montage.set_volume(&saved, music, 0.7)
+	montage.set_muted(&saved, music, true)
 	clip := montage.add_audio_clip(&saved, music, song, 1.5, 15, 4, 200)
-	montage.set_audio_clip_volume(&saved, clip, 0.6)
+	montage.set_volume(&saved, clip, 0.6)
 	montage.set_audio_fades(&saved, clip, 0.5, 1)
 	_ = montage.add_track(&saved)
 
@@ -691,4 +691,64 @@ montage_clone_is_deep :: proc(t: ^testing.T) {
 		testing.expect_value(t, copy.tracks[0].clips[0].source.path, "song.mp3")
 	}
 	montage.montage_destroy(&copy)
+}
+
+@(test)
+volume_and_mute_go_to_what_the_id_names :: proc(t: ^testing.T) {
+	m: montage.Montage
+	montage.montage_init(&m)
+	defer montage.montage_destroy(&m)
+	part := montage.add_part(&m, 0, 2_000, "A")
+	track := montage.add_track(&m)
+	song := montage.Audio_Source{path = "song.mp3", filename = "song.mp3", serve_name = "u_song.mp3"}
+	clip := montage.add_audio_clip(&m, track, song, 0, 0, 1, 0)
+
+	montage.set_volume(&m, part, 9)
+	montage.set_volume(&m, clip, 9)
+	montage.set_volume(&m, track, 9)
+	montage.set_volume(&m, montage.CLIP_AUDIO_ID, 9)
+	testing.expect_value(t, m.parts[0].volume, montage.PART_VOLUME_MAX)
+	testing.expect_value(t, m.tracks[0].clips[0].volume, montage.AUDIO_VOLUME_MAX)
+	testing.expect_value(t, m.tracks[0].volume, montage.TRACK_VOLUME_MAX)
+	testing.expect_value(t, m.clip_volume, montage.CLIP_VOLUME_MAX)
+
+	montage.set_muted(&m, part, true)
+	montage.set_muted(&m, track, true)
+	montage.set_muted(&m, montage.CLIP_AUDIO_ID, true)
+	testing.expect(t, m.parts[0].muted && m.tracks[0].muted && m.clip_muted)
+
+	// An audio clip has no mute, and an unknown id or a value that is not a number changes nothing.
+	before := m.revision
+	montage.set_muted(&m, clip, false)
+	montage.set_volume(&m, 999, 0.5)
+	nan := 0.0
+	montage.set_volume(&m, part, nan / nan)
+	testing.expect_value(t, m.revision, before)
+}
+
+@(test)
+edit_points_leave_out_what_the_edit_moves :: proc(t: ^testing.T) {
+	m: montage.Montage
+	montage.montage_init(&m)
+	defer montage.montage_destroy(&m)
+	_ = montage.add_part(&m, 0, 2_000, "A")
+	b := montage.add_part(&m, 10_000, 13_000, "B")
+	_ = montage.add_part(&m, 20_000, 21_000, "C")
+	track := montage.add_track(&m)
+	song := montage.Audio_Source{path = "song.mp3", filename = "song.mp3", serve_name = "u_song.mp3"}
+	clip := montage.add_audio_clip(&m, track, song, 1, 0, 0.5, 0)
+
+	sum :: proc(points: [dynamic]f64) -> (total: f64) {
+		for p in points {total += p}
+		return
+	}
+	// Start, end, the part starts 0, 2 and 5, and the clip's edges 1 and 1.5.
+	all := montage.edit_points(m, allocator = context.temp_allocator)
+	testing.expect_value(t, len(all), 7)
+	testing.expect_value(t, sum(all), 0 + 6 + 0 + 2 + 5 + 1 + 1.5)
+	// Editing B moves the start of C after it; B's own start stays.
+	part_edit := montage.edit_points(m, b, context.temp_allocator)
+	testing.expect_value(t, sum(part_edit), 0 + 6 + 0 + 2 + 1 + 1.5)
+	clip_edit := montage.edit_points(m, clip, context.temp_allocator)
+	testing.expect_value(t, sum(clip_edit), 0 + 6 + 0 + 2 + 5)
 }

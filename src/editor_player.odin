@@ -352,7 +352,7 @@ editor_step_frame :: proc(a: ^App, forward: bool) {
 	s := &ep.slots[ep.active]
 	if s.player.state.loading {return}
 	sources := editor_part_sources(a)
-	frame := 1.0 / 60
+	frame := EDITOR_FRAME_SECS
 	if forward && (s.player.state.eof || buffer_parts_total(s.parts[:]) - s.player.state.time_pos < frame) {
 		next := editor_next_covered(sources, s.part)
 		if next < 0 {return}
@@ -407,7 +407,7 @@ editor_preview_draw :: proc(a: ^App, slot: Rect) {
 	if ep.video_failed {
 		text(a, box, "Preview unavailable", .Body, pal.muted, .Center)
 	} else if index >= 0 && !montage.part_covered(a.montage.parts[index], services_segments(a)) {
-		text(a, box, "Footage pruned", .Strong, pal.warning, .Center)
+		text(a, box, FOOTAGE_PRUNED, .Strong, pal.warning, .Center)
 	}
 }
 
@@ -708,7 +708,7 @@ editor_player_apply :: proc(a: ^App) {
 	for &s in ep.slots {
 		if !s.ok || !s.held || s.part >= len(a.montage.parts) {continue}
 		part := a.montage.parts[s.part]
-		mpv.player_set_speed(&s.player, montage.part_speed(part))
+		mpv.player_set_speed(&s.player, part.speed)
 		mpv.player_set_volume(&s.player, montage.part_gain(a.montage, part) * 100 * editor_master_gain(a))
 		mpv.player_set_mute(&s.player, part.muted || a.montage.clip_muted)
 	}
@@ -847,7 +847,7 @@ editor_parts_hash :: proc(m: montage.Montage) -> u64 {
 		mix(&h, part.id)
 		mix(&h, u64(part.start_ms))
 		mix(&h, u64(part.end_ms))
-		mix(&h, transmute(u64)montage.part_speed(part))
+		mix(&h, transmute(u64)part.speed)
 	}
 	return h
 }
