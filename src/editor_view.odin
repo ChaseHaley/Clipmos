@@ -288,8 +288,7 @@ editor_transport_draw :: proc(a: ^App, r: Rect) {
 	exporting := job.kind == .Export_Montage
 	export_label := "Copying..." if job.target == .Copy else "Rendering..."
 	if !exporting {
-		secs := montage.covered_out_secs(a.montage, services_segments(a))
-		export_label = fmt.tprintf("Export (%s)", timeline_duration_text(secs, true))
+		export_label = fmt.tprintf("Export (%s)", timeline_duration_text(jobs_editor_export_secs(a), true))
 	}
 	export_w := button_width(a, export_label, .Download, .Primary)
 	rest := gap * 6 + split_w + clock_w + export_w + icon + dp(a, 60)
@@ -313,13 +312,15 @@ editor_transport_draw :: proc(a: ^App, r: Rect) {
 	export_rect := cut_right(&row, export_w)
 	busy := job.busy
 	export_open := export_quality_showing(a, .Editor, .Save)
-	if button(a, id_of("editor.export"), export_rect, export_label, .Primary, .Download, !busy, export_open) {
+	export_id := id_of(export_quality_anchor(.Editor, .Save))
+	if button(a, export_id, export_rect, export_label, .Primary, .Download, !busy, export_open) {
 		export_quality_toggle(a, .Editor, .Save)
 	}
 	_ = cut_right(&row, gap)
 	copy_rect := cut_right(&row, icon)
 	copy_open := export_quality_showing(a, .Editor, .Copy)
-	if icon_button(a, id_of("editor.copy"), copy_rect, .Copy, "Copy to clipboard", !busy, selected = copy_open) {
+	copy_id := id_of(export_quality_anchor(.Editor, .Copy))
+	if icon_button(a, copy_id, copy_rect, .Copy, "Copy to clipboard", !busy, selected = copy_open) {
 		export_quality_toggle(a, .Editor, .Copy)
 	}
 	if exporting {

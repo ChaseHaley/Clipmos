@@ -49,10 +49,10 @@ render :: proc(
 
 	lossless := e.video_kbps <= 0 && e.compression == .Original
 	for part in req.parts {
-		if part.muted || abs(part.speed - 1) >= 0.01 || abs(part.volume - 1) >= 0.01 {lossless = false}
+		if part.muted || part.speed != 1 || abs(part.volume - 1) >= 0.01 {lossless = false}
 	}
 	part_spans := make([][]buffer.Span, len(req.parts), scratch)
-	output_secs: f64
+	output_secs, _ := measure(req)
 	for part, i in req.parts {
 		if part.end_ms <= part.start_ms {return {failure = .Empty_Range, part = i + 1}}
 		spans := buffer.spans(req.segments, part.start_ms, part.end_ms, scratch)
@@ -61,7 +61,6 @@ render :: proc(
 			if span.segment.is_active {return {failure = .Active_Segment, part = i + 1}}
 		}
 		part_spans[i] = spans
-		output_secs += spans_secs(spans) / (lossless ? 1 : part.speed)
 	}
 	audio := present_audio(req.audio, scratch)
 	mixing := len(audio) > 0

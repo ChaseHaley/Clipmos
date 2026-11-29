@@ -74,8 +74,9 @@ plan :: proc(req: Request, out: Output) -> Plan {
 /*
 The size limit is the Output's or the compression's, whichever is smaller; a compression with a size
 starts from the source (Original). An export without a limit, or expected to fit at its base compression
-(estimate), goes as it is. Otherwise it is re-encoded at the bitrate that fills its size, in two passes for a
-compression with a size, and expected to take what that aims at.
+(estimate), goes as it is. With a limit, `fit` re-encodes at the bitrate that fills its size, in two passes
+for a compression with a size: from the start when the export is not expected to fit, and then expected to
+take what that aims at, else once the export as it is came out too big.
 */
 @(private)
 strategy :: proc(req: Request, out: Output) -> (s: Strategy) {
@@ -91,29 +92,31 @@ strategy :: proc(req: Request, out: Output) -> (s: Strategy) {
 	secs, bytes := measure(req)
 	s.plan.secs = secs
 	expected := estimate(secs, bytes, s.base)
+	headroom := own > 0 ? TWO_PASS_HEADROOM : FIT_HEADROOM
+	if limit > 0 {
+		s.fit = Encode {
+			compression = s.base,
+			two_pass    = own > 0,
+		}
+		s.fit.video_kbps, s.fit.audio_kbps = fit_bitrates(limit, secs, headroom)
+	}
 	if limit <= 0 || expected <= limit {
 		s.as_is = true
 		s.plan.expected_bytes = expected
 		s.plan.fits = true
 		return
 	}
-	headroom := own > 0 ? TWO_PASS_HEADROOM : FIT_HEADROOM
-	s.fit = Encode {
-		compression = s.base,
-		two_pass    = own > 0,
-	}
-	s.fit.video_kbps, s.fit.audio_kbps = fit_bitrates(limit, secs, headroom)
 	s.plan.fits = s.fit.video_kbps >= MIN_VIDEO_KBPS
 	s.plan.expected_bytes = i64(f64(limit) * headroom)
 	return
 }
 
 /*
-How long `req` plays once exported, and the bytes its footage takes in the recordings: each segment's share
-at that segment's average rate, over the part's speed (a re-encode at constant quality keeps roughly the
-source's rate). A segment of unknown length counts as nothing.
+How long `req` plays once exported, and the bytes its footage takes in the recordings: each part's share of
+each segment (time in gaps between segments has none) at that segment's average rate, over the part's speed
+(a re-encode at constant quality keeps roughly the source's rate). A segment of unknown length counts as
+nothing.
 */
-@(private)
 measure :: proc(req: Request) -> (secs, bytes: f64) {
 	for part in req.parts {
 		for &segment in req.segments {

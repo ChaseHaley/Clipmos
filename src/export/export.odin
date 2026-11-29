@@ -22,8 +22,8 @@ import "core:time"
 import "clipmos:buffer"
 import "clipmos:process"
 
-// One montage part: a range of absolute time played at `speed`, with its own audio at gain `volume` or
-// muted. Speed and gain are the montage's resolved values (the part's speed and montage.part_gain).
+// One part: a range of absolute time played at `speed` (above 0), with its own audio at gain `volume` or
+// muted.
 Part :: struct {
 	start_ms, end_ms: i64,
 	speed:            f64,
@@ -161,12 +161,12 @@ run :: proc(
 	}
 	fit := s.fit
 	for _ in 0 ..< 2 {
+		if fit.video_kbps < MIN_VIDEO_KBPS {break}
 		r := render(tools, req, fit, progress, user, cancel, allocator)
 		if r.failure != .None || r.saved.size <= limit {return r}
 		// The encoder overshot: aim lower by as much, and a margin.
 		fit.video_kbps = int(f64(fit.video_kbps) * f64(limit) / f64(r.saved.size) * RETRY_MARGIN)
 		discard(&r, allocator)
-		if fit.video_kbps < MIN_VIDEO_KBPS {break}
 	}
 	return {failure = .Too_Large, limit_bytes = limit, limit_is_output = s.limit_is_output}
 }

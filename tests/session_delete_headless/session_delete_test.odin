@@ -115,7 +115,7 @@ run :: proc(t: ^testing.T, root: string, mode: Delete_Mode) {
 
 	a := new(app.App)
 	defer free(a)
-	started := app.app_init(a, .Warp, {paths = paths, services = true, silent = true})
+	started := app.app_init(a, .Warp, {paths = paths, services = true, silent = true, app_id = app.TEST_APP_ID})
 	defer app.app_destroy(a)
 	if !testing.expect(t, started, "Clipmos did not start") {return}
 	// The dummy segments are not playable, and the buffer player logs errors on them; the Editor view

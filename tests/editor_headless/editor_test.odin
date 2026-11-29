@@ -68,7 +68,13 @@ run :: proc(t: ^testing.T, root, media: string) {
 	videos, _ := os.join_path({root, "videos"}, context.temp_allocator)
 	a := new(app.App)
 	defer free(a)
-	started := app.app_init(a, .Warp, {paths = config.paths_at(data, videos), services = false, silent = true})
+	options := app.App_Options {
+		paths    = config.paths_at(data, videos),
+		services = false,
+		silent   = true,
+		app_id   = app.TEST_APP_ID,
+	}
+	started := app.app_init(a, .Warp, options)
 	defer app.app_destroy(a)
 	if !testing.expect(t, started, "Clipmos did not start") {return}
 	cache: buffer.Probe_Cache

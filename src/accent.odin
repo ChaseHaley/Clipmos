@@ -20,13 +20,14 @@ view and Cosmos widget follows it; event colours keep the theme's accent in Pale
 */
 
 // The theme and palette the views draw with, built by accent_update for the accent style and the solid or
-// glass surfaces showing; `built` once they have been.
+// glass surfaces showing, and the ends of Aurora's gradient; `built` once they have been.
 Look :: struct {
-	theme:  ui.Theme,
-	colors: Palette,
-	accent: config.Glass_Accent,
-	opaque: bool,
-	built:  bool,
+	theme:                  ui.Theme,
+	colors:                 Palette,
+	aurora_from, aurora_to: [4]f32,
+	accent:                 config.Glass_Accent,
+	opaque:                 bool,
+	built:                  bool,
 }
 
 // Brings the theme and palette to the accent style and the surfaces showing now (appearance); cheap when
@@ -39,10 +40,11 @@ accent_update :: proc(a: ^App) {
 	// No lift and no rim light: Clipmos hovers with a flat fill, as its window controls do.
 	t := ui.theme_from(theme.default(), 0, 0)
 	event_accent := t.accent
+	// Aurora runs from the theme's accent leaning toward the palette's pink to it leaning toward info blue.
+	l.aurora_from, l.aurora_to = color_mix(t.accent, AURORA_PINK, 0.55), color_mix(t.accent, t.info, 0.8)
 	switch shown.accent {
 	case .Aurora:
-		from, to := accent_aurora(t.accent, t.info)
-		t.accent = color_mix(from, to, 0.5)
+		t.accent = color_mix(l.aurora_from, l.aurora_to, 0.5)
 		t.selection = color_alpha(t.accent, 0.16)
 		t.text_selection = color_alpha(t.accent, 0.35)
 	case .Vibrancy:
@@ -57,13 +59,7 @@ accent_update :: proc(a: ^App) {
 	l.colors.event_accent = event_accent
 }
 
-// Aurora's ends, drawn from the theme's accent: toward the palette's pink, and toward its info blue.
-@(private = "file")
-accent_aurora :: proc(accent, info: [4]f32) -> (from, to: [4]f32) {
-	return color_mix(accent, AURORA_PINK, 0.55), color_mix(accent, info, 0.8)
-}
-
-// The family theme's palette pink (palette.5), where Aurora starts.
+// The family theme's palette pink (palette.5).
 @(private = "file")
 AURORA_PINK :: [4]f32{0.878, 0.608, 0.941, 1}
 
@@ -94,7 +90,7 @@ accent_surface :: proc(
 		if tinted {
 			fill(a, r, color_alpha(color, fade), radius)
 		} else {
-			from, to := accent_aurora(pal.event_accent, pal.info)
+			from, to := a.look.aurora_from, a.look.aurora_to
 			accent_gradient(a, r, radius, color_alpha(from, fade), color_alpha(to, fade), false)
 		}
 		ink = pal.accent_text
@@ -124,7 +120,7 @@ accent_bar :: proc(a: ^App, r: Rect, color: [4]f32, radius: f32 = 0) {
 		fill(a, r, color, radius)
 		return
 	}
-	from, to := accent_aurora(pal.event_accent, pal.info)
+	from, to := a.look.aurora_from, a.look.aurora_to
 	accent_gradient(a, r, radius, color_alpha(from, color.a), color_alpha(to, color.a), r.height > r.width)
 }
 
@@ -135,7 +131,7 @@ accent_outline :: proc(a: ^App, r: Rect, color: [4]f32, radius: f32 = 0, width: 
 		stroke(a, r, color, radius, width)
 		return
 	}
-	from, to := accent_aurora(pal.event_accent, pal.info)
+	from, to := a.look.aurora_from, a.look.aurora_to
 	n := OUTLINE_SLICES
 	for i in 0 ..< n {
 		x0 := math.round(r.x + r.width * f32(i) / f32(n))

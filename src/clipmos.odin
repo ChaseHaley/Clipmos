@@ -98,8 +98,7 @@ app_init :: proc(a: ^App, driver: render.Driver, options: App_Options) -> bool {
 	a.paths = options.paths
 	a.options.paths = {}
 	if a.paths.data_dir == "" {a.paths = config.paths_resolve()}
-	app_id := options.app_id if options.app_id != "" else TEST_APP_ID
-	if platform.init(&a.desktop, app_id) != .Primary {return false}
+	if platform.init(&a.desktop, options.app_id) != .Primary {return false}
 	// Logging goes to the log file from here on, also on the threads started below, which inherit it.
 	a.telemetry.logger = telemetry_logger(a.paths, true)
 	context.logger = a.telemetry.logger

@@ -126,7 +126,13 @@ run_scenario :: proc(t: ^testing.T, root, media: string, scenario: Scenario) {
 	videos, _ := os.join_path({dir, "videos"}, context.temp_allocator)
 	a := new(app.App)
 	defer free(a)
-	started := app.app_init(a, .Warp, {paths = config.paths_at(data, videos), services = false, silent = true})
+	options := app.App_Options {
+		paths    = config.paths_at(data, videos),
+		services = false,
+		silent   = true,
+		app_id   = app.TEST_APP_ID,
+	}
+	started := app.app_init(a, .Warp, options)
 	defer app.app_destroy(a)
 	if !testing.expectf(t, started, "%s: Clipmos did not start", name) {return}
 	pump(a, 3, nil)
@@ -486,7 +492,13 @@ filter_restarts :: proc(t: ^testing.T, root: string) {
 	}
 	for run, i in runs {
 		a := new(app.App)
-		started := app.app_init(a, .Warp, {paths = config.paths_at(data, videos), services = false, silent = true})
+		options := app.App_Options {
+			paths    = config.paths_at(data, videos),
+			services = false,
+			silent   = true,
+			app_id   = app.TEST_APP_ID,
+		}
+		started := app.app_init(a, .Warp, options)
 		if testing.expectf(t, started, "run %d: Clipmos did not start", i) {
 			hidden := a.buf.hidden_events
 			testing.expectf(t, hidden == run.want, "run %d: hidden %v, want %v", i, hidden, run.want)
