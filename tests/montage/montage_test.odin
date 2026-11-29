@@ -370,6 +370,26 @@ part_spans_split_at_segment_boundaries_and_skip_gaps :: proc(t: ^testing.T) {
 }
 
 @(test)
+covered_out_secs_counts_what_the_export_renders :: proc(t: ^testing.T) {
+	segments := []buffer.Segment {
+		segment("a.mp4", 100_000, 160_000),
+		segment("b.mp4", 160_500, 220_500),
+		segment("c.mp4", 300_000, 360_000),
+	}
+	m: montage.Montage
+	montage.montage_init(&m)
+	defer montage.montage_destroy(&m)
+	montage.add_part(&m, 150_000, 170_000, "across a and b")
+	doubled := montage.add_part(&m, 200_000, 210_000, "inside b")
+	montage.set_speed(&m, doubled, 2)
+	montage.add_part(&m, 230_000, 240_000, "pruned")
+	montage.add_part(&m, 359_000, 360_000, "end of c")
+
+	// 19.5 s across the 500 ms split gap, 10 s at double speed, the pruned part left out, then 1 s.
+	testing.expect_value(t, montage.covered_out_secs(m, segments), 19.5 + 5 + 1)
+}
+
+@(test)
 montage_json_round_trips_tracks_and_clips :: proc(t: ^testing.T) {
 	dir, dir_err := os.make_directory_temp("", "clipmos_montage_test_*", context.allocator)
 	if !testing.expect(t, dir_err == nil, "could not create a temp dir") {

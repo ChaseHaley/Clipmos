@@ -312,7 +312,8 @@ editor_transport_draw :: proc(a: ^App, r: Rect) {
 	exporting := job.kind == .Export_Montage
 	export_label := "Copying..." if job.target == .Copy else "Rendering..."
 	if !exporting {
-		export_label = fmt.tprintf("Export (%s)", editor_fmt_secs(editor_exported_secs(a)))
+		secs := montage.covered_out_secs(a.montage, services_segments(a))
+		export_label = fmt.tprintf("Export (%s)", editor_fmt_secs(secs))
 	}
 	export_w := button_width(a, export_label, .Download, .Primary)
 	rest := gap * 6 + split_w + clock_w + export_w + icon + dp(a, 60)
@@ -368,17 +369,6 @@ editor_transport_draw :: proc(a: ^App, r: Rect) {
 			"Export filename...", live = true)
 		if commit {montage.set_title(&a.montage, typed)}
 	}
-}
-
-// The output length of the parts that still have footage, which is what the export renders.
-@(private = "file")
-editor_exported_secs :: proc(a: ^App) -> f64 {
-	segments := services_segments(a)
-	total: f64
-	for part in a.montage.parts {
-		if montage.part_covered(part, segments) {total += montage.part_out_secs(part)}
-	}
-	return total
 }
 
 // The inspector: the selected part's label, speed, volume, fine trim and actions, or the selected audio
