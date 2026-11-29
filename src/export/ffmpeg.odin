@@ -30,8 +30,8 @@ Starts every export's ffmpeg argv: the shared start, overwriting the output, no 
 progress as key=value lines on stdout. Allocated with `allocator`.
 */
 @(private)
-ffmpeg_argv :: proc(allocator: runtime.Allocator) -> [dynamic]string {
-	argv := process.ffmpeg_argv(process.tool_path(.Ffmpeg), allocator)
+ffmpeg_argv :: proc(tools: ^process.Tools, allocator: runtime.Allocator) -> [dynamic]string {
+	argv := process.ffmpeg_argv(process.tool_path(tools, .Ffmpeg, allocator), allocator)
 	append(&argv, "-y", "-nostats", "-progress", "pipe:1")
 	return argv
 }
@@ -154,12 +154,13 @@ at or before it), `duration_secs` long, every stream copied. Allocated with `all
 */
 @(private)
 clip_single_argv :: proc(
+	tools: ^process.Tools,
 	segment_path: string,
 	offset_secs, duration_secs: f64,
 	out_path: string,
 	allocator: runtime.Allocator,
 ) -> []string {
-	argv := ffmpeg_argv(allocator)
+	argv := ffmpeg_argv(tools, allocator)
 	append(&argv, "-ss", secs3(offset_secs, allocator), "-i", segment_path)
 	append(&argv, "-t", secs3(duration_secs, allocator))
 	append(&argv, "-c", "copy", "-map", "0", "-movflags", "+faststart", out_path)
@@ -171,8 +172,12 @@ Joins the files a concat list names, every stream copied. Used for cuts across s
 carries the per-file cut points) and for joining montage parts. Allocated with `allocator`.
 */
 @(private)
-concat_argv :: proc(list_path, out_path: string, allocator: runtime.Allocator) -> []string {
-	argv := ffmpeg_argv(allocator)
+concat_argv :: proc(
+	tools: ^process.Tools,
+	list_path, out_path: string,
+	allocator: runtime.Allocator,
+) -> []string {
+	argv := ffmpeg_argv(tools, allocator)
 	append(&argv, "-f", "concat", "-safe", "0", "-i", list_path)
 	append(&argv, "-c", "copy", "-map", "0", "-movflags", "+faststart", out_path)
 	return argv[:]
@@ -223,8 +228,13 @@ before `-i`, decoded from the keyframe before), and part_filter does the rest. A
 stats, not `out_path`. Allocated with `allocator`; use an arena.
 */
 @(private)
-part_encode_argv :: proc(p: Part_Encode, out_path: string, allocator: runtime.Allocator) -> []string {
-	argv := ffmpeg_argv(allocator)
+part_encode_argv :: proc(
+	tools: ^process.Tools,
+	p: Part_Encode,
+	out_path: string,
+	allocator: runtime.Allocator,
+) -> []string {
+	argv := ffmpeg_argv(tools, allocator)
 	for span in p.spans {
 		append(&argv, "-ss", secs3(span.in_secs, allocator), "-t", secs3(span.length_secs, allocator))
 		append(&argv, "-i", span.segment.path)
@@ -338,6 +348,7 @@ missing. Allocated with `allocator`; use an arena.
 */
 @(private)
 audio_mix_argv :: proc(
+	tools: ^process.Tools,
 	stitched_path: string,
 	clips: []Audio_Clip,
 	stitched_has_audio: bool,
@@ -346,7 +357,7 @@ audio_mix_argv :: proc(
 	out_path: string,
 	allocator: runtime.Allocator,
 ) -> []string {
-	argv := ffmpeg_argv(allocator)
+	argv := ffmpeg_argv(tools, allocator)
 	append(&argv, "-i", stitched_path)
 	for c in clips {
 		if !mix_plays(c, video_secs) {continue}

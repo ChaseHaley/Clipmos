@@ -21,6 +21,8 @@ Paths :: struct {
 	audio_cache_dir:  string, // <data>\audio_cache
 	clipboard_dir:    string, // <data>\clipboard: copies put on the clipboard, deleted on the next start
 	shader_cache_dir: string, // <data>\shader_cache: mpv's compiled shaders, so a player's first frame is quick
+	logs_dir:         string, // <data>\logs
+	tools_dir:        string, // <data>\bin: tools found before PATH, and where yt-dlp downloads go
 	videos_root:      string, // Known Folder Videos (fallback %USERPROFILE%, then ".") + \Clipmos
 	// The allocator every string above was allocated with, kept so paths_destroy can free them.
 	allocator:        runtime.Allocator,
@@ -54,12 +56,13 @@ paths_at :: proc(data_dir, videos_root: string, allocator := context.allocator) 
 		audio_cache_dir = join_path(data_dir, "audio_cache", allocator),
 		clipboard_dir = join_path(data_dir, "clipboard", allocator),
 		shader_cache_dir = join_path(data_dir, "shader_cache", allocator),
+		logs_dir = join_path(data_dir, "logs", allocator),
+		tools_dir = join_path(data_dir, "bin", allocator),
 		videos_root = strings.clone(videos_root, allocator),
 		allocator = allocator,
 	}
 }
 
-// Frees every string of the Paths and clears them.
 paths_destroy :: proc(p: ^Paths) {
 	if p.allocator.procedure != nil {
 		delete(p.data_dir, p.allocator)
@@ -71,6 +74,8 @@ paths_destroy :: proc(p: ^Paths) {
 		delete(p.audio_cache_dir, p.allocator)
 		delete(p.clipboard_dir, p.allocator)
 		delete(p.shader_cache_dir, p.allocator)
+		delete(p.logs_dir, p.allocator)
+		delete(p.tools_dir, p.allocator)
 		delete(p.videos_root, p.allocator)
 	}
 	p^ = {}

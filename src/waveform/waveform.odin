@@ -84,8 +84,13 @@ The ffmpeg command line that writes the audio of `path` to stdout as mono 8 kHz 
 from its start. The slice and the two numbers in it are allocated with `allocator`.
 */
 @(private = "file")
-decode_argv :: proc(path: string, start_secs, length_secs: f64, allocator: runtime.Allocator) -> []string {
-	argv := process.ffmpeg_argv(process.tool_path(.Ffmpeg), allocator)
+decode_argv :: proc(
+	tools: ^process.Tools,
+	path: string,
+	start_secs, length_secs: f64,
+	allocator: runtime.Allocator,
+) -> []string {
+	argv := process.ffmpeg_argv(process.tool_path(tools, .Ffmpeg, allocator), allocator)
 	if length_secs > 0 {
 		append(&argv, "-ss", fmt.aprintf("%.3f", start_secs, allocator = allocator))
 		append(&argv, "-t", fmt.aprintf("%.3f", length_secs, allocator = allocator))
@@ -95,12 +100,13 @@ decode_argv :: proc(path: string, start_secs, length_secs: f64, allocator: runti
 }
 
 /*
-Decodes the audio of `path` (all of it when `length_secs` is 0, else that much from `start_secs`) with
-ffmpeg and returns its buckets, allocated with `allocator`, and how long the decoded audio lasts. Setting
-`cancel` from any thread kills ffmpeg. The command line is scratch from the temp allocator, and ffmpeg's
-output from context.allocator is freed before it returns.
+Decodes the audio of `path` (all of it when `length_secs` is 0, else that much from `start_secs`) with the
+ffmpeg `tools` resolves and returns its buckets, allocated with `allocator`, and how long the decoded audio
+lasts. Setting `cancel` from any thread kills ffmpeg. The command line is scratch from the temp allocator,
+and ffmpeg's output from context.allocator is freed before it returns.
 */
 decode :: proc(
+	tools: ^process.Tools,
 	path: string,
 	start_secs, length_secs: f64,
 	cancel: ^bool,
@@ -110,7 +116,7 @@ decode :: proc(
 	secs: f64,
 	status: Decode_Status,
 ) {
-	argv := decode_argv(path, start_secs, length_secs, context.temp_allocator)
+	argv := decode_argv(tools, path, start_secs, length_secs, context.temp_allocator)
 	result, err := process.run(argv, {timeout = DECODE_TIMEOUT, cancel = cancel}, context.allocator)
 	defer {
 		delete(result.stdout)

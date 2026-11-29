@@ -8,6 +8,9 @@ import "clipmos:process"
 // The name of the OBS profile and of the scene collection Clipmos sets up and launches OBS with.
 CLIPMOS_PROFILE :: "Clipmos"
 
+// OBS Studio's process image names: the 64- and the 32-bit build.
+OBS_PROCESS_NAMES :: [?]string{"obs64.exe", "obs32.exe"}
+
 /*
 Starts OBS minimised to the tray with its WebSocket server on `port`, without waiting for it, and with
 `use_clipmos_profile` in the Clipmos profile and scene collection (see launch_argv). OBS runs in its own bin
@@ -52,9 +55,13 @@ launch_argv :: proc(
 	return argv[:]
 }
 
-// Whether a lower-case process image name is OBS Studio's (64- or 32-bit build).
-is_obs_process :: proc(lower_name: string) -> bool {
-	return lower_name == "obs64.exe" || lower_name == "obs32.exe"
+// Whether a process image name is OBS Studio's, ignoring case.
+is_obs_process :: proc(name: string) -> bool {
+	names := OBS_PROCESS_NAMES
+	for obs_name in names {
+		if strings.equal_fold(name, obs_name) {return true}
+	}
+	return false
 }
 
 @(private, require_results)

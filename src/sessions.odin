@@ -15,7 +15,7 @@ import "clipmos:timeline"
 // The index in a.sessions of the current session, the one owning the playhead's part of the buffer
 // (events.session_at). The playhead is the remembered buffer position while previewing a clip. Without
 // footage there is no playhead and the newest session is current. -1 only when there are no sessions.
-services_current_session :: proc(a: ^App) -> int {
+sessions_current :: proc(a: ^App) -> int {
 	ms, ok := viewer_current_ms(a)
 	if !ok {return len(a.sessions) - 1}
 	return events.session_at(a.sessions[:], ms)
@@ -30,16 +30,16 @@ later event with it. Only segments lying entirely within a range are deleted (bu
 footage shared with a kept neighbour stays. A clip range with a bound inside a deleted range is cleared
 (E18), and the marked sessions are unmarked.
 */
-services_delete_sessions :: proc(a: ^App, ids: []string) {
+sessions_delete :: proc(a: ^App, ids: []string) {
 	if !a.services.recorder_running {return}
-	for run in services_session_runs(a, ids) {
+	for run in sessions_runs(a, ids) {
 		first, last := a.sessions[run[0]], a.sessions[run[1]]
 		start_ms, end_ms := first.start_ms, last.end_ms
 		events_end := end_ms
 		if run[1] == len(a.sessions) - 1 {events_end = max(i64)}
 		events.store_delete_range(&a.event_store, start_ms, events_end)
 		for session in a.sessions[run[0]:run[1] + 1] {
-			services_keep_session(a, session.id, false)
+			sessions_keep(a, session.id, false)
 		}
 		timeline.range_clear_if_touching(&a.buf.range, start_ms, events_end)
 		count := run[1] - run[0] + 1
@@ -47,12 +47,12 @@ services_delete_sessions :: proc(a: ^App, ids: []string) {
 		a.services.deletes_pending += 1
 		recorder.service_post(&a.services.recorder_service, recorder.Cmd_Delete_Range{start_ms, end_ms, title})
 	}
-	services_unmark_sessions(a)
+	sessions_unmark_all(a)
 	a.services.sessions_dirty = true
 }
 
 // Whether the session `id` is kept out of the rolling buffer.
-services_session_kept :: proc(a: ^App, id: string) -> bool {
+sessions_is_kept :: proc(a: ^App, id: string) -> bool {
 	for k in a.kept {
 		if k.id == id {return true}
 	}
@@ -64,14 +64,14 @@ Keeps the session `id` out of the rolling buffer, or releases it: its footage an
 by pruning and Clear Buffer and its footage leaves the rolling total, until it is released or deleted.
 Unknown sessions and unchanged states do nothing.
 */
-services_keep_session :: proc(a: ^App, id: string, keep: bool) {
+sessions_keep :: proc(a: ^App, id: string, keep: bool) {
 	for k, i in a.kept {
 		if k.id != id {continue}
 		if !keep {
 			delete(k.id)
 			ordered_remove(&a.kept, i)
 			log.infof("released kept session %s", id)
-			services_kept_changed(a)
+			sessions_kept_changed(a)
 		}
 		return
 	}
@@ -80,32 +80,32 @@ services_keep_session :: proc(a: ^App, id: string, keep: bool) {
 		if session.id != id {continue}
 		append(&a.kept, buffer.Kept{strings.clone(id), session.start_ms, session.end_ms})
 		log.infof("kept session %s (%s, %d s)", id, session.title, (session.end_ms - session.start_ms) / 1000)
-		services_kept_changed(a)
+		sessions_kept_changed(a)
 		return
 	}
 }
 
 // Saves the kept sessions and hands their ranges to the event store and the recorder.
 @(private = "file")
-services_kept_changed :: proc(a: ^App) {
+sessions_kept_changed :: proc(a: ^App) {
 	if !buffer.kept_save(a.kept[:], a.paths.kept_file) {
 		notify(a, .Error, "Could not save the kept sessions")
 	}
-	events.store_set_kept(&a.event_store, services_kept_spans(a))
+	events.store_set_kept(&a.event_store, sessions_kept_spans(a))
 	if a.services.recorder_running {
 		recorder.service_post(&a.services.recorder_service, recorder.Cmd_Set_Kept{a.kept[:]})
 	}
 }
 
 // The kept sessions' [start_ms, end_ms) spans, allocated with the temp allocator.
-services_kept_spans :: proc(a: ^App) -> [][2]i64 {
+sessions_kept_spans :: proc(a: ^App) -> [][2]i64 {
 	spans := make([][2]i64, len(a.kept), context.temp_allocator)
 	for k, i in a.kept {spans[i] = {k.start_ms, k.end_ms}}
 	return spans
 }
 
 // The rolling buffer's footage, kept sessions left out, and the kept footage's length.
-services_rolling_totals :: proc(a: ^App) -> (secs: f64, size: i64, kept_secs: f64) {
+sessions_rolling_totals :: proc(a: ^App) -> (secs: f64, size: i64, kept_secs: f64) {
 	snapshot := services_snapshot(a)
 	if snapshot == nil {return}
 	kept_size: i64
@@ -119,7 +119,7 @@ services_rolling_totals :: proc(a: ^App) -> (secs: f64, size: i64, kept_secs: f6
 The runs of adjacent sessions among `ids`, each as the first and last index into a.sessions, oldest
 first. Allocated with the temp allocator.
 */
-services_session_runs :: proc(a: ^App, ids: []string) -> [][2]int {
+sessions_runs :: proc(a: ^App, ids: []string) -> [][2]int {
 	runs := make([dynamic][2]int, context.temp_allocator)
 	for session, i in a.sessions {
 		if !slice.contains(ids, session.id) {continue}
@@ -136,8 +136,8 @@ services_session_runs :: proc(a: ^App, ids: []string) -> [][2]int {
 The confirmation text for deleting the sessions with the given ids: what it removes, counted with the
 same rule the recorder deletes by. Allocated with the temp allocator.
 */
-services_delete_sessions_prompt :: proc(a: ^App, ids: []string) -> string {
-	runs := services_session_runs(a, ids)
+sessions_delete_prompt :: proc(a: ^App, ids: []string) -> string {
+	runs := sessions_runs(a, ids)
 	sessions, count := 0, 0
 	secs: f64
 	for run in runs {
@@ -170,12 +170,12 @@ services_delete_sessions_prompt :: proc(a: ^App, ids: []string) -> string {
 }
 
 // Whether the session `id` is marked for a multi-session delete.
-services_session_marked :: proc(a: ^App, id: string) -> bool {
+sessions_is_marked :: proc(a: ^App, id: string) -> bool {
 	return slice.contains(a.buf.marked_sessions[:], id)
 }
 
 // Marks or unmarks the session `id`; the marks own their ids.
-services_mark_session :: proc(a: ^App, id: string, mark: bool) {
+sessions_mark :: proc(a: ^App, id: string, mark: bool) {
 	for marked, i in a.buf.marked_sessions {
 		if marked != id {continue}
 		if !mark {
@@ -188,13 +188,13 @@ services_mark_session :: proc(a: ^App, id: string, mark: bool) {
 }
 
 // Clears the marks; the array keeps its capacity.
-services_unmark_sessions :: proc(a: ^App) {
+sessions_unmark_all :: proc(a: ^App) {
 	for id in a.buf.marked_sessions {delete(id)}
 	clear(&a.buf.marked_sessions)
 }
 
 // Adds a bookmark at `ms` (buffer_action_ms). The bookmark carries the map CS2 reports now.
-services_add_bookmark :: proc(a: ^App, ms: i64) {
+sessions_add_bookmark :: proc(a: ^App, ms: i64) {
 	clock_buf: [16]u8
 	clock := timeline.format_clock(ms, clock_buf[:])
 	map_name := a.services.gsi_status.current_map
@@ -207,7 +207,7 @@ services_add_bookmark :: proc(a: ^App, ms: i64) {
 Rebuilds a.sessions from the events and the buffer span. The current session follows from the playhead,
 so nothing points into the old list.
 */
-services_rebuild_sessions :: proc(a: ^App, now: i64) {
+sessions_rebuild :: proc(a: ^App, now: i64) {
 	a.services.sessions_dirty = false
 	segments := services_segments(a)
 	has_buffer := len(segments) > 0
@@ -229,5 +229,5 @@ services_rebuild_sessions :: proc(a: ^App, now: i64) {
 			}
 		}
 	}
-	if moved {services_kept_changed(a)}
+	if moved {sessions_kept_changed(a)}
 }

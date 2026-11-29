@@ -3,7 +3,6 @@ package main
 import "base:runtime"
 import "core:fmt"
 import "core:log"
-import "core:thread"
 import "core:time"
 import "clipmos:buffer"
 import "clipmos:config"
@@ -11,7 +10,6 @@ import "clipmos:events"
 import "clipmos:games"
 import "clipmos:gsi"
 import "clipmos:montage"
-import "clipmos:process"
 import "clipmos:recorder"
 import "clipmos:timeline"
 import "cosmos:host"
@@ -45,9 +43,9 @@ debounce_due :: proc(d: ^Debounced, now: i64) -> bool {
 The background services and the UI thread's side of them: the recorder thread and the GSI server (started
 only when the app runs with services; headless tests run without them), the latest recorder snapshot and GSI
 status, the inbox batches drained each pass, the debounced saves of the JSON files, the clips refresh timer,
-and the CS2 GSI installer, which runs on a short thread of its own because finding Steam reads the registry
-and the disk. The installer runs once at startup when cs2.exe is watched (writing the cfg only when missing
-or stale) and again on every click of Install.
+and the CS2 GSI installer, which runs on a worker of its own because finding Steam reads the registry and
+the disk. The installer runs once at startup when cs2.exe is watched (writing the cfg only when missing or
+stale) and again on every click of Install.
 */
 Services :: struct {
 	waker:            host.Waker,
@@ -86,18 +84,23 @@ Gsi_Install_State :: enum {
 	Failed,
 }
 
-// The installer thread and the inbox its one result comes back through. `auto` marks the startup run,
+Gsi_Install_Worker :: Worker(Gsi_Install_Request, Gsi_Install_Result)
+
+// The installer's worker while a run goes, and what Clipmos knows of the cfg. `auto` marks the startup run,
 // which only writes a missing or stale cfg and stays quiet when there is nothing to do.
 Services_Install :: struct {
-	thread:  ^thread.Thread,
-	port:    int,
-	auto:    bool,
-	results: host.Inbox(Services_Install_Result),
-	state:   Gsi_Install_State,
+	worker: ^Gsi_Install_Worker,
+	auto:   bool,
+	state:  Gsi_Install_State,
+}
+
+Gsi_Install_Request :: struct {
+	port: int,
+	auto: bool,
 }
 
 // The installer's outcome and its toast text (owned).
-Services_Install_Result :: struct {
+Gsi_Install_Result :: struct {
 	message: string,
 	outcome: gsi.Ensure_Outcome,
 }
@@ -114,15 +117,20 @@ services_init :: proc(a: ^App) {
 	s.recorder_batch = make([dynamic]recorder.Message)
 	s.gsi_batch = make([dynamic]gsi.Message)
 	s.sessions_dirty = true
-	host.inbox_init(&s.install.results, s.waker)
 	a.sessions = make([dynamic]events.Session_Block)
 	a.clips = make([dynamic]buffer.Clip)
 	if !a.options.services {return}
 	onboarding_autodetect(a)
 	settings := services_recorder_settings(&a.config)
-	cache_file := a.paths.probe_cache_file
-	kept := a.kept[:]
-	s.recorder_running = recorder.service_start(&s.recorder_service, settings, cache_file, s.waker, {}, kept)
+	s.recorder_running = recorder.service_start(
+		&s.recorder_service,
+		settings,
+		a.paths.probe_cache_file,
+		&a.tools,
+		s.waker,
+		{},
+		a.kept[:],
+	)
 	if !s.recorder_running {
 		notify(a, .Error, "Could not start the recorder service")
 	}
@@ -149,12 +157,7 @@ services_destroy :: proc(a: ^App) {
 		recorder.service_stop(&s.recorder_service)
 		s.recorder_running = false
 	}
-	if s.install.thread != nil {
-		thread.join(s.install.thread)
-		thread.destroy(s.install.thread)
-		s.install.thread = nil
-	}
-	host.inbox_destroy(&s.install.results, services_install_result_destroy)
+	worker_destroy(s.install.worker)
 	obs_setup_destroy(a)
 	if a.event_store.changed {_ = events.store_save(&a.event_store)}
 	if a.montage.revision != s.montage_saved {_ = montage.montage_save(a.montage, a.paths.montage_file)}
@@ -200,11 +203,11 @@ services_poll :: proc(a: ^App) {
 	}
 	services_install_poll(a)
 
-	if s.sessions_dirty {services_rebuild_sessions(a, now)}
+	if s.sessions_dirty {sessions_rebuild(a, now)}
 	if now >= s.clips_at {
 		services_refresh_clips(a)
 		// Without footage the open session ends at the wall clock, so it moves with the clips poll.
-		if len(services_segments(a)) == 0 {services_rebuild_sessions(a, now)}
+		if len(services_segments(a)) == 0 {sessions_rebuild(a, now)}
 	}
 
 	if a.event_store.changed && !s.events_save.pending {debounce_touch(&s.events_save, now)}
@@ -355,12 +358,6 @@ services_refresh_clips :: proc(a: ^App) {
 	a.services.clips_at = services_now_ms(a) + SERVICES_CLIPS_EVERY_MS
 }
 
-services_open_folder :: proc(a: ^App, path: string) {
-	if err := process.start_detached([]string{"explorer.exe", path}, "", .Normal); err != .None {
-		notify(a, .Error, fmt.tprintf("Could not open %s", path))
-	}
-}
-
 // The buffer segments of the latest snapshot, oldest first; empty before the first snapshot.
 services_segments :: proc(a: ^App) -> []buffer.Segment {
 	snapshot := services_snapshot(a)
@@ -420,24 +417,29 @@ services_now_ms :: proc(a: ^App) -> i64 {
 }
 
 /*
-Writes the CS2 GSI cfg on a short thread (it searches the registry and Steam libraries) and toasts the
-result when it comes back: `auto`, the startup run, only writes a missing or stale cfg and stays quiet when
-there is nothing to do; otherwise the cfg is always written. A call while an install runs is ignored.
+Writes the CS2 GSI cfg on a worker (it searches the registry and Steam libraries) and toasts the result
+when it comes back: `auto`, the startup run, only writes a missing or stale cfg and stays quiet when there
+is nothing to do; otherwise the cfg is always written. A call while an install runs is ignored.
 */
 services_install_gsi :: proc(a: ^App, auto: bool) {
 	install := &a.services.install
-	if install.thread != nil {return}
-	install.port = a.config.gsi_port
-	install.auto = auto
-	install.thread = thread.create(services_install_run)
-	if install.thread == nil {
+	if install.worker != nil {return}
+	install.worker = worker_create(
+		Gsi_Install_Request,
+		Gsi_Install_Result,
+		services_install_run,
+		proc(_: ^Gsi_Install_Request) {},
+		services_install_result_destroy,
+		.Fifo,
+		a.services.waker,
+	)
+	if install.worker == nil {
 		notify(a, .Error, "Could not start the CS2 GSI installer")
 		return
 	}
+	install.auto = auto
 	install.state = .Running
-	install.thread.data = install
-	install.thread.init_context = context
-	thread.start(install.thread)
+	worker_submit(install.worker, Gsi_Install_Request{port = a.config.gsi_port, auto = auto})
 }
 
 @(private = "file")
@@ -498,14 +500,14 @@ services_snapshot_drop :: proc(a: ^App) {
 	a.services.snapshot = nil
 }
 
-// Toasts the installer's result and joins its thread, which has finished once it posted. A startup run
-// that found no CS2 or an up-to-date cfg is not toasted.
+// Toasts the installer's result and lets its worker go. A startup run that found no CS2 or an up-to-date
+// cfg is not toasted.
 @(private = "file")
 services_install_poll :: proc(a: ^App) {
 	install := &a.services.install
-	if !host.inbox_pending(&install.results) {return}
-	results := make([dynamic]Services_Install_Result, context.temp_allocator)
-	_ = host.inbox_take(&install.results, &results)
+	if install.worker == nil {return}
+	results := make([dynamic]Gsi_Install_Result, context.temp_allocator)
+	if !worker_take(install.worker, &results) {return}
 	for &result in results {
 		switch result.outcome {
 		case .No_Cs2:
@@ -519,35 +521,25 @@ services_install_poll :: proc(a: ^App) {
 		if !quiet {notify(a, .Error if result.outcome == .Failed else .Success, result.message)}
 		services_install_result_destroy(&result)
 	}
-	if install.thread != nil {
-		thread.join(install.thread)
-		thread.destroy(install.thread)
-		install.thread = nil
-	}
+	worker_destroy(install.worker)
+	install.worker = nil
 }
 
 @(private = "file")
-services_install_result_destroy :: proc(result: ^Services_Install_Result) {
+services_install_result_destroy :: proc(result: ^Gsi_Install_Result) {
 	delete(result.message)
 }
 
-// The installer thread: writes the cfg (or, for the startup run, ensures it) and posts what gsi found
-// with its message (the installed path or the error).
+// The installer's run: writes the cfg (or, for the startup run, ensures it) and posts what gsi found with
+// its message (the installed path or the error).
 @(private = "file")
-services_install_run :: proc(t: ^thread.Thread) {
-	install := (^Services_Install)(t.data)
-	// The thread gets its own scratch arena so it never shares the UI thread's temp allocator.
-	temp: runtime.Default_Temp_Allocator
-	runtime.default_temp_allocator_init(&temp, 64 * runtime.Kilobyte, runtime.heap_allocator())
-	defer runtime.default_temp_allocator_destroy(&temp)
-	context.temp_allocator = runtime.default_temp_allocator(&temp)
-
-	result: Services_Install_Result
-	if install.auto {
-		result.outcome, result.message = gsi.ensure_cs2_cfg(install.port)
+services_install_run :: proc(w: ^Gsi_Install_Worker, request: ^Gsi_Install_Request) {
+	result: Gsi_Install_Result
+	if request.auto {
+		result.outcome, result.message = gsi.ensure_cs2_cfg(request.port)
 	} else {
-		message, ok := gsi.install_cs2_cfg(install.port)
+		message, ok := gsi.install_cs2_cfg(request.port)
 		result = {message, .Installed if ok else .Failed}
 	}
-	if host.inbox_push(&install.results, result) != nil {services_install_result_destroy(&result)}
+	worker_post(w, result)
 }

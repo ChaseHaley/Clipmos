@@ -133,10 +133,11 @@ app_init :: proc(a: ^App, driver: render.Driver, options: App_Options) -> bool {
 	// keeps drawing at its new size.
 	platform.set_modal_loop_callback(&a.desktop, app_modal_tick, a)
 
+	process.tools_init(&a.tools, a.paths.tools_dir)
 	a.config = config.config_load(a.paths)
 	a.kept = make([dynamic]buffer.Kept)
 	buffer.kept_load(&a.kept, a.paths.kept_file)
-	events.store_load(&a.event_store, a.paths.events_file, services_kept_spans(a))
+	events.store_load(&a.event_store, a.paths.events_file, sessions_kept_spans(a))
 	events.store_migrate_kills(&a.event_store, i64(a.config.multikill_window_secs) * 1000)
 	montage.montage_init(&a.montage)
 	montage.montage_load(&a.montage, a.paths.montage_file)
@@ -291,6 +292,7 @@ app_destroy :: proc(a: ^App) {
 		config.config_destroy(&a.config)
 		a.loaded = false
 	}
+	process.tools_destroy(&a.tools)
 	if a.paths.data_dir != "" {config.paths_destroy(&a.paths)}
 	ui_destroy(a)
 	render.draw_list_destroy(&a.list)

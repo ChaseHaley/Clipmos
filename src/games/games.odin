@@ -8,7 +8,6 @@ import "core:slice"
 import "core:strings"
 import "core:unicode"
 import "core:unicode/utf8"
-import "clipmos:obs"
 
 // A common game the picker offers by name, with the executable auto-recording watches for.
 Preset :: struct {
@@ -57,18 +56,25 @@ IGNORED :: [?]string {
 }
 
 /*
-The running executables worth offering for the watched games: `running` without Clipmos, OBS, the
-Windows helpers in IGNORED, empty names and the games `watched_text` already lists, with case-insensitive
-duplicates dropped (the first spelling stays), sorted ignoring case. The names are borrowed from `running`;
-the slice is allocated with `allocator`.
+The running executables worth offering for the watched games: `running` without Clipmos, the Windows
+helpers in IGNORED, the names in `ignored` (OBS's, in the app), empty names and the games `watched_text`
+already lists, with case-insensitive duplicates dropped (the first spelling stays), sorted ignoring case. The
+names are borrowed from `running`; the slice is allocated with `allocator`.
 */
 @(require_results)
-running_choices :: proc(running: []string, watched_text: string, allocator: runtime.Allocator) -> []string {
-	ignored := IGNORED
+running_choices :: proc(
+	running: []string,
+	watched_text: string,
+	ignored: []string,
+	allocator: runtime.Allocator,
+) -> []string {
+	always_ignored := IGNORED
 	list := make([dynamic]string, 0, len(running), allocator)
 	outer: for name in running {
 		if name == "" || is_watched(watched_text, name) {continue}
-		if obs.is_obs_process(strings.to_lower(name, context.temp_allocator)) {continue}
+		for skip in always_ignored {
+			if strings.equal_fold(skip, name) {continue outer}
+		}
 		for skip in ignored {
 			if strings.equal_fold(skip, name) {continue outer}
 		}

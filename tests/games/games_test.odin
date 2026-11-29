@@ -28,7 +28,7 @@ running_choices_drop_clipmos_obs_and_windows_helpers :: proc(t: ^testing.T) {
 		"Discord.exe",
 		"cs2.exe",
 	}
-	choices := games.running_choices(running, "", context.allocator)
+	choices := games.running_choices(running, "", {"obs64.exe", "obs32.exe"}, context.allocator)
 	defer delete(choices)
 	expect_names(t, choices, {"cs2.exe", "Discord.exe"})
 }
@@ -36,7 +36,7 @@ running_choices_drop_clipmos_obs_and_windows_helpers :: proc(t: ^testing.T) {
 @(test)
 running_choices_dedupe_ignoring_case_and_sort_ignoring_case :: proc(t: ^testing.T) {
 	running := []string{"steam.exe", "Zed.exe", "Spotify.exe", "STEAM.EXE", "apex.exe", "steam.exe", "zed.exe"}
-	choices := games.running_choices(running, "", context.allocator)
+	choices := games.running_choices(running, "", nil, context.allocator)
 	defer delete(choices)
 	expect_names(t, choices, {"apex.exe", "Spotify.exe", "steam.exe", "Zed.exe"})
 }
@@ -44,7 +44,7 @@ running_choices_dedupe_ignoring_case_and_sort_ignoring_case :: proc(t: ^testing.
 @(test)
 running_choices_leave_out_games_already_watched :: proc(t: ^testing.T) {
 	running := []string{"cs2.exe", "RocketLeague.exe", "Discord.exe"}
-	choices := games.running_choices(running, " CS2.EXE ,rocketleague.exe,", context.allocator)
+	choices := games.running_choices(running, " CS2.EXE ,rocketleague.exe,", nil, context.allocator)
 	defer delete(choices)
 	expect_names(t, choices, {"Discord.exe"})
 }

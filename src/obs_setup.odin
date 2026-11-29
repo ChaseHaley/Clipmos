@@ -1,30 +1,29 @@
 package main
 
-import "base:runtime"
 import "core:fmt"
 import "core:strings"
-import "core:thread"
 import "clipmos:config"
 import "clipmos:obs"
-import "cosmos:host"
 
 /*
 The one-click OBS setup (Settings' Set Up OBS button, and the setup checklist): it turns on OBS's WebSocket
 server and, when asked, creates the dedicated Clipmos profile at a recording quality and its scene
 collection, then saves the WebSocket port and password into Clipmos's settings. It writes OBS's files only
-while OBS is closed. The work runs on a short thread of its own, since it scans the processes and asks DXGI
-and Windows about the graphics adapter and the monitor, and its one result comes back through `results`.
-`root` and `buffer_dir` are owned and only read by the thread while it runs.
+while OBS is closed. Each run has a worker of its own, since it scans the processes and asks DXGI and
+Windows about the graphics adapter and the monitor; the worker goes once its one result is taken.
 */
 Obs_Setup :: struct {
-	thread:       ^thread.Thread,
+	worker: ^Obs_Setup_Worker,
+}
+
+Obs_Setup_Worker :: Worker(Obs_Setup_Request, Obs_Setup_Result)
+
+// One setup run: OBS's settings folder `root` and the buffer folder, both owned.
+Obs_Setup_Request :: struct {
 	root:         string,
 	buffer_dir:   string,
 	with_profile: bool,
 	quality:      obs.Recording_Quality,
-	results:      host.Inbox(Obs_Setup_Result),
-	// Whether `results` was initialised (on the first run).
-	inbox_ready:  bool,
 }
 
 // What a setup run did. `message` is the toast text and `password` the WebSocket password, both owned;
@@ -52,67 +51,60 @@ OBS with the Clipmos profile and its quality) are saved into the settings, when 
 */
 obs_setup_run :: proc(a: ^App, with_profile: bool, quality: obs.Recording_Quality) {
 	setup := &a.obs_setup
-	if setup.thread != nil {return}
+	if setup.worker != nil {return}
 	root, found := obs.config_root()
 	if !found {
 		notify(a, .Error, "Could not find OBS's settings folder: APPDATA is not set")
 		return
 	}
-	if !setup.inbox_ready {
-		host.inbox_init(&setup.results, a.services.waker)
-		setup.inbox_ready = true
+	request := Obs_Setup_Request {
+		root         = root,
+		buffer_dir   = strings.clone(a.config.buffer_dir),
+		with_profile = with_profile,
+		quality      = quality,
 	}
-	delete(setup.root)
-	delete(setup.buffer_dir)
-	setup.root = root
-	setup.buffer_dir = strings.clone(a.config.buffer_dir)
-	setup.with_profile = with_profile
-	setup.quality = quality
-	setup.thread = thread.create(obs_setup_thread)
-	if setup.thread == nil {
+	setup.worker = worker_create(
+		Obs_Setup_Request,
+		Obs_Setup_Result,
+		obs_setup_work,
+		obs_setup_request_destroy,
+		obs_setup_result_destroy,
+		.Fifo,
+		a.services.waker,
+	)
+	if setup.worker == nil {
+		obs_setup_request_destroy(&request)
 		notify(a, .Error, "Could not start the OBS setup")
 		return
 	}
-	setup.thread.data = setup
-	setup.thread.init_context = context
-	thread.start(setup.thread)
+	worker_submit(setup.worker, request)
 }
 
 // Whether a setup run is still going, so a second click can be shown as unavailable.
 obs_setup_running :: proc(a: ^App) -> bool {
-	return a.obs_setup.thread != nil
+	return a.obs_setup.worker != nil
 }
 
-// Applies and toasts a finished setup run, and joins its thread, which has finished once it posted.
+// Applies and toasts a finished setup run, and lets its worker go.
 obs_setup_poll :: proc(a: ^App) {
 	setup := &a.obs_setup
-	if !setup.inbox_ready || !host.inbox_pending(&setup.results) {return}
+	if setup.worker == nil {return}
 	results := make([dynamic]Obs_Setup_Result, context.temp_allocator)
-	_ = host.inbox_take(&setup.results, &results)
+	if !worker_take(setup.worker, &results) {return}
 	for &result in results {
 		saved := !result.connect || obs_setup_save(a, result)
 		if saved {notify(a, result.ok ? Notice_Kind.Success : Notice_Kind.Error, result.message)}
 		obs_setup_result_destroy(&result)
 	}
-	if setup.thread != nil {
-		thread.join(setup.thread)
-		thread.destroy(setup.thread)
-		setup.thread = nil
-	}
+	worker_destroy(setup.worker)
+	setup.worker = nil
 	a.dirty = true
 }
 
-// Waits for a setup run still going and frees what the setup owns, including an untaken result.
+// Waits for a setup run still going and frees it, an untaken result included.
 obs_setup_destroy :: proc(a: ^App) {
-	setup := &a.obs_setup
-	if setup.thread != nil {
-		thread.join(setup.thread)
-		thread.destroy(setup.thread)
-	}
-	if setup.inbox_ready {host.inbox_destroy(&setup.results, obs_setup_result_destroy)}
-	delete(setup.root)
-	delete(setup.buffer_dir)
-	setup^ = {}
+	worker_destroy(a.obs_setup.worker)
+	a.obs_setup = {}
 }
 
 /*
@@ -137,23 +129,22 @@ obs_setup_save :: proc(a: ^App, result: Obs_Setup_Result) -> bool {
 }
 
 @(private = "file")
+obs_setup_request_destroy :: proc(request: ^Obs_Setup_Request) {
+	delete(request.root)
+	delete(request.buffer_dir)
+}
+
+@(private = "file")
 obs_setup_result_destroy :: proc(result: ^Obs_Setup_Result) {
 	delete(result.message)
 	delete(result.password)
 }
 
-// The setup thread: enables the WebSocket server, then sets up the profile when asked or when OBS never ran
-// (so a new user's first OBS start is already set up for Clipmos, wizard and all), and posts what happened.
-// Its strings are allocated with the starting thread's allocator.
+// The setup run, on its worker: enables the WebSocket server, then sets up the profile when asked or when OBS
+// never ran (so a new user's first OBS start is already set up for Clipmos, wizard and all), and posts what
+// happened.
 @(private = "file")
-obs_setup_thread :: proc(t: ^thread.Thread) {
-	setup := (^Obs_Setup)(t.data)
-	// The thread gets its own scratch arena so it never shares the UI thread's temp allocator.
-	temp: runtime.Default_Temp_Allocator
-	runtime.default_temp_allocator_init(&temp, 64 * runtime.Kilobyte, runtime.heap_allocator())
-	defer runtime.default_temp_allocator_destroy(&temp)
-	context.temp_allocator = runtime.default_temp_allocator(&temp)
-
+obs_setup_work :: proc(w: ^Obs_Setup_Worker, setup: ^Obs_Setup_Request) {
 	result: Obs_Setup_Result
 	with_profile := setup.with_profile || !obs.has_run(setup.root)
 	port, password, outcome, message := obs.enable_websocket(setup.root)
@@ -187,5 +178,5 @@ obs_setup_thread :: proc(t: ^thread.Thread) {
 			}
 		}
 	}
-	if host.inbox_push(&setup.results, result) != nil {obs_setup_result_destroy(&result)}
+	worker_post(w, result)
 }

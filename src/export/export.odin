@@ -136,10 +136,11 @@ Exports `req` as `out` asks: at its compression, and when it must stay under a s
 the compression's, whichever is smaller), as `plan` decides: the export as it would be without a size when
 that is expected to fit, else (or when it came out too big) re-encoded at the average bitrate that fits,
 in two passes for a compression with a size, and once more lower if the encoder overshot. An export whose
-video would fall under MIN_VIDEO_KBPS is refused. Blocks until done; `progress` and `cancel` may be nil.
-The Result's strings are allocated with `allocator`.
+video would fall under MIN_VIDEO_KBPS is refused. ffmpeg and ffprobe run as `tools` resolves them. Blocks
+until done; `progress` and `cancel` may be nil. The Result's strings are allocated with `allocator`.
 */
 run :: proc(
+	tools: ^process.Tools,
 	req: Request,
 	out: Output,
 	progress: Progress_Proc,
@@ -154,13 +155,13 @@ run :: proc(
 		return {failure = .Too_Long, secs = s.plan.secs, limit_bytes = limit, limit_is_output = s.limit_is_output}
 	}
 	if s.as_is {
-		r := render(req, {compression = s.base}, progress, user, cancel, allocator)
+		r := render(tools, req, {compression = s.base}, progress, user, cancel, allocator)
 		if r.failure != .None || limit <= 0 || r.saved.size <= limit {return r}
 		discard(&r, allocator)
 	}
 	fit := s.fit
 	for _ in 0 ..< 2 {
-		r := render(req, fit, progress, user, cancel, allocator)
+		r := render(tools, req, fit, progress, user, cancel, allocator)
 		if r.failure != .None || r.saved.size <= limit {return r}
 		// The encoder overshot: aim lower by as much, and a margin.
 		fit.video_kbps = int(f64(fit.video_kbps) * f64(limit) / f64(r.saved.size) * RETRY_MARGIN)

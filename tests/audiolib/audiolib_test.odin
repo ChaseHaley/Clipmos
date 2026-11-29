@@ -59,12 +59,15 @@ names_in :: proc(t: ^testing.T, dir: string) -> []string {
 // expected there; a run without it expects yt-dlp to find ffmpeg on PATH.
 @(test)
 youtube_argv_is_exact :: proc(t: ^testing.T) {
-	argv := audiolib.youtube_argv(`C:\cache\audio_cache`, "https://youtu.be/abc", ID)
+	tools: process.Tools
+	process.tools_init(&tools, "")
+	defer process.tools_destroy(&tools)
+	argv := audiolib.youtube_argv(&tools, `C:\cache\audio_cache`, "https://youtu.be/abc", ID)
 	defer audiolib.argv_destroy(argv)
 	expected := make([dynamic]string, context.temp_allocator)
 	append(
 		&expected,
-		process.tool_path(.Yt_Dlp),
+		process.tool_path(&tools, .Yt_Dlp, context.temp_allocator),
 		"-x",
 		"--audio-format",
 		"mp3",
@@ -72,7 +75,7 @@ youtube_argv_is_exact :: proc(t: ^testing.T) {
 		"--restrict-filenames",
 		"--newline",
 	)
-	ffmpeg := process.tool_path(.Ffmpeg)
+	ffmpeg := process.tool_path(&tools, .Ffmpeg, context.temp_allocator)
 	if strings.contains_any(ffmpeg, `\/`) {append(&expected, "--ffmpeg-location", os.dir(ffmpeg))}
 	append(&expected, "-o", `C:\cache\audio_cache\` + ID + "_%(title).60B.%(ext)s", "https://youtu.be/abc")
 	if !testing.expect_value(t, len(argv), len(expected)) {return}
@@ -273,7 +276,7 @@ import_youtube_rejects_non_http_urls :: proc(t: ^testing.T) {
 
 	urls := [?]string{"", "   ", "www.youtube.com/watch?v=x", "file:///C:/x.mp3"}
 	for url in urls {
-		item, message, ok := audiolib.import_youtube(cache, url, nil, nil, nil)
+		item, message, ok := audiolib.import_youtube(nil, cache, url, nil, nil, nil)
 		testing.expect(t, !ok, "only http(s) URLs are accepted")
 		testing.expect_value(t, message, "Please enter a valid http(s) YouTube URL")
 		testing.expect_value(t, item.serve_name, "")

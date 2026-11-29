@@ -169,34 +169,23 @@ ytdlp_install_reports_a_failed_download :: proc(t: ^testing.T) {
 	testing.expect_value(t, entry_count(t, bin), 0)
 }
 
-/*
-Points LOCALAPPDATA at a scratch folder, so process.tool_bin_dir is its Clipmos\bin, and checks that a
-yt-dlp appearing there is used only once the tools are resolved again. LOCALAPPDATA and the tool paths
-are put back before the test ends.
-*/
+// Tools over a scratch tools folder: a yt-dlp appearing there is used only once the tools are resolved again.
 @(test)
 ytdlp_locate_finds_a_download_after_refresh :: proc(t: ^testing.T) {
 	root := scratch_dir(t)
 	defer scratch_remove(root)
-	saved, had := os.lookup_env("LOCALAPPDATA", context.allocator)
-	defer delete(saved)
-	defer {
-		if had {_ = os.set_env("LOCALAPPDATA", saved)} else {_ = os.unset_env("LOCALAPPDATA")}
-		process.tool_refresh()
-	}
-	testing.expect_value(t, os.set_env("LOCALAPPDATA", root), nil)
-	process.tool_refresh()
-	bin, ok := process.tool_bin_dir(context.temp_allocator)
-	testing.expect(t, ok)
-	testing.expect_value(t, bin, in_dir(in_dir(root, "Clipmos"), "bin"))
-	before := audiolib.ytdlp_locate(bin)
+	bin := in_dir(root, "bin")
+	tools: process.Tools
+	process.tools_init(&tools, bin)
+	defer process.tools_destroy(&tools)
+	before := audiolib.ytdlp_locate(&tools)
 	testing.expect(t, before != .Managed)
 
 	testing.expect_value(t, os.make_directory_all(bin), nil)
 	exe := in_dir(bin, "yt-dlp.exe")
 	put_file(t, exe, FAKE_EXE)
-	testing.expect_value(t, audiolib.ytdlp_locate(bin), before)
-	process.tool_refresh()
-	testing.expect_value(t, process.tool_path(.Yt_Dlp), exe)
-	testing.expect_value(t, audiolib.ytdlp_locate(bin), audiolib.Ytdlp_Location.Managed)
+	testing.expect_value(t, audiolib.ytdlp_locate(&tools), before)
+	process.tools_refresh(&tools)
+	testing.expect_value(t, process.tool_path(&tools, .Yt_Dlp, context.temp_allocator), exe)
+	testing.expect_value(t, audiolib.ytdlp_locate(&tools), audiolib.Ytdlp_Location.Managed)
 }

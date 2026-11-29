@@ -11,6 +11,7 @@ import "core:strings"
 import "core:sync"
 import "core:time"
 import "clipmos:buffer"
+import "clipmos:process"
 
 // Stage weights relative to a re-encode, per second of output: stream copies and the audio-only
 // audio mix are much faster than encoding video.
@@ -33,6 +34,7 @@ mixed under the result. Blocks until done; the Result's strings are allocated wi
 */
 @(private)
 render :: proc(
+	tools: ^process.Tools,
 	req: Request,
 	e: Encode,
 	progress: Progress_Proc,
@@ -95,17 +97,17 @@ render :: proc(
 			stage := part_stage("Cutting", i, len(part_spans), scratch)
 			weight := spans_secs(spans) * COPY_WEIGHT
 			list := join(work_dir, fmt.aprintf("cut_%d.txt", i, allocator = scratch), scratch)
-			r = cut_copy(spans, prepared[i], list, stage, weight, &tracker, cancel, scratch)
+			r = cut_copy(tools, spans, prepared[i], list, stage, weight, &tracker, cancel, scratch)
 			if r.failure != .None {break}
 		}
 	} else {
-		r = encode_parts(req, part_spans, prepared, work_dir, e, &tracker, cancel, scratch)
+		r = encode_parts(tools, req, part_spans, prepared, work_dir, e, &tracker, cancel, scratch)
 	}
 	if r.failure == .None && joining {
-		r = join_parts(prepared, work_dir, stitched, output_secs, &tracker, cancel, scratch)
+		r = join_parts(tools, prepared, work_dir, stitched, output_secs, &tracker, cancel, scratch)
 	}
 	if r.failure == .None && mixing {
-		r = mix_audio(stitched, audio, output_secs, audio_kbps(e), out_path, &tracker, cancel, scratch)
+		r = mix_audio(tools, stitched, audio, output_secs, audio_kbps(e), out_path, &tracker, cancel, scratch)
 	}
 	return finish(r, out_path, now, allocator, scratch)
 }
@@ -150,6 +152,7 @@ inpoint/outpoint, so gaps between segments never shift the cut.
 */
 @(private, require_results)
 cut_copy :: proc(
+	tools: ^process.Tools,
 	spans: []buffer.Span,
 	out_path, list_path, stage: string,
 	weight: f64,
@@ -161,7 +164,7 @@ cut_copy :: proc(
 	defer tracker_end(tracker)
 	if len(spans) == 1 {
 		s := spans[0]
-		argv := clip_single_argv(s.segment.path, s.in_secs, s.length_secs, out_path, scratch)
+		argv := clip_single_argv(tools, s.segment.path, s.in_secs, s.length_secs, out_path, scratch)
 		return run_ffmpeg(argv, .Cut, tracker, cancel, scratch)
 	}
 	entries := make([]Concat_Entry, len(spans), scratch)
@@ -177,7 +180,7 @@ cut_copy :: proc(
 	if err := os.write_entire_file(list_path, concat_list_text(entries, scratch)); err != nil {
 		return file_failure(list_path, err)
 	}
-	return run_ffmpeg(concat_argv(list_path, out_path, scratch), .Cut, tracker, cancel, scratch)
+	return run_ffmpeg(concat_argv(tools, list_path, out_path, scratch), .Cut, tracker, cancel, scratch)
 }
 
 /*
@@ -188,6 +191,7 @@ without one, the compression's caps apply to the first source's picture and fram
 */
 @(private, require_results)
 encode_parts :: proc(
+	tools: ^process.Tools,
 	req: Request,
 	part_spans: [][]buffer.Span,
 	prepared: []string,
@@ -212,7 +216,7 @@ encode_parts :: proc(
 				streams, known = probed[span.segment.path]
 				if !known {
 					r: Result
-					streams, r = source_streams(span.segment.path, cancel)
+					streams, r = source_streams(tools, span.segment.path, cancel)
 					if r.failure != .None {return r}
 					probed[span.segment.path] = streams
 				}
@@ -251,12 +255,22 @@ encode_parts :: proc(
 				encode.pass = 1
 				first_stage := fmt.aprintf("%s, pass 1 of 2", stage, allocator = scratch)
 				first_weight := expected * FIRST_PASS_WEIGHT
-				r = encode_part(encode, prepared[i], first_stage, first_weight, expected, tracker, cancel, scratch)
+				r = encode_part(
+					tools,
+					encode,
+					prepared[i],
+					first_stage,
+					first_weight,
+					expected,
+					tracker,
+					cancel,
+					scratch,
+				)
 				if r.failure != .None {break}
 				encode.pass = 2
 				stage = fmt.aprintf("%s, pass 2 of 2", stage, allocator = scratch)
 			}
-			r = encode_part(encode, prepared[i], stage, expected, expected, tracker, cancel, scratch)
+			r = encode_part(tools, encode, prepared[i], stage, expected, expected, tracker, cancel, scratch)
 			if r.failure != .None {break}
 		}
 		if r.failure == .None || r.failure == .Cancelled {break}
@@ -268,6 +282,7 @@ encode_parts :: proc(
 // `expected_secs` of media.
 @(private, require_results)
 encode_part :: proc(
+	tools: ^process.Tools,
 	p: Part_Encode,
 	out_path, stage: string,
 	weight, expected_secs: f64,
@@ -277,12 +292,13 @@ encode_part :: proc(
 ) -> Result {
 	tracker_begin(tracker, stage, weight, expected_secs)
 	defer tracker_end(tracker)
-	return run_ffmpeg(part_encode_argv(p, out_path, scratch), .Encode, tracker, cancel, scratch)
+	return run_ffmpeg(part_encode_argv(tools, p, out_path, scratch), .Encode, tracker, cancel, scratch)
 }
 
 // Joins the prepared parts into `out_path` with a stream copy, through work_dir\concat.txt.
 @(private, require_results)
 join_parts :: proc(
+	tools: ^process.Tools,
 	prepared: []string,
 	work_dir, out_path: string,
 	output_secs: f64,
@@ -298,12 +314,13 @@ join_parts :: proc(
 	}
 	tracker_begin(tracker, "Joining parts", output_secs * CONCAT_WEIGHT, output_secs)
 	defer tracker_end(tracker)
-	return run_ffmpeg(concat_argv(list_path, out_path, scratch), .Join, tracker, cancel, scratch)
+	return run_ffmpeg(concat_argv(tools, list_path, out_path, scratch), .Join, tracker, cancel, scratch)
 }
 
 // Lays `audio` under the stitched video into `out_path`, the audio encoded at `kbps`.
 @(private, require_results)
 mix_audio :: proc(
+	tools: ^process.Tools,
 	stitched: string,
 	audio: []Audio_Clip,
 	output_secs: f64,
@@ -313,10 +330,10 @@ mix_audio :: proc(
 	cancel: ^bool,
 	scratch: runtime.Allocator,
 ) -> Result {
-	streams, r := source_streams(stitched, cancel)
+	streams, r := source_streams(tools, stitched, cancel)
 	if r.failure != .None {return r}
 	video_secs := streams.video_secs > 0 ? streams.video_secs : output_secs
-	argv := audio_mix_argv(stitched, audio, streams.has_audio, video_secs, kbps, out_path, scratch)
+	argv := audio_mix_argv(tools, stitched, audio, streams.has_audio, video_secs, kbps, out_path, scratch)
 	tracker_begin(tracker, "Mixing audio", output_secs * MIX_WEIGHT, video_secs)
 	defer tracker_end(tracker)
 	return run_ffmpeg(argv, .Mix, tracker, cancel, scratch)
@@ -324,8 +341,15 @@ mix_audio :: proc(
 
 // The streams of the file at `path`, probed now; a failure when ffprobe could not read it or was cancelled.
 @(private)
-source_streams :: proc(path: string, cancel: ^bool) -> (streams: buffer.Streams, r: Result) {
-	info, ok := buffer.probe(path, cancel)
+source_streams :: proc(
+	tools: ^process.Tools,
+	path: string,
+	cancel: ^bool,
+) -> (
+	streams: buffer.Streams,
+	r: Result,
+) {
+	info, ok := buffer.probe(tools, path, cancel)
 	switch {
 	case ok:
 		return info.streams, {}

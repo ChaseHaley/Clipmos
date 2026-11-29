@@ -7,6 +7,7 @@ package main
 
 import "core:math"
 import "clipmos:games"
+import "clipmos:obs"
 import "clipmos:process"
 import "cosmos:ui"
 
@@ -41,7 +42,9 @@ games_menu_open :: proc(a: ^App) {
 	}
 	m := &s.games_menu
 	m.running = names
-	m.choices = games.running_choices(names, field_text(&s.text[.Watched_Games]), context.allocator)
+	obs_names := obs.OBS_PROCESS_NAMES
+	watched := field_text(&s.text[.Watched_Games])
+	m.choices = games.running_choices(names, watched, obs_names[:], context.allocator)
 	m.open = true
 	focus_clear(a)
 	a.dirty = true

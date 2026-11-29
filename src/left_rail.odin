@@ -62,7 +62,7 @@ left_rail_init :: proc(a: ^App) {
 
 // Frees the session marks, which a.buf owns, and the sessions a question asks to delete.
 left_rail_destroy :: proc(a: ^App) {
-	services_unmark_sessions(a)
+	sessions_unmark_all(a)
 	delete(a.buf.marked_sessions)
 	a.buf.marked_sessions = nil
 	left_rail_delete_ids_free(&a.left_rail)
@@ -81,7 +81,7 @@ left_rail_answers :: proc(a: ^App) {
 	r := &a.left_rail
 	if _, accepted := confirm_answer(a, &r.clear_question); accepted {services_clear_buffer(a)}
 	if answered, accepted := confirm_answer(a, &r.delete_question); answered {
-		if accepted {services_delete_sessions(a, r.delete_ids)}
+		if accepted {sessions_delete(a, r.delete_ids)}
 		left_rail_delete_ids_free(r)
 	}
 }
@@ -138,7 +138,7 @@ left_rail_body :: proc(a: ^App, body: Rect) {
 
 	// The Full Buffer card sums the buffer; a click drops the session marks, as a plain click on a session
 	// card does, and fits the whole buffer. It never seeks. Kept sessions are not part of its total.
-	rolling_secs, _, kept_secs := services_rolling_totals(a)
+	rolling_secs, _, kept_secs := sessions_rolling_totals(a)
 	duration_buf, kept_buf: [32]u8
 	sub := timeline.format_duration(rolling_secs, duration_buf[:])
 	if kept_secs > 0 {sub = fmt.tprintf("%s · %s kept", sub, timeline.format_duration(kept_secs, kept_buf[:]))}
@@ -150,7 +150,7 @@ left_rail_body :: proc(a: ^App, body: Rect) {
 		tooltip     = buffer_action_tip(a, .Fit),
 	}
 	if left_rail_card(a, id_of("left_rail.full"), full, body, full_card) {
-		services_unmark_sessions(a)
+		sessions_unmark_all(a)
 		buffer_action_run(a, .Fit)
 	}
 	y += card_h
@@ -158,7 +158,7 @@ left_rail_body :: proc(a: ^App, body: Rect) {
 	// The session the playhead is in is current, like an outline's current section: it shows selected
 	// unless sessions are marked, and keeps its play mark either way. When it changes the list scrolls it
 	// into view.
-	current := services_current_session(a)
+	current := sessions_current(a)
 	reveal := current != a.left_rail.current_session
 	a.left_rail.current_session = current
 	marking := len(a.buf.marked_sessions) > 0
@@ -177,7 +177,7 @@ left_rail_body :: proc(a: ^App, body: Rect) {
 		inset := (dp(a, RAIL_CARD_PAD_Y) * 2 + dp(a, RAIL_LINE_BODY) - icon) / 2
 		trash := Rect{card.x + card.width - inset - icon, card.y + inset, icon, icon}
 		keep := Rect{trash.x - icon - dp(a, 2), trash.y, icon, icon}
-		kept := services_session_kept(a, session.id)
+		kept := sessions_is_kept(a, session.id)
 
 		secs := max(1, f64(session.end_ms - session.start_ms) / 1000)
 		session_buf: [32]u8
@@ -193,7 +193,7 @@ left_rail_body :: proc(a: ^App, body: Rect) {
 				" · Kept" if kept else "",
 			),
 			title_color   = pal.text,
-			selected      = services_session_marked(a, session.id) || (!marking && i == current),
+			selected      = sessions_is_marked(a, session.id) || (!marking && i == current),
 			de_emphasised = session.is_menu,
 			current       = i == current,
 			title_inset   = trash.x + trash.width - keep.x + inset,
@@ -210,12 +210,12 @@ left_rail_body :: proc(a: ^App, body: Rect) {
 		keep_tip := "Keep this session: never pruned or cleared and not counted in the rolling buffer"
 		if kept {keep_tip = "Kept: click to return this session to the rolling buffer"}
 		if icon_button(a, id_of("left_rail.session_keep", i), keep, .Shield_Check, keep_tip, true, .Ghost, kept) {
-			services_keep_session(a, session.id, !kept)
+			sessions_keep(a, session.id, !kept)
 		}
 		// The trash of a marked card deletes every marked session; any other deletes just its own.
 		ids := []string{session.id}
 		delete_tip := fmt.tprintf(`Delete session "%s"`, session.title)
-		if services_session_marked(a, session.id) && len(a.buf.marked_sessions) > 1 {
+		if sessions_is_marked(a, session.id) && len(a.buf.marked_sessions) > 1 {
 			ids = a.buf.marked_sessions[:]
 			delete_tip = fmt.tprintf("Delete the %d marked sessions", len(ids))
 		}
@@ -224,7 +224,7 @@ left_rail_body :: proc(a: ^App, body: Rect) {
 			a.left_rail.delete_ids = make([]string, len(ids))
 			for id, k in ids {a.left_rail.delete_ids[k] = strings.clone(id)}
 			label := "Delete Session" if len(ids) == 1 else "Delete Sessions"
-			prompt := services_delete_sessions_prompt(a, ids)
+			prompt := sessions_delete_prompt(a, ids)
 			a.left_rail.delete_question = confirm_open(a, prompt, label, destructive = true)
 		}
 	}
@@ -253,18 +253,18 @@ left_rail_session_click :: proc(a: ^App, i: int) {
 	switch {
 	case .Shift in a.ui.modifiers && 0 <= anchor && anchor < len(a.sessions):
 		for k in min(anchor, i) ..= max(anchor, i) {
-			services_mark_session(a, a.sessions[k].id, true)
+			sessions_mark(a, a.sessions[k].id, true)
 		}
 	case .Control in a.ui.modifiers:
 		if len(a.buf.marked_sessions) == 0 {
-			if current := services_current_session(a); current >= 0 {
-				services_mark_session(a, a.sessions[current].id, true)
+			if current := sessions_current(a); current >= 0 {
+				sessions_mark(a, a.sessions[current].id, true)
 			}
 		}
-		services_mark_session(a, session.id, !services_session_marked(a, session.id))
+		sessions_mark(a, session.id, !sessions_is_marked(a, session.id))
 		a.left_rail.session_anchor = i
 	case:
-		services_unmark_sessions(a)
+		sessions_unmark_all(a)
 		viewer_seek_ms(a, session.start_ms)
 		timeline_fit_span(a, session.start_ms, session.end_ms)
 		a.left_rail.session_anchor = i

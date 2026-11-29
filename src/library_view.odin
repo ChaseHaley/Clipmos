@@ -117,9 +117,9 @@ library_job_done :: proc(a: ^App, done: Jobs_Done) {
 			notify(a, failure, done.message)
 			return
 		}
-		process.tool_refresh()
+		process.tools_refresh(&a.tools)
 		notify(a, .Success, "yt-dlp is ready")
-		if location, _, _ := library_ytdlp(); location != .Missing {
+		if audiolib.ytdlp_locate(&a.tools) != .Missing {
 			lib.offer = .None
 			library_youtube_start(a)
 		}
@@ -231,14 +231,8 @@ library_youtube_start :: proc(a: ^App) {
 		notify(a, .Error, "Please enter a valid YouTube video URL")
 		return
 	}
-	location, _, has_bin := library_ytdlp()
-	if location == .Missing {
-		// Without LOCALAPPDATA there is nowhere to download it to.
-		if has_bin {
-			lib.offer = .Download_Ytdlp
-		} else {
-			notify(a, .Error, "YouTube import needs yt-dlp; it is not on PATH")
-		}
+	if audiolib.ytdlp_locate(&a.tools) == .Missing {
+		lib.offer = .Download_Ytdlp
 		return
 	}
 	lib.offer = .None
@@ -253,23 +247,15 @@ is left to whoever installed it; the toast already shows the error.
 @(private = "file")
 library_youtube_failed :: proc(a: ^App) {
 	lib := &a.editor.library
-	location, _, has_bin := library_ytdlp()
+	location := audiolib.ytdlp_locate(&a.tools)
 	lib.offer = .None
 	switch location {
 	case .Managed:
 		lib.offer = .Update_Ytdlp
 	case .Missing:
-		if has_bin {lib.offer = .Download_Ytdlp}
+		lib.offer = .Download_Ytdlp
 	case .Other:
 	}
-}
-
-// Where the yt-dlp an import would run is, and the tools folder a download goes to, allocated with
-// context.temp_allocator; has_bin is false when there is no such folder.
-@(private = "file")
-library_ytdlp :: proc() -> (location: audiolib.Ytdlp_Location, bin: string, has_bin: bool) {
-	bin, has_bin = process.tool_bin_dir(context.temp_allocator)
-	return audiolib.ytdlp_locate(bin), bin, has_bin
 }
 
 // The offer under the YouTube row: why, and the button that downloads or updates yt-dlp on the jobs thread.
@@ -287,9 +273,7 @@ library_offer_draw :: proc(a: ^App, r: Rect) {
 	note := "YouTube import needs yt-dlp" if download else "yt-dlp may be out of date"
 	text(a, row, note, .Small, pal.muted)
 	if !button(a, id_of("library.ytdlp"), button_rect, label, kind, glyph, enabled = !jobs_busy(a)) {return}
-	bin, has_bin := process.tool_bin_dir(context.temp_allocator)
-	if !has_bin {return}
-	if download {jobs_install_ytdlp(a, bin)} else {jobs_update_ytdlp(a, bin)}
+	if download {jobs_install_ytdlp(a)} else {jobs_update_ytdlp(a)}
 }
 
 // The running YouTube import or yt-dlp download or update: its progress bar and stage, and Cancel.

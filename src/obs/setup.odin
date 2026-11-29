@@ -102,33 +102,29 @@ ENCODER_X264 :: "obs_x264"
 @(private = "file")
 EDD_GET_DEVICE_INTERFACE_NAME :: 0x00000001
 
-// The source names in the Clipmos scene collection.
-@(private = "file")
-DISPLAY_SOURCE_NAME :: "Display Capture"
-
 /*
-The Clipmos scene collection, in OBS's scene collection format, with @MONITOR_ID@ for the Display
-Capture monitor id (a JSON string) and @WIDTH@ and @HEIGHT@ for the canvas size; fmt cannot fill it,
-since it reads the JSON's braces as its own. One scene, "Clipmos", holds a Display Capture
-(monitor_capture, which CS2's Trusted Mode allows where Game Capture is blocked) scaled to fit the
-canvas; Desktop Audio and Mic are the collection's global audio devices on the
-system's default devices.
+The Clipmos scene collection, in OBS's scene collection format, with @NAME@ for its name and its scene's
+(CLIPMOS_PROFILE), @MONITOR_ID@ for the Display Capture monitor id (a JSON string) and @WIDTH@ and @HEIGHT@
+for the canvas size; fmt cannot fill it, since it reads the JSON's braces as its own. The one scene holds a
+Display Capture (monitor_capture, which CS2's Trusted Mode allows where Game Capture is blocked) scaled to
+fit the canvas; Desktop Audio and Mic are the collection's global audio devices on the system's default
+devices.
 */
 @(private = "file")
 COLLECTION_TEMPLATE :: `{
-    "name": "Clipmos",
-    "current_scene": "Clipmos",
-    "current_program_scene": "Clipmos",
+    "name": "@NAME@",
+    "current_scene": "@NAME@",
+    "current_program_scene": "@NAME@",
     "current_transition": "Fade",
     "transition_duration": 300,
     "scene_order": [
         {
-            "name": "Clipmos"
+            "name": "@NAME@"
         }
     ],
     "sources": [
         {
-            "name": "Clipmos",
+            "name": "@NAME@",
             "id": "scene",
             "versioned_id": "scene",
             "settings": {
@@ -194,9 +190,10 @@ COLLECTION_TEMPLATE :: `{
 }
 `
 
-// Whether obs64.exe or obs32.exe runs; a failed process scan counts as not running.
+// Whether OBS runs; a failed process scan counts as not running.
 obs_running :: proc() -> bool {
-	_, found := process.any_running([]string{"obs64.exe", "obs32.exe"})
+	names := OBS_PROCESS_NAMES
+	_, found := process.any_running(names[:])
 	return found
 }
 
@@ -347,7 +344,8 @@ scene_collection_json :: proc(settings: Profile_Settings, allocator := context.a
 	monitor_id, _ := json.marshal(settings.monitor_id, {}, context.temp_allocator)
 	width := fmt.tprintf("%d", settings.width)
 	height := fmt.tprintf("%d", settings.height)
-	text, _ := strings.replace_all(COLLECTION_TEMPLATE, "@WIDTH@", width, context.temp_allocator)
+	text, _ := strings.replace_all(COLLECTION_TEMPLATE, "@NAME@", CLIPMOS_PROFILE, context.temp_allocator)
+	text, _ = strings.replace_all(text, "@WIDTH@", width, context.temp_allocator)
 	text, _ = strings.replace_all(text, "@HEIGHT@", height, context.temp_allocator)
 	// The template always holds the monitor placeholder, so this replacement allocates the result.
 	text, _ = strings.replace_all(text, "@MONITOR_ID@", string(monitor_id), allocator)

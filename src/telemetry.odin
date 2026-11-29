@@ -75,16 +75,15 @@ foreign kernel32 {
 }
 
 /*
-Opens today's log file in `paths.data_dir`\logs (deleting logs past TELEMETRY_KEEP_DAYS) and returns a logger
+Opens today's log file in `paths.logs_dir` (deleting logs past TELEMETRY_KEEP_DAYS) and returns a logger
 writing there, and to the console when `console` is set; installs the crash filter. Without a file (the
 folder cannot be made) it logs to the console only.
 */
 telemetry_logger :: proc(paths: config.Paths, console: bool) -> log.Logger {
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
-	dir := strings.concatenate({paths.data_dir, `\logs`}, context.temp_allocator)
-	_ = os.make_directory_all(dir)
-	telemetry_prune_logs(dir)
-	name := fmt.tprintf(`%s\clipmos-%s.log`, dir, telemetry_date(time.now()))
+	_ = os.make_directory_all(paths.logs_dir)
+	telemetry_prune_logs(paths.logs_dir)
+	name := fmt.tprintf(`%s\clipmos-%s.log`, paths.logs_dir, telemetry_date(time.now()))
 	// Unbuffered, so every line is on disk at once, as it must be for a crash or a reader with the file open.
 	file, err := os.open(name, {.Write, .Create, .Append, .Unbuffered_IO})
 	sync.mutex_lock(&log_sink.mutex)

@@ -1,6 +1,7 @@
 package main
 
 import "core:fmt"
+import "cosmos:platform"
 import "cosmos:ui"
 import "clipmos:events"
 import "clipmos:montage"
@@ -228,7 +229,9 @@ right_rail_lists :: proc(a: ^App, r: Rect) {
 	line_h(a, footer.x, footer.x + footer.width, footer.y, pal.border)
 	button_r := rect_inset(footer, dp(a, RAIL_FOOTER_PAD_X), dp(a, RAIL_FOOTER_PAD_Y))
 	if button(a, id_of("right_rail.open_clips"), button_r, "Open Clips Folder", .Normal, .Folder) {
-		services_open_folder(a, a.config.clips_dir)
+		if !platform.open_path(a.config.clips_dir) {
+			notify(a, .Error, fmt.tprintf("Could not open %s", a.config.clips_dir))
+		}
 	}
 }
 
