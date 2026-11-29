@@ -54,7 +54,7 @@ Profile_Settings :: struct {
 
 // How well the Clipmos profile records, against how much disk its rolling buffer takes. High is the
 // default; the others trade detail in fast motion for smaller files.
-Recording_Quality :: enum u8 {
+Recording_Quality :: enum {
 	High,
 	Balanced,
 	Compact,

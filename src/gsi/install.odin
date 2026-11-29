@@ -3,8 +3,7 @@ package gsi
 import "core:fmt"
 import "core:os"
 import "core:strings"
-import win "core:sys/windows"
-import "clipmos:winreg"
+import "clipmos:steam"
 
 // The file name Clipmos installs, and the prototype's leftover that posts to the same port.
 CFG_FILE_NAME :: "gamestate_integration_clipmos.cfg"
@@ -24,10 +23,6 @@ FALLBACK_CFG_DIRS :: [?]string {
 	`D:\SteamLibrary\steamapps\common\Counter-Strike Global Offensive\game\csgo\cfg`,
 	`E:\SteamLibrary\steamapps\common\Counter-Strike Global Offensive\game\csgo\cfg`,
 }
-
-// Default Steam install folders, tried after the registry ones.
-@(private)
-DEFAULT_STEAM_ROOTS :: [?]string{`C:\Program Files (x86)\Steam`, `C:\Program Files\Steam`}
 
 // The exact cfg text CS2 reads at launch: LF line endings, 4-space indents, trailing newline.
 cfg_file_contents :: proc(port: int, allocator := context.allocator) -> string {
@@ -57,19 +52,13 @@ cfg_file_contents :: proc(port: int, allocator := context.allocator) -> string {
 
 // Every cfg folder candidate, in the order they are tried and de-duplicated case-insensitively: for each
 // Steam root, its libraries that have CS2 (file order), its other libraries, then the root itself; then
-// the prototype's hard-coded folders. Strings are allocated with `allocator`; free with
-// candidates_destroy.
+// the prototype's hard-coded folders. The list and its strings are allocated with `allocator`.
 cfg_dir_candidates :: proc(steam_roots: []string, allocator := context.allocator) -> [dynamic]string {
 	candidates := make([dynamic]string, allocator)
 	for root in steam_roots {
-		normal := normalize_dir(root)
+		normal := steam.normalize_dir(root)
 		if normal == "" {continue}
-		vdf_path := strings.concatenate({normal, `\steamapps\libraryfolders.vdf`}, context.temp_allocator)
-		text, read_err := os.read_entire_file(vdf_path, context.temp_allocator)
-		libraries: [dynamic]Library
-		if read_err == nil {
-			libraries, _ = parse_library_folders(string(text), context.temp_allocator)
-		}
+		libraries := steam.library_folders(normal, context.temp_allocator)
 		for want_cs2 in ([2]bool{true, false}) {
 			for library in libraries {
 				if library.has_cs2 == want_cs2 {add_candidate(&candidates, library.path)}
@@ -81,12 +70,6 @@ cfg_dir_candidates :: proc(steam_roots: []string, allocator := context.allocator
 		add_unique(&candidates, dir)
 	}
 	return candidates
-}
-
-candidates_destroy :: proc(candidates: ^[dynamic]string) {
-	for c in candidates {delete(c, candidates.allocator)}
-	delete(candidates^)
-	candidates^ = nil
 }
 
 // The first candidate cfg folder that exists (see cfg_dir_candidates). Only reads the file system under the
@@ -102,37 +85,11 @@ find_cs2_cfg_dir :: proc(steam_roots: []string, allocator := context.allocator) 
 	return "", false
 }
 
-// Steam install folders: the registry's (HKCU SteamPath, HKLM WOW6432Node and native InstallPath, with
-// `/` turned into `\`) then the default folders, de-duplicated case-insensitively. Strings are allocated
-// with `allocator`; free with candidates_destroy.
-steam_roots :: proc(allocator := context.allocator) -> [dynamic]string {
-	roots := make([dynamic]string, allocator)
-	Registry_Value :: struct {
-		key:     win.HKEY,
-		sub_key: string,
-		value:   string,
-	}
-	values := [?]Registry_Value {
-		{win.HKEY_CURRENT_USER, `Software\Valve\Steam`, "SteamPath"},
-		{win.HKEY_LOCAL_MACHINE, `SOFTWARE\WOW6432Node\Valve\Steam`, "InstallPath"},
-		{win.HKEY_LOCAL_MACHINE, `SOFTWARE\Valve\Steam`, "InstallPath"},
-	}
-	for v in values {
-		if text, ok := winreg.read_string(v.key, v.sub_key, v.value, context.temp_allocator); ok {
-			add_unique(&roots, normalize_dir(text))
-		}
-	}
-	for root in DEFAULT_STEAM_ROOTS {
-		add_unique(&roots, root)
-	}
-	return roots
-}
-
 // Writes the Clipmos cfg into the CS2 cfg folder found from Steam. `message` is the status text for the UI
 // (the installed path, or the prototype's error strings), allocated with `allocator`.
 @(require_results)
 install_cs2_cfg :: proc(port: int, allocator := context.allocator) -> (message: string, ok: bool) {
-	roots := steam_roots(context.temp_allocator)
+	roots := steam.roots(context.temp_allocator)
 	dir, found := find_cs2_cfg_dir(roots[:], context.temp_allocator)
 	if !found {
 		return strings.clone(NO_CFG_DIR_MESSAGE, allocator), false
@@ -152,7 +109,7 @@ install_cs2_cfg_into :: proc(
 	message: string,
 	ok: bool,
 ) {
-	dir := normalize_dir(cfg_dir)
+	dir := steam.normalize_dir(cfg_dir)
 	path := strings.concatenate({dir, `\`, CFG_FILE_NAME}, context.temp_allocator)
 	contents := cfg_file_contents(port, context.temp_allocator)
 	if err := os.write_entire_file(path, contents); err != nil {
@@ -182,18 +139,10 @@ install_cs2_cfg_into :: proc(
 		true
 }
 
-// A folder path with `/` turned into `\` and trailing separators and surrounding spaces removed, allocated
-// with the temp allocator.
-@(private)
-normalize_dir :: proc(path: string) -> string {
-	replaced, _ := strings.replace_all(strings.trim_space(path), "/", `\`, context.temp_allocator)
-	return strings.trim_right(replaced, `\`)
-}
-
 @(private)
 add_candidate :: proc(candidates: ^[dynamic]string, library: string) {
 	dir := strings.concatenate(
-		{normalize_dir(library), `\`, CS2_CFG_SUBPATH},
+		{steam.normalize_dir(library), `\`, CS2_CFG_SUBPATH},
 		context.temp_allocator,
 	)
 	add_unique(candidates, dir)

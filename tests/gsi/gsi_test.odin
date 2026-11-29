@@ -10,6 +10,7 @@ import "core:time"
 import "cosmos:host"
 import "clipmos:events"
 import "clipmos:gsi"
+import "clipmos:steam"
 
 // The detector tests replay the sample payloads of spec-gsi section 8 with injected timestamps and a 12 s
 // window. The server tests talk to a real server on a loopback port the system picks; the install tests
@@ -599,15 +600,14 @@ vdf_prefers_cs2_library :: proc(t: ^testing.T) {
 	text, _ := strings.replace_all(LIBRARY_FOLDERS, "@root@", escape_vdf(root), context.temp_allocator)
 	text, _ = strings.replace_all(text, "@lib@", escape_vdf(lib), context.temp_allocator)
 
-	libraries, parsed := gsi.parse_library_folders(text)
-	defer gsi.libraries_destroy(&libraries)
+	libraries, parsed := steam.parse_library_folders(text, context.temp_allocator)
 	if testing.expect(t, parsed) && testing.expect_value(t, len(libraries), 2) {
 		testing.expect_value(t, libraries[0].path, root)
 		testing.expect_value(t, libraries[0].has_cs2, false)
 		testing.expect_value(t, libraries[1].path, lib)
 		testing.expect_value(t, libraries[1].has_cs2, true)
 	}
-	_, broken := gsi.parse_library_folders(`"libraryfolders" { "0" { "path" "x" `)
+	_, broken := steam.parse_library_folders(`"libraryfolders" { "0" { "path" "x" `, context.temp_allocator)
 	testing.expect(t, !broken)
 
 	vdf_path := strings.concatenate({root, `\steamapps\libraryfolders.vdf`}, context.temp_allocator)
@@ -616,8 +616,7 @@ vdf_prefers_cs2_library :: proc(t: ^testing.T) {
 	// Forward slashes and a trailing separator, as the registry's SteamPath has them.
 	slashed, _ := strings.replace_all(root, `\`, "/", context.temp_allocator)
 	roots := []string{strings.concatenate({slashed, "/"}, context.temp_allocator)}
-	candidates := gsi.cfg_dir_candidates(roots)
-	defer gsi.candidates_destroy(&candidates)
+	candidates := gsi.cfg_dir_candidates(roots, context.temp_allocator)
 	if testing.expect_value(t, len(candidates), 6) {
 		testing.expect_value(t, candidates[0], lib_cfg)
 		testing.expect_value(t, candidates[1], root_cfg)

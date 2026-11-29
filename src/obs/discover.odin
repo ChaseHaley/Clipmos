@@ -18,6 +18,8 @@ OBS_EXE_SUBPATH :: `\bin\64bit\obs64.exe`
 OBS_STEAM_SUBPATH :: `\steamapps\common\OBS Studio`
 @(private)
 OBS_PROGRAM_SUBPATH :: `\obs-studio`
+// Where the OBS installer puts obs64.exe by default.
+DEFAULT_EXE_PATH :: `C:\Program Files` + OBS_PROGRAM_SUBPATH + OBS_EXE_SUBPATH
 // The uninstall entry's key name and the start of its display name.
 @(private)
 OBS_UNINSTALL_NAME :: "OBS Studio"

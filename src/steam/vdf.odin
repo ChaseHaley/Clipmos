@@ -1,4 +1,4 @@
-package gsi
+package steam
 
 import "base:runtime"
 import "core:strings"
@@ -11,8 +11,8 @@ Library :: struct {
 
 // Parses the text of a Steam `libraryfolders.vdf` (Valve KeyValues) into its libraries, in file order.
 // Each child block of the root contributes its unescaped "path" and whether its "apps" block has key
-// "730"; children without a path are skipped. Returns ok = false (and nothing) on malformed text. Paths are
-// allocated with `allocator`; free them with libraries_destroy.
+// "730"; children without a path are skipped. Returns ok = false (and nothing) on malformed text. The list
+// and its paths are allocated with `allocator`.
 @(require_results)
 parse_library_folders :: proc(
 	text: string,
@@ -30,6 +30,7 @@ parse_library_folders :: proc(
 	return libraries, true
 }
 
+@(private = "file")
 libraries_destroy :: proc(libraries: ^[dynamic]Library) {
 	for library in libraries {delete(library.path, libraries.allocator)}
 	delete(libraries^)

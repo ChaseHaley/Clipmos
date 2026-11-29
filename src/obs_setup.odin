@@ -6,7 +6,6 @@ import "core:strings"
 import "core:thread"
 import "clipmos:config"
 import "clipmos:obs"
-import "clipmos:recorder"
 import "cosmos:host"
 
 /*
@@ -41,20 +40,9 @@ Obs_Setup_Result :: struct {
 	quality:  obs.Recording_Quality,
 }
 
-// config.Config.obs_recording_quality's name for each recording quality.
-RECORDING_QUALITY_NAMES := [obs.Recording_Quality]string {
-	.High     = config.QUALITY_HIGH,
-	.Balanced = config.QUALITY_BALANCED,
-	.Compact  = config.QUALITY_COMPACT,
-}
-
-// The recording quality a config.Config.obs_recording_quality name stands for; High for any other name.
-recording_quality_from_name :: proc(name: string) -> obs.Recording_Quality {
-	for quality_name, quality in RECORDING_QUALITY_NAMES {
-		if name == quality_name {return quality}
-	}
-	return .High
-}
+// The toast when OBS runs, which rewrites its files when it exits.
+@(private = "file")
+OBS_SETUP_CLOSE_TEXT :: "Close OBS, then click Set Up OBS again."
 
 /*
 Starts the one-click OBS setup unless a run is still going: it enables OBS's WebSocket server and, with
@@ -129,9 +117,8 @@ obs_setup_destroy :: proc(a: ^App) {
 
 /*
 Saves the WebSocket port and password a setup run found, and after a profile setup that OBS is launched
-with the Clipmos profile and the quality it was set up with, into the settings; the recorder gets the new
-settings, and an open settings panel's draft shows them all. False after a failed save, which is toasted
-here.
+with the Clipmos profile and the quality it was set up with, into the settings. False after a failed save,
+which is toasted here.
 */
 @(private = "file")
 obs_setup_save :: proc(a: ^App, result: Obs_Setup_Result) -> bool {
@@ -140,24 +127,11 @@ obs_setup_save :: proc(a: ^App, result: Obs_Setup_Result) -> bool {
 	c.obs_password = result.password
 	if result.profile {
 		c.use_clipmos_obs_profile = true
-		c.obs_recording_quality = RECORDING_QUALITY_NAMES[result.quality]
+		c.obs_recording_quality = result.quality
 	}
-	if message, ok := config.config_save(c, a.paths); !ok {
+	if message, ok := services_apply_config(a, c); !ok {
 		notify(a, .Error, fmt.tprintf("OBS is set up, but saving its settings failed: %s", message))
 		return false
-	}
-	config.config_destroy(&a.config)
-	a.config = config.config_clone(c)
-	if a.recorder_running {
-		recorder.service_post(&a.recorder_service, recorder.Cmd_Config{config = a.config})
-	}
-	if a.settings.open {
-		field_set(&a.settings.obs_port, fmt.tprintf("%d", result.port))
-		field_set(&a.settings.obs_password, result.password)
-		if result.profile {
-			a.settings.obs_profile = true
-			a.settings.obs_quality = result.quality
-		}
 	}
 	return true
 }
@@ -185,7 +159,7 @@ obs_setup_thread :: proc(t: ^thread.Thread) {
 	port, password, outcome, message := obs.enable_websocket(setup.root)
 	switch outcome {
 	case .Obs_Running:
-		result.message = strings.clone("Close OBS, then click Set Up OBS again.")
+		result.message = strings.clone(OBS_SETUP_CLOSE_TEXT)
 	case .Failed:
 		result.message = strings.clone(message)
 	case .Changed, .Unchanged:
@@ -202,7 +176,7 @@ obs_setup_thread :: proc(t: ^thread.Thread) {
 			switch profile_outcome {
 			case .Obs_Running:
 				result.ok = false
-				result.message = strings.clone("Close OBS, then click Set Up OBS again.")
+				result.message = strings.clone(OBS_SETUP_CLOSE_TEXT)
 			case .Failed:
 				result.ok = false
 				result.message = strings.clone(profile_message)

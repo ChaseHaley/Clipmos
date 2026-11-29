@@ -139,7 +139,7 @@ run :: proc(t: ^testing.T, root: string, mode: Delete_Mode) {
 	a.services.sessions_dirty = true
 	app.services_refresh(a)
 	have_buffer :: proc(a: ^app.App) -> bool {
-		return a.has_snapshot && len(a.snapshot.buffer.segments) == SEGMENTS && len(a.sessions) == 3
+		return app.services_snapshot(a) != nil && len(app.services_snapshot(a).buffer.segments) == SEGMENTS && len(a.sessions) == 3
 	}
 	// The first scan runs ffprobe on every dummy file (it fails, and the file times are used), which takes
 	// a while, so the wait is generous.
@@ -229,8 +229,8 @@ expect_events :: proc(t: ^testing.T, a: ^app.App, gone_ranges: [][2]i64, loc := 
 @(private = "file")
 expect_segments :: proc(t: ^testing.T, a: ^app.App, want: []int, loc := #caller_location) {
 	have := make([dynamic]int, context.temp_allocator)
-	if a.has_snapshot {
-		for segment in a.snapshot.buffer.segments {
+	if app.services_snapshot(a) != nil {
+		for segment in app.services_snapshot(a).buffer.segments {
 			digits := strings.trim_suffix(strings.trim_prefix(segment.filename, "segment_"), ".mp4")
 			n, _ := strconv.parse_int(digits)
 			append(&have, n)
@@ -245,8 +245,8 @@ log_state :: proc(t: ^testing.T, a: ^app.App, base: i64) {
 	for session in a.sessions {
 		fmt.sbprintf(&b, "\n  session %q %d..%d s", session.title, (session.start_ms - base) / 1000, (session.end_ms - base) / 1000)
 	}
-	if a.has_snapshot {
-		for segment in a.snapshot.buffer.segments {
+	if app.services_snapshot(a) != nil {
+		for segment in app.services_snapshot(a).buffer.segments {
 			fmt.sbprintf(&b, "\n  segment %s %d..%d s", segment.filename, (segment.start_ms - base) / 1000, (segment.end_ms - base) / 1000)
 		}
 	}

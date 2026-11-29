@@ -3,10 +3,10 @@ package main
 import "core:fmt"
 import "core:math"
 import "core:os"
-import "core:strconv"
 import "core:strings"
 import "clipmos:config"
 import "clipmos:events"
+import "clipmos:games"
 import "clipmos:obs"
 import "clipmos:startup"
 import "cosmos:platform"
@@ -36,120 +36,78 @@ SETTINGS_CURSOR_HIDE_STEP :: 0.25
 // The fullscreen timeline duration slider's step in seconds.
 SETTINGS_FULLSCREEN_FLASH_STEP :: 0.5
 
-// Which path field a running file dialog fills.
-Settings_Pick_Target :: enum {
-	Obs_Exe,
-	Buffer_Dir,
-	Clips_Dir,
-}
-
 /*
-The settings panel's draft. Numbers are edited as text so they can be cleared and retyped (E15); the
-draft is built from the config on open and discarded on Cancel. A file dialog runs on its own thread and
-is polled each pass.
+The settings panel's draft: a copy of the config the form edits, built on open and discarded on Cancel.
+Save applies only the settings the form changed (`edited`), so a setting changed elsewhere meanwhile keeps
+its new value. Text, paths and numbers are edited as text so they can be cleared and retyped (E15); `text`
+holds that text for each of them. A file dialog runs on its own thread and is polled each pass.
 */
 Settings_View :: struct {
 	open:             bool,
-	auto_record:      bool,
-	auto_launch_obs:  bool,
-	obs_profile:      bool,
-	obs_quality:      obs.Recording_Quality,
+	draft:            config.Config,
+	edited:           bit_set[config.Setting],
+	text:             [config.Setting]Field,
 	// Start with Windows as the Run value showed it on open, and its draft; Save changes the value only when
 	// they differ, so a value another Clipmos executable owns is left alone.
 	with_windows:     bool,
 	with_windows_was: bool,
-	to_tray:            bool,
-	auto_clip:          bool,
-	style_opaque:       bool,
-	style_slide:        ui.Motion,
-	glass_accent:       Accent_Style,
-	accent_slide:       ui.Motion,
-	ambient_brightness: f64,
-	ambient_softness:   f64,
-	glass_frost:        f64,
-	// Hide Cursor Over Video, in seconds.
-	cursor_hide:        f64,
-	// How long a key or button brings the fullscreen timeline out for, in seconds.
-	fullscreen_flash:   f64,
-	// The event categories H and L pass over (config.jump_skipped_event_categories).
-	jump_skipped:       events.Hidden,
-	watched_games:      Field,
+	style_slide:      ui.Motion,
+	accent_slide:     ui.Motion,
 	games_menu:       Games_Menu,
-	auto_stop_delay:  Field,
-	multikill_window: Field,
-	rolling_minutes:  Field,
-	segment_seconds:  Field,
-	obs_host:         Field,
-	obs_port:         Field,
-	obs_password:     Field,
-	copy_limit:       Field,
-	frame_hold:       Field,
-	obs_exe_path:     Field,
-	buffer_dir:       Field,
-	clips_dir:        Field,
 	pick:             ^platform.File_Pick,
-	pick_target:      Settings_Pick_Target,
+	// The path setting a running file dialog fills.
+	pick_target:      config.Setting,
 	scroll:           Scroll,
-}
-
-settings_init :: proc(a: ^App) {
-	a.settings = {}
 }
 
 settings_destroy :: proc(a: ^App) {
 	s := &a.settings
 	if s.pick != nil {platform.file_pick_destroy(s.pick)}
 	games_menu_close(&s.games_menu)
-	fields := settings_fields(s)
-	for f in fields {field_destroy(f)}
+	for &f in s.text {field_destroy(&f)}
+	config.config_destroy(&s.draft)
 	s^ = {}
 }
 
 // Opens the panel with a draft of the current config.
 settings_open :: proc(a: ^App) {
 	s := &a.settings
-	c := a.config
-	s.auto_record = c.auto_record
-	s.auto_launch_obs = c.auto_launch_obs
-	s.obs_profile = c.use_clipmos_obs_profile
-	s.obs_quality = recording_quality_from_name(c.obs_recording_quality)
+	config.config_destroy(&s.draft)
+	s.draft = config.config_clone(a.config)
+	s.edited = {}
+	for setting in config.Setting {settings_show(s, setting)}
 	s.with_windows = settings_with_windows()
 	s.with_windows_was = s.with_windows
-	s.to_tray = c.minimize_to_tray
-	s.auto_clip = c.auto_clip_bounds
-	s.style_opaque = c.appearance_style == config.STYLE_OPAQUE
 	s.style_slide = {}
-	ui.motion_target(&s.style_slide, 1 if s.style_opaque else 0, 0, .Decelerate, false)
-	s.glass_accent = accent_style_from_name(c.glass_accent)
+	ui.motion_target(&s.style_slide, 1 if s.draft.appearance_style == .Opaque else 0, 0, .Decelerate, false)
 	s.accent_slide = {}
-	ui.motion_target(&s.accent_slide, 1 if s.glass_accent == .Aurora else 0, 0, .Decelerate, false)
-	s.ambient_brightness = f64(c.ambient_brightness)
-	s.ambient_softness = f64(c.ambient_softness)
-	s.glass_frost = f64(c.glass_frost)
-	s.cursor_hide = f64(c.cursor_hide_ms) / 1000
-	s.fullscreen_flash = f64(c.fullscreen_flash_ms) / 1000
-	s.jump_skipped = events.hidden_from_names(c.jump_skipped_event_categories[:])
-	field_set(&s.watched_games, strings.join(c.watched_games[:], ", ", context.temp_allocator))
-	field_set(&s.auto_stop_delay, fmt.tprintf("%d", c.auto_stop_delay_secs))
-	field_set(&s.multikill_window, fmt.tprintf("%d", c.multikill_window_secs))
-	field_set(&s.rolling_minutes, fmt.tprintf("%d", c.rolling_minutes))
-	field_set(&s.segment_seconds, fmt.tprintf("%d", c.segment_seconds))
-	field_set(&s.obs_host, c.obs_host)
-	field_set(&s.obs_port, fmt.tprintf("%d", c.obs_port))
-	field_set(&s.obs_password, c.obs_password)
-	field_set(&s.copy_limit, fmt.tprintf("%d", c.copy_limit_mb))
-	field_set(&s.frame_hold, fmt.tprintf("%d", c.frame_hold_speed_pct))
-	field_set(&s.obs_exe_path, c.obs_exe_path)
-	field_set(&s.buffer_dir, c.buffer_dir)
-	field_set(&s.clips_dir, c.clips_dir)
+	ui.motion_target(&s.accent_slide, 1 if s.draft.glass_accent == .Aurora else 0, 0, .Decelerate, false)
 	s.scroll = {}
 	s.open = true
 	focus_clear(a)
 	a.dirty = true
 }
 
-settings_is_open :: proc(a: ^App) -> bool {
-	return a.settings.open
+// The settings the window shows: the draft while the panel is open, so appearance edits preview at once,
+// else the config.
+settings_shown :: proc(a: ^App) -> ^config.Config {
+	return &a.settings.draft if a.settings.open else &a.config
+}
+
+/*
+Called after a.config was replaced; `old` is the config before. An open panel's draft takes every setting
+that changed, so a change saved elsewhere while it is open (Set Up OBS's port and password) shows there and
+is not undone by the panel's Save.
+*/
+settings_config_changed :: proc(a: ^App, old: ^config.Config) {
+	s := &a.settings
+	if !s.open {return}
+	for setting in config.Setting {
+		if config.setting_equal(old, &a.config, setting) {continue}
+		config.setting_copy(&s.draft, &a.config, setting)
+		settings_show(s, setting)
+	}
+	a.dirty = true
 }
 
 // Puts the path a Browse dialog chose into its field once the dialog closes (none = cancelled).
@@ -159,7 +117,8 @@ settings_poll :: proc(a: ^App) {
 	paths, finished := platform.file_pick_finished(s.pick)
 	if !finished {return}
 	if len(paths) > 0 {
-		field_set(settings_pick_field(s, s.pick_target), paths[0])
+		field_set(&s.text[s.pick_target], paths[0])
+		settings_edit_text(a, s.pick_target)
 	}
 	platform.file_pick_destroy(s.pick)
 	s.pick = nil
@@ -281,10 +240,15 @@ settings_section :: proc(a: ^App, f: ^Settings_Form, title: string) {
 	text(a, settings_row(f, dp(a, SETTINGS_SECTION_H)), title, .Caption, pal.muted)
 }
 
-// A checkbox row.
 @(private = "file")
-settings_check :: proc(a: ^App, f: ^Settings_Form, key, label: string, value: ^bool) {
-	_ = checkbox(a, id_of(key), settings_row(f, dp(a, SETTINGS_CHECK_H)), label, value)
+settings_check_row :: proc(a: ^App, f: ^Settings_Form, key, label: string, value: ^bool) -> bool {
+	return checkbox(a, id_of(key), settings_row(f, dp(a, SETTINGS_CHECK_H)), label, value)
+}
+
+@(private = "file")
+settings_check :: proc(a: ^App, f: ^Settings_Form, key, label: string, setting: config.Setting) {
+	s := &a.settings
+	if settings_check_row(a, f, key, label, config.flag(&s.draft, setting)) {s.edited += {setting}}
 }
 
 // The form in `r`, scrolling when it is taller: Recording, Clips & Playback, OBS, Folders and Windows.
@@ -299,118 +263,73 @@ settings_form :: proc(a: ^App, r: Rect, submit: ^bool) {
 	field_h := settings_field_h(a)
 
 	settings_section(a, &f, "Recording")
-	settings_check(a, &f, "settings.auto_record", "Auto-record watched games", &s.auto_record)
-	settings_check(a, &f, "settings.auto_launch_obs", "Launch OBS minimized", &s.auto_launch_obs)
+	settings_check(a, &f, "settings.auto_record", "Auto-record watched games", .Auto_Record)
+	settings_check(a, &f, "settings.auto_launch_obs", "Launch OBS minimized", .Auto_Launch_Obs)
 	settings_games_field(a, settings_row(&f, field_h), submit)
 	left, right := settings_columns(a, settings_row(&f, field_h))
-	settings_field(
-		a, "settings.auto_stop", left, "Auto-stop delay (s)", &s.auto_stop_delay, "0–300", submit, true,
-	)
-	settings_field(
-		a, "settings.multikill", right, "Multikill window (s)", &s.multikill_window, "3–60", submit, true,
-	)
+	settings_field(a, "settings.auto_stop", left, "Auto-stop delay (s)", .Auto_Stop_Delay_Secs, submit)
+	settings_field(a, "settings.multikill", right, "Multikill window (s)", .Multikill_Window_Secs, submit)
 	left, right = settings_columns(a, settings_row(&f, field_h))
-	settings_field(
-		a, "settings.rolling", left, "Rolling buffer (min)", &s.rolling_minutes, "1–600", submit, true,
-	)
-	settings_field(
-		a, "settings.segment", right, "Segment length (s)", &s.segment_seconds, "15–600", submit, true,
-	)
+	settings_field(a, "settings.rolling", left, "Rolling buffer (min)", .Rolling_Minutes, submit)
+	settings_field(a, "settings.segment", right, "Segment length (s)", .Segment_Seconds, submit)
 
 	settings_section(a, &f, "Clips & Playback")
-	settings_check(a, &f, "settings.auto_clip", "Auto-set clip end", &s.auto_clip)
+	settings_check(a, &f, "settings.auto_clip", "Auto-set clip end", .Auto_Clip_Bounds)
 	left, right = settings_columns(a, settings_row(&f, field_h))
-	settings_field(
-		a, "settings.copy_limit", left, "Clipboard limit (MB)", &s.copy_limit, "0–10000", submit, true,
-	)
-	settings_field(
-		a, "settings.frame_hold", right, "Frame-hold speed (%)", &s.frame_hold, "10–100", submit, true,
-	)
-	hide := "Off" if s.cursor_hide <= 0 else fmt.tprintf("%.2f s", s.cursor_hide)
-	settings_slider(
-		a,
-		"settings.cursor_hide",
-		settings_row(&f, field_h),
-		"Hide cursor after",
-		&s.cursor_hide,
-		f64(config.CURSOR_HIDE_MS_MIN) / 1000,
-		f64(config.CURSOR_HIDE_MS_MAX) / 1000,
-		SETTINGS_CURSOR_HIDE_STEP,
-		hide,
-	)
-	settings_slider(
-		a,
-		"settings.fullscreen_flash",
-		settings_row(&f, field_h),
-		"Show fullscreen timeline for",
-		&s.fullscreen_flash,
-		f64(config.FULLSCREEN_FLASH_MS_MIN) / 1000,
-		f64(config.FULLSCREEN_FLASH_MS_MAX) / 1000,
-		SETTINGS_FULLSCREEN_FLASH_STEP,
-		fmt.tprintf("%.1f s", s.fullscreen_flash),
-	)
+	settings_field(a, "settings.copy_limit", left, "Clipboard limit (MB)", .Copy_Limit_Mb, submit)
+	settings_field(a, "settings.frame_hold", right, "Frame-hold speed (%)", .Frame_Hold_Speed_Pct, submit)
+	hide_secs := f64(s.draft.cursor_hide_ms) / 1000
+	hide := "Off" if hide_secs <= 0 else fmt.tprintf("%.2f s", hide_secs)
+	row := settings_row(&f, field_h)
+	step := SETTINGS_CURSOR_HIDE_STEP
+	settings_slider(a, "settings.cursor_hide", row, "Hide cursor after", .Cursor_Hide_Ms, 1000, step, hide)
+	flash := fmt.tprintf("%.1f s", f64(s.draft.fullscreen_flash_ms) / 1000)
+	row = settings_row(&f, field_h)
+	label := "Show fullscreen timeline for"
+	step = SETTINGS_FULLSCREEN_FLASH_STEP
+	settings_slider(a, "settings.fullscreen_flash", row, label, .Fullscreen_Flash_Ms, 1000, step, flash)
 	settings_jump_field(a, &f)
 
 	settings_section(a, &f, "OBS")
-	settings_check(a, &f, "settings.obs_profile", "Use Clipmos OBS profile", &s.obs_profile)
-	if s.obs_profile {
+	settings_check(a, &f, "settings.obs_profile", "Use Clipmos OBS profile", .Use_Clipmos_Obs_Profile)
+	if s.draft.use_clipmos_obs_profile {
 		settings_quality_field(a, settings_row(&f, field_h))
 	}
 	left, right = settings_columns(a, settings_row(&f, field_h))
-	settings_field(a, "settings.obs_host", left, "WebSocket host", &s.obs_host, "127.0.0.1", submit)
-	settings_field(a, "settings.obs_port", right, "WebSocket port", &s.obs_port, "1–65535", submit, true)
+	settings_field(a, "settings.obs_host", left, "WebSocket host", .Obs_Host, submit)
+	settings_field(a, "settings.obs_port", right, "WebSocket port", .Obs_Port, submit)
 	left, right = settings_columns(a, settings_row(&f, field_h))
-	secret := &s.obs_password
-	settings_field(a, "settings.obs_password", left, "WebSocket password", secret, "", submit, password = true)
+	label = "WebSocket password"
+	settings_field(a, "settings.obs_password", left, label, .Obs_Password, submit, password = true)
 	text(a, cut_top(&right, dp(a, SETTINGS_LABEL_H)), "OBS setup", .Small, palette(a).muted)
 	_ = cut_top(&right, dp(a, SETTINGS_LABEL_GAP))
 	setup_rect := cut_left(&right, button_width(a, "Set Up OBS"))
 	setup_tip := "Turns on OBS's WebSocket, and the Clipmos profile when ticked. Close OBS first."
 	setup_id := id_of("settings.setup_obs")
 	if button(a, setup_id, setup_rect, "Set Up OBS", enabled = !obs_setup_running(a), tooltip = setup_tip) {
-		obs_setup_run(a, s.obs_profile, s.obs_quality)
+		obs_setup_run(a, s.draft.use_clipmos_obs_profile, s.draft.obs_recording_quality)
 	}
-	row := settings_row(&f, field_h)
-	settings_path_field(a, "settings.obs_exe_path", row, "OBS executable", .Obs_Exe, submit)
+	row = settings_row(&f, field_h)
+	settings_path_field(a, "settings.obs_exe_path", row, "OBS executable", .Obs_Exe_Path, submit)
 
 	settings_section(a, &f, "Appearance")
 	settings_style_field(a, settings_row(&f, field_h))
-	if !s.style_opaque {
+	if s.draft.appearance_style == .Glassy {
 		settings_accent_field(a, settings_row(&f, field_h))
-		settings_slider(
-			a,
-			"settings.ambient_brightness",
-			settings_row(&f, field_h),
-			"Ambient glow brightness",
-			&s.ambient_brightness,
-			f64(config.AMBIENT_BRIGHTNESS_MIN),
-			f64(config.AMBIENT_BRIGHTNESS_MAX),
-		)
-		settings_slider(
-			a,
-			"settings.ambient_softness",
-			settings_row(&f, field_h),
-			"Ambient glow softness",
-			&s.ambient_softness,
-			f64(config.AMBIENT_SOFTNESS_MIN),
-			f64(config.AMBIENT_SOFTNESS_MAX),
-		)
-		settings_slider(
-			a,
-			"settings.glass_frost",
-			settings_row(&f, field_h),
-			"Glass frost",
-			&s.glass_frost,
-			f64(config.GLASS_FROST_MIN),
-			f64(config.GLASS_FROST_MAX),
-		)
+		row = settings_row(&f, field_h)
+		settings_slider(a, "settings.ambient_brightness", row, "Ambient glow brightness", .Ambient_Brightness)
+		row = settings_row(&f, field_h)
+		settings_slider(a, "settings.ambient_softness", row, "Ambient glow softness", .Ambient_Softness)
+		row = settings_row(&f, field_h)
+		settings_slider(a, "settings.glass_frost", row, "Glass frost", .Glass_Frost)
 		reset_row := settings_row(&f, dp(a, SETTINGS_CONTROL_H))
 		reset_rect := cut_left(&reset_row, button_width(a, "Reset appearance"))
 		if button(a, id_of("settings.appearance_reset"), reset_rect, "Reset appearance") {
-			s.ambient_brightness = f64(config.DEFAULT_AMBIENT_BRIGHTNESS)
-			s.ambient_softness = f64(config.DEFAULT_AMBIENT_SOFTNESS)
-			s.glass_frost = f64(config.DEFAULT_GLASS_FROST)
-			s.glass_accent = accent_style_from_name(config.DEFAULT_GLASS_ACCENT)
+			defaults := config.config_default(a.paths, context.temp_allocator)
+			for setting in ([?]config.Setting{.Ambient_Brightness, .Ambient_Softness, .Glass_Frost, .Glass_Accent}) {
+				config.setting_copy(&s.draft, &defaults, setting)
+				s.edited += {setting}
+			}
 			a.dirty = true
 		}
 	}
@@ -422,8 +341,8 @@ settings_form :: proc(a: ^App, r: Rect, submit: ^bool) {
 	settings_path_field(a, "settings.clips_dir", row, "Saved clips", .Clips_Dir, submit)
 
 	settings_section(a, &f, "Windows")
-	settings_check(a, &f, "settings.with_windows", "Start with Windows", &s.with_windows)
-	settings_check(a, &f, "settings.to_tray", "Minimize to tray on close", &s.to_tray)
+	_ = settings_check_row(a, &f, "settings.with_windows", "Start with Windows", &s.with_windows)
+	settings_check(a, &f, "settings.to_tray", "Minimize to tray on close", .Minimize_To_Tray)
 
 	// The picker open over the form has the wheel.
 	scroll_end(a, scroll_id, &s.scroll, r, f.y - f.gap + pad_y - origin, wheel = !s.games_menu.open)
@@ -475,12 +394,18 @@ settings_jump_field :: proc(a: ^App, f: ^Settings_Form) {
 	text(a, label_rect, "H and L jump to", .Small, pal.muted)
 	text(a, label_rect, "Else any shown event", .Small, pal.muted, .Right)
 	top := r.y + label_h + dp(a, SETTINGS_LABEL_GAP)
+	skipped := events.hidden_from_names(s.draft.jump_skipped_event_categories[:])
 	for c in events.Category {
 		chip := chips[c]
 		chip.x += r.x
 		chip.y += top
-		if button(a, id_of("settings.jump", int(c)), chip, labels[c], .Chip, selected = c not_in s.jump_skipped) {
-			s.jump_skipped ~= {c}
+		if button(a, id_of("settings.jump", int(c)), chip, labels[c], .Chip, selected = c not_in skipped) {
+			skipped ~= {c}
+			names := make([dynamic]string, context.temp_allocator)
+			category_names := events.CATEGORY_NAMES
+			for category in skipped {append(&names, category_names[category])}
+			config.set_names(&s.draft, .Jump_Skipped_Event_Categories, names[:])
+			s.edited += {.Jump_Skipped_Event_Categories}
 			a.dirty = true
 		}
 	}
@@ -502,8 +427,10 @@ settings_quality_field :: proc(a: ^App, r: Rect) {
 		chip := cut_left(&r, button_width(a, label, .None, .Segment))
 		id := id_of("settings.obs_quality", int(quality))
 		tip := SETTINGS_QUALITY_TIPS[quality]
-		if button(a, id, chip, label, .Segment, selected = s.obs_quality == quality, tooltip = tip) {
-			s.obs_quality = quality
+		selected := s.draft.obs_recording_quality == quality
+		if button(a, id, chip, label, .Segment, selected = selected, tooltip = tip) {
+			s.draft.obs_recording_quality = quality
+			s.edited += {.Obs_Recording_Quality}
 			a.dirty = true
 		}
 		_ = cut_left(&r, dp(a, 2))
@@ -516,13 +443,11 @@ settings_style_field :: proc(a: ^App, r: Rect) {
 	s := &a.settings
 	ids := [2]Id{id_of("settings.style.glassy"), id_of("settings.style.opaque")}
 	options := [2]string{"Glassy", "Opaque"}
-	pick_glassy, pick_opaque := settings_pair_field(a, r, "Style", options, ids, &s.style_slide, s.style_opaque)
-	if pick_glassy && s.style_opaque {
-		s.style_opaque = false
-		a.dirty = true
-	}
-	if pick_opaque && !s.style_opaque {
-		s.style_opaque = true
+	opaque := s.draft.appearance_style == .Opaque
+	pick_glassy, pick_opaque := settings_pair_field(a, r, "Style", options, ids, &s.style_slide, opaque)
+	if pick_glassy || pick_opaque {
+		s.draft.appearance_style = .Opaque if pick_opaque else .Glassy
+		s.edited += {.Appearance_Style}
 		a.dirty = true
 	}
 }
@@ -532,15 +457,12 @@ settings_style_field :: proc(a: ^App, r: Rect) {
 settings_accent_field :: proc(a: ^App, r: Rect) {
 	s := &a.settings
 	ids := [2]Id{id_of("settings.accent.vibrancy"), id_of("settings.accent.aurora")}
-	aurora := s.glass_accent == .Aurora
+	aurora := s.draft.glass_accent == .Aurora
 	options := [2]string{"Vibrancy", "Aurora"}
 	pick_vibrancy, pick_aurora := settings_pair_field(a, r, "Accent", options, ids, &s.accent_slide, aurora)
-	if pick_vibrancy && aurora {
-		s.glass_accent = .Vibrancy
-		a.dirty = true
-	}
-	if pick_aurora && !aurora {
-		s.glass_accent = .Aurora
+	if pick_vibrancy || pick_aurora {
+		s.draft.glass_accent = .Aurora if pick_aurora else .Vibrancy
+		s.edited += {.Glass_Accent}
 		a.dirty = true
 	}
 }
@@ -582,49 +504,59 @@ settings_pair_field :: proc(
 	)
 }
 
-// Draws a label with its live readout (a percentage unless `readout` is given) above a slider moving in
-// `step`s; changes preview immediately.
+// Draws a label with its live readout (a percentage unless `readout` is given) above a slider over the
+// count `setting` divided by `scale`, moving in `step`s; changes preview immediately.
 @(private = "file")
 settings_slider :: proc(
 	a: ^App,
 	key: string,
 	r: Rect,
 	label: string,
-	value: ^f64,
-	lo, hi: f64,
+	setting: config.Setting,
+	scale: f64 = 1,
 	step: f64 = 1,
 	readout := "",
 ) {
+	s := &a.settings
 	pal := palette(a)
+	info := &config.SETTINGS[setting]
+	number := config.number(&s.draft, setting)
+	value := f64(number^) / scale
 	r := r
 	label_rect := cut_top(&r, dp(a, SETTINGS_LABEL_H))
 	text(a, label_rect, label, .Small, pal.muted)
-	shown := readout if len(readout) > 0 else fmt.tprintf("%.0f%%", value^)
+	shown := readout if len(readout) > 0 else fmt.tprintf("%.0f%%", value)
 	text(a, label_rect, shown, .Mono, pal.text, .Right)
 	_ = cut_top(&r, dp(a, SETTINGS_LABEL_GAP))
-	if slider(a, id_of(key), r, value, lo, hi, step) {
+	if slider(a, id_of(key), r, &value, f64(info.min) / scale, f64(info.max) / scale, step) {
+		number^ = int(math.round(value * scale))
+		s.edited += {setting}
 		a.dirty = true
 	}
 }
 
-// Draws a label above a text field; Enter in it sets `submit`.
+// Draws a label above the text field of the text, path, port or count `setting`, with its range as the
+// placeholder of a number; Enter in it sets `submit`.
 @(private = "file")
 settings_field :: proc(
 	a: ^App,
 	key: string,
 	r: Rect,
 	label: string,
-	f: ^Field,
-	placeholder: string,
+	setting: config.Setting,
 	submit: ^bool,
-	digits := false,
 	password := false,
 ) {
+	info := &config.SETTINGS[setting]
 	r := r
 	label_rect := cut_top(&r, dp(a, SETTINGS_LABEL_H))
 	text(a, label_rect, label, .Small, palette(a).muted)
 	_ = cut_top(&r, dp(a, SETTINGS_LABEL_GAP))
-	_, submitted := text_field(a, id_of(key), r, f, placeholder, password, digits)
+	digits := info.kind == .Port || info.kind == .Count
+	placeholder := fmt.tprintf("%d–%d", info.min, info.max) if digits else info.text
+	f := &a.settings.text[setting]
+	changed, submitted := text_field(a, id_of(key), r, f, placeholder, password, digits)
+	if changed {settings_edit_text(a, setting)}
 	if submitted {submit^ = true}
 }
 
@@ -639,7 +571,9 @@ settings_games_field :: proc(a: ^App, r: Rect, submit: ^bool) {
 	_ = cut_top(&r, dp(a, SETTINGS_LABEL_GAP))
 	add_rect := cut_right(&r, button_width(a, "Add Running...", .Plus))
 	_ = cut_right(&r, dp(a, SETTINGS_BUTTON_GAP))
-	_, submitted := text_field(a, id_of("settings.watched_games"), r, &s.watched_games, "cs2.exe")
+	f := &s.text[.Watched_Games]
+	changed, submitted := text_field(a, id_of("settings.watched_games"), r, f, config.DEFAULT_WATCHED_GAME)
+	if changed {settings_edit_text(a, .Watched_Games)}
 	if submitted {submit^ = true}
 	s.games_menu.anchor = add_rect
 	if button(a, id_of("settings.watched_games", 1), add_rect, "Add Running...", .Normal, .Plus) {
@@ -657,47 +591,59 @@ settings_path_field :: proc(
 	key: string,
 	r: Rect,
 	label: string,
-	target: Settings_Pick_Target,
+	setting: config.Setting,
 	submit: ^bool,
 ) {
 	s := &a.settings
-	f := settings_pick_field(s, target)
+	f := &s.text[setting]
 	r := r
 	label_rect := cut_top(&r, dp(a, SETTINGS_LABEL_H))
 	text(a, label_rect, label, .Small, palette(a).muted)
 	_ = cut_top(&r, dp(a, SETTINGS_LABEL_GAP))
 	browse_rect := cut_right(&r, button_width(a, "Browse", .Folder))
 	_ = cut_right(&r, dp(a, SETTINGS_BUTTON_GAP))
-	_, submitted := text_field(a, id_of(key), r, f, "")
+	changed, submitted := text_field(a, id_of(key), r, f, "")
+	if changed {settings_edit_text(a, setting)}
 	if submitted {submit^ = true}
 	if button(a, id_of(key, 1), browse_rect, "Browse", .Normal, .Folder, enabled = s.pick == nil) {
 		options := platform.File_Pick_Options{mode = .Folder, directory = field_text(f)}
 		filters := [?]platform.File_Filter{{"Programs", "*.exe"}}
 		failure := "Could not open the folder dialog"
-		if target == .Obs_Exe {
+		if setting == .Obs_Exe_Path {
 			path := strings.trim_space(field_text(f))
 			slash := strings.last_index_any(path, `\/`)
 			options = {mode = .Open, filters = filters[:], directory = path[:max(slash, 0)]}
 			failure = "Could not open the file dialog"
 		}
 		s.pick = platform.file_pick_start(&a.desktop, a.window, options)
-		s.pick_target = target
+		s.pick_target = setting
 		if s.pick == nil {notify(a, .Error, failure)}
 	}
 }
 
-// The draft field a Browse dialog for `target` fills.
-@(private = "file")
-settings_pick_field :: proc(s: ^Settings_View, target: Settings_Pick_Target) -> ^Field {
-	switch target {
-	case .Obs_Exe:
-		return &s.obs_exe_path
-	case .Buffer_Dir:
-		return &s.buffer_dir
-	case .Clips_Dir:
-		return &s.clips_dir
+// Takes the text of `setting`'s field into the draft.
+settings_edit_text :: proc(a: ^App, setting: config.Setting) {
+	s := &a.settings
+	text := field_text(&s.text[setting])
+	if setting == .Watched_Games {
+		config.set_names(&s.draft, setting, games.watched_parse(text, context.temp_allocator))
+	} else {
+		config.setting_parse(&s.draft, setting, text, &a.config)
 	}
-	return nil
+	s.edited += {setting}
+}
+
+// Shows the draft's `setting` in its text field, when the form edits it as text.
+@(private = "file")
+settings_show :: proc(s: ^Settings_View, setting: config.Setting) {
+	#partial switch config.SETTINGS[setting].kind {
+	case .Text, .Path, .Port, .Count:
+		field_set(&s.text[setting], config.setting_text(&s.draft, setting, context.temp_allocator))
+	case .Names:
+		if setting == .Watched_Games {
+			field_set(&s.text[setting], games.watched_format(s.draft.watched_games[:], context.temp_allocator))
+		}
+	}
 }
 
 // Closes the panel and drops the draft; a file dialog still open is closed with it.
@@ -709,19 +655,27 @@ settings_close :: proc(a: ^App) {
 		s.pick = nil
 	}
 	s.open = false
+	config.config_destroy(&s.draft)
 	games_menu_close(&s.games_menu)
 	focus_clear(a)
 	a.dirty = true
 }
 
 /*
-Builds a config from the draft (E15: an empty or invalid number keeps the current value, otherwise it is
-rounded and clamped; an empty game list becomes cs2.exe in config_clamp) and saves it. On success the
-panel closes; on failure services_save_config has toasted why and the draft stays.
+Saves the config with the settings the form changed (an empty game list becomes cs2.exe in config_clamp),
+then changes Start with Windows when its box changed. On success the panel closes; on failure the toast says
+why and the draft stays.
 */
 @(private = "file")
 settings_save :: proc(a: ^App) {
 	s := &a.settings
+	c := config.config_clone(a.config, context.temp_allocator)
+	for setting in s.edited {config.setting_copy(&c, &s.draft, setting)}
+	if message, ok := services_apply_config(a, c); !ok {
+		notify(a, .Error, fmt.tprintf("Failed to save settings: %s", message))
+		return
+	}
+	notify(a, .Success, "Settings saved")
 	if s.with_windows != s.with_windows_was {
 		if !settings_apply_with_windows(s.with_windows) {
 			notify(a, .Error, "Could not change Start Clipmos with Windows.")
@@ -729,73 +683,7 @@ settings_save :: proc(a: ^App) {
 		}
 		s.with_windows_was = s.with_windows
 	}
-	c := config.config_clone(a.config, context.temp_allocator)
-	c.auto_record = s.auto_record
-	c.auto_launch_obs = s.auto_launch_obs
-	c.use_clipmos_obs_profile = s.obs_profile
-	c.obs_recording_quality = RECORDING_QUALITY_NAMES[s.obs_quality]
-	c.minimize_to_tray = s.to_tray
-	c.auto_clip_bounds = s.auto_clip
-	c.appearance_style = config.STYLE_OPAQUE if s.style_opaque else config.STYLE_GLASSY
-	c.glass_accent = ACCENT_STYLE_NAMES[s.glass_accent]
-	c.ambient_brightness = int(math.round(s.ambient_brightness))
-	c.ambient_softness = int(math.round(s.ambient_softness))
-	c.glass_frost = int(math.round(s.glass_frost))
-	c.cursor_hide_ms = int(math.round(s.cursor_hide * 1000))
-	c.fullscreen_flash_ms = int(math.round(s.fullscreen_flash * 1000))
-	c.jump_skipped_event_categories = make([dynamic]string, context.temp_allocator)
-	category_names := events.CATEGORY_NAMES
-	for category in s.jump_skipped {
-		append(&c.jump_skipped_event_categories, category_names[category])
-	}
-	c.watched_games = make([dynamic]string, context.temp_allocator)
-	for name in strings.split(field_text(&s.watched_games), ",", context.temp_allocator) {
-		trimmed := strings.trim_space(name)
-		if trimmed != "" {append(&c.watched_games, trimmed)}
-	}
-	c.auto_stop_delay_secs = settings_parse_int(
-		field_text(&s.auto_stop_delay),
-		c.auto_stop_delay_secs,
-		config.AUTO_STOP_DELAY_SECS_MIN,
-		config.AUTO_STOP_DELAY_SECS_MAX,
-	)
-	c.multikill_window_secs = settings_parse_int(
-		field_text(&s.multikill_window),
-		c.multikill_window_secs,
-		config.MULTIKILL_WINDOW_SECS_MIN,
-		config.MULTIKILL_WINDOW_SECS_MAX,
-	)
-	c.rolling_minutes = settings_parse_int(
-		field_text(&s.rolling_minutes),
-		c.rolling_minutes,
-		config.ROLLING_MINUTES_MIN,
-		config.ROLLING_MINUTES_MAX,
-	)
-	c.segment_seconds = settings_parse_int(
-		field_text(&s.segment_seconds),
-		c.segment_seconds,
-		config.SEGMENT_SECONDS_MIN,
-		config.SEGMENT_SECONDS_MAX,
-	)
-	c.obs_port = settings_parse_int(field_text(&s.obs_port), c.obs_port, config.PORT_MIN, config.PORT_MAX)
-	c.copy_limit_mb = settings_parse_int(
-		field_text(&s.copy_limit),
-		c.copy_limit_mb,
-		config.COPY_LIMIT_MB_MIN,
-		config.COPY_LIMIT_MB_MAX,
-	)
-	c.frame_hold_speed_pct = settings_parse_int(
-		field_text(&s.frame_hold),
-		c.frame_hold_speed_pct,
-		config.FRAME_HOLD_SPEED_PCT_MIN,
-		config.FRAME_HOLD_SPEED_PCT_MAX,
-	)
-	c.obs_host = field_text(&s.obs_host)
-	c.obs_password = field_text(&s.obs_password)
-	c.obs_exe_path = strings.trim_space(field_text(&s.obs_exe_path))
-	c.buffer_dir = strings.trim_space(field_text(&s.buffer_dir))
-	c.clips_dir = strings.trim_space(field_text(&s.clips_dir))
-	if services_save_config(a, c) {settings_close(a)}
+	settings_close(a)
 }
 
 // Whether the Run value starts this executable, which is what the Start with Windows box shows.
@@ -811,34 +699,4 @@ settings_apply_with_windows :: proc(on: bool) -> bool {
 	if !on {return startup.disable(startup.RUN_KEY)}
 	exe, err := os.get_executable_path(context.temp_allocator)
 	return err == nil && startup.enable(startup.RUN_KEY, exe)
-}
-
-// The draft number: `current` when empty or not a finite number, else rounded and clamped (E15).
-@(private = "file")
-settings_parse_int :: proc(text: string, current, lo, hi: int) -> int {
-	trimmed := strings.trim_space(text)
-	if trimmed == "" {return current}
-	value, ok := strconv.parse_f64(trimmed)
-	if !ok || math.is_nan(value) || math.is_inf(value) {return current}
-	return int(clamp(math.round(value), f64(lo), f64(hi)))
-}
-
-// Every text field of the draft, for teardown.
-@(private = "file")
-settings_fields :: proc(s: ^Settings_View) -> [13]^Field {
-	return {
-		&s.watched_games,
-		&s.auto_stop_delay,
-		&s.multikill_window,
-		&s.rolling_minutes,
-		&s.segment_seconds,
-		&s.obs_host,
-		&s.obs_port,
-		&s.obs_password,
-		&s.copy_limit,
-		&s.frame_hold,
-		&s.obs_exe_path,
-		&s.buffer_dir,
-		&s.clips_dir,
-	}
 }

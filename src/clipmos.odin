@@ -146,8 +146,6 @@ app_init :: proc(a: ^App, driver: render.Driver, options: App_Options) -> bool {
 	platform.set_modal_loop_callback(&a.desktop, app_modal_tick, a)
 
 	a.config = config.config_load(a.paths)
-	config.ensure_dirs(a.config, a.paths)
-	if a.options.services {onboarding_autodetect(a)}
 	a.kept = make([dynamic]buffer.Kept)
 	buffer.kept_load(&a.kept, a.paths.kept_file)
 	events.store_load(&a.event_store, a.paths.events_file, services_kept_spans(a))
@@ -167,7 +165,6 @@ app_init :: proc(a: ^App, driver: render.Driver, options: App_Options) -> bool {
 	timeline_init(a)
 	rails_init(a)
 	topbar_init(a)
-	settings_init(a)
 	editor_init(a)
 	a.started = true
 	telemetry_start(a)

@@ -5,181 +5,418 @@ package config
 
 import "base:runtime"
 import "core:encoding/json"
+import "core:fmt"
+import "core:math"
 import "core:os"
+import "core:strconv"
 import "core:strings"
 import "clipmos:fsx"
+import "clipmos:obs"
 
-DEFAULT_OBS_HOST :: "127.0.0.1"
-DEFAULT_OBS_PORT :: 4455
-DEFAULT_OBS_EXE_PATH :: `C:\Program Files\obs-studio\bin\64bit\obs64.exe`
-DEFAULT_ROLLING_MINUTES :: 120
-DEFAULT_SEGMENT_SECONDS :: 60
-DEFAULT_GSI_PORT :: 3073
-DEFAULT_AUTO_STOP_DELAY_SECS :: 15
-DEFAULT_MULTIKILL_WINDOW_SECS :: 12
-DEFAULT_BUFFER_VOLUME :: 100
-DEFAULT_EDITOR_VOLUME :: 100
-// The owner's Discord upload limit (Nitro); 0 would mean no limit.
-DEFAULT_COPY_LIMIT_MB :: 500
-// Holding the previous/next frame key plays at this percent of normal speed, backward or forward.
-DEFAULT_FRAME_HOLD_SPEED_PCT :: 25
-// Windowed appearance style ("glassy" or "opaque") and frosted glass island levels, in percent.
-STYLE_GLASSY :: "glassy"
-STYLE_OPAQUE :: "opaque"
-DEFAULT_APPEARANCE_STYLE :: STYLE_GLASSY
-// The accent style of the Glassy appearance: "vibrancy", selections of saturated frosted glass tinted by the
-// footage behind them, or "aurora", a pink-to-blue gradient. Opaque always draws Aurora.
-GLASS_ACCENT_VIBRANCY :: "vibrancy"
-GLASS_ACCENT_AURORA :: "aurora"
-DEFAULT_GLASS_ACCENT :: GLASS_ACCENT_VIBRANCY
-// The recording quality the Clipmos OBS profile is set up with: "high", "balanced" or "compact"
-// (obs.Recording_Quality).
-QUALITY_HIGH :: "high"
-QUALITY_BALANCED :: "balanced"
-QUALITY_COMPACT :: "compact"
-DEFAULT_OBS_RECORDING_QUALITY :: QUALITY_HIGH
-DEFAULT_AMBIENT_BRIGHTNESS :: 55
-DEFAULT_AMBIENT_SOFTNESS :: 100
-DEFAULT_GLASS_FROST :: 35
-// How long the pointer rests over the Buffer view's video before it hides, in milliseconds; 0 never hides it.
-DEFAULT_CURSOR_HIDE_MS :: 2000
-// How long a pause, a volume change, a skip or Add to Editor brings a fullscreen panel out for, in ms.
-DEFAULT_FULLSCREEN_FLASH_MS :: 3000
 // The game watched when the list is left empty.
 DEFAULT_WATCHED_GAME :: "cs2.exe"
 
-// The ranges config_clamp keeps the numeric settings within: the ones the prototype's settings form used.
-PORT_MIN :: 1
-PORT_MAX :: 65535
-ROLLING_MINUTES_MIN :: 1
-ROLLING_MINUTES_MAX :: 600
-SEGMENT_SECONDS_MIN :: 15
-SEGMENT_SECONDS_MAX :: 600
-AUTO_STOP_DELAY_SECS_MIN :: 0
-AUTO_STOP_DELAY_SECS_MAX :: 300
-MULTIKILL_WINDOW_SECS_MIN :: 3
-MULTIKILL_WINDOW_SECS_MAX :: 60
-BUFFER_VOLUME_MIN :: 0
-BUFFER_VOLUME_MAX :: 100
-EDITOR_VOLUME_MIN :: 0
-EDITOR_VOLUME_MAX :: 100
-COPY_LIMIT_MB_MIN :: 0
-COPY_LIMIT_MB_MAX :: 10_000
-// mpv plays no slower than 0.1x (mpv.player_set_speed clamps there).
-FRAME_HOLD_SPEED_PCT_MIN :: 10
-FRAME_HOLD_SPEED_PCT_MAX :: 100
-AMBIENT_BRIGHTNESS_MIN :: 0
-AMBIENT_BRIGHTNESS_MAX :: 100
-AMBIENT_SOFTNESS_MIN :: 0
-AMBIENT_SOFTNESS_MAX :: 100
-GLASS_FROST_MIN :: 10
-GLASS_FROST_MAX :: 100
-CURSOR_HIDE_MS_MIN :: 0
-CURSOR_HIDE_MS_MAX :: 2000
-FULLSCREEN_FLASH_MS_MIN :: 1000
-FULLSCREEN_FLASH_MS_MAX :: 10_000
+// Windowed appearance style: frosted glass over the ambient glow, or solid islands without the glow.
+Appearance_Style :: enum {
+	Glassy,
+	Opaque,
+}
 
-// The settings. Field order is the key order of config.json. Every string and every list are allocated with
-// the allocator watched_games carries, which config_destroy frees them with.
+// The accent style of the Glassy appearance: Vibrancy, selections of saturated frosted glass tinted by the
+// footage behind them, or Aurora, a pink-to-blue gradient. Opaque always draws Aurora.
+Glass_Accent :: enum {
+	Vibrancy,
+	Aurora,
+}
+
+// Choice settings are read and written through their member's ordinal as an int.
+#assert(size_of(Appearance_Style) == size_of(int))
+#assert(size_of(Glass_Accent) == size_of(int))
+#assert(size_of(obs.Recording_Quality) == size_of(int))
+
+// The settings. Every string and every list are allocated with `allocator`, which config_destroy frees
+// them with. SETTINGS describes each field.
 Config :: struct {
-	obs_host:                string,
-	obs_port:                int,
-	obs_password:            string,
-	obs_exe_path:            string,
-	buffer_dir:              string,
-	clips_dir:               string,
-	rolling_minutes:         int,
-	segment_seconds:         int,
-	gsi_port:                int,
-	auto_record:             bool,
-	auto_launch_obs:         bool,
+	obs_host:                      string,
+	obs_port:                      int,
+	obs_password:                  string,
+	obs_exe_path:                  string,
+	buffer_dir:                    string,
+	clips_dir:                     string,
+	rolling_minutes:               int,
+	segment_seconds:               int,
+	gsi_port:                      int,
+	auto_record:                   bool,
+	auto_launch_obs:               bool,
 	// Whether Clipmos launches OBS with the dedicated Clipmos profile and scene collection, and the
-	// recording quality (QUALITY_HIGH, QUALITY_BALANCED or QUALITY_COMPACT) Set Up OBS gives that profile.
-	use_clipmos_obs_profile: bool,
-	obs_recording_quality:   string,
-	auto_stop_delay_secs:    int,
-	watched_games:           [dynamic]string,
-	multikill_window_secs:   int,
+	// recording quality Set Up OBS gives that profile.
+	use_clipmos_obs_profile:       bool,
+	obs_recording_quality:         obs.Recording_Quality,
+	auto_stop_delay_secs:          int,
+	watched_games:                 [dynamic]string,
+	multikill_window_secs:         int,
 	// The Buffer view player's volume in percent and whether it is muted, kept between runs.
-	buffer_volume:           int,
-	buffer_muted:            bool,
+	buffer_volume:                 int,
+	buffer_muted:                  bool,
 	// The montage editor player's volume in percent and whether it is muted, kept between runs.
-	editor_volume:           int,
-	editor_muted:            bool,
+	editor_volume:                 int,
+	editor_muted:                  bool,
 	// The size in megabytes (10^6 bytes) a copy to the clipboard must fit, as a chat app's upload limit
 	// asks; 0 means any size.
-	copy_limit_mb:           int,
+	copy_limit_mb:                 int,
 	// Whether closing the window hides Clipmos to the system tray, where it keeps recording, instead of
 	// quitting.
-	minimize_to_tray:        bool,
+	minimize_to_tray:              bool,
 	// The speed, in percent, that holding the previous/next frame key plays at, backward or forward.
-	frame_hold_speed_pct:    int,
+	frame_hold_speed_pct:          int,
 	// Whether a Start clip with no range set also sets a default end. Off, only the user's Start/End and
 	// handle drags set the clip range.
-	auto_clip_bounds:        bool,
+	auto_clip_bounds:              bool,
 	// Whether the Buffer view's dock stays along the bottom in fullscreen instead of hiding until the
 	// pointer comes to it.
-	fullscreen_dock_pinned:  bool,
+	fullscreen_dock_pinned:        bool,
 	// The event categories the timeline and the Events list hide, by events.CATEGORY_NAMES, kept between
 	// runs. Names this build does not know are ignored.
-	hidden_event_categories: [dynamic]string,
+	hidden_event_categories:       [dynamic]string,
 	// The event categories H and L pass over, by events.CATEGORY_NAMES, while one they jump to shows in the
 	// event filter (events.jump_hidden). Names this build does not know are ignored.
 	jump_skipped_event_categories: [dynamic]string,
-	// Windowed appearance style ("glassy" or "opaque"), Glassy's accent style ("vibrancy" or "aurora") and
-	// glass levels: brightness (0–100%), softness (0–100%) and frost (10–100%).
-	appearance_style:        string,
-	glass_accent:            string,
-	ambient_brightness:      int,
-	ambient_softness:        int,
-	glass_frost:             int,
+	appearance_style:              Appearance_Style,
+	glass_accent:                  Glass_Accent,
+	// The ambient glow's brightness and softness and the glass islands' frost, in percent.
+	ambient_brightness:            int,
+	ambient_softness:              int,
+	glass_frost:                   int,
 	// How long the pointer rests over the Buffer view's video, windowed or fullscreen, before it hides, in
 	// milliseconds; 0 never hides it.
-	cursor_hide_ms:          int,
+	cursor_hide_ms:                int,
 	// How long a pause, a volume change, a skip or Add to Editor brings the fullscreen timeline (or, for Add to
 	// Editor, the right rail) out for, in milliseconds.
-	fullscreen_flash_ms:     int,
+	fullscreen_flash_ms:           int,
+	allocator:                     runtime.Allocator,
+}
+
+// Every setting, in the key order of config.json.
+Setting :: enum {
+	Obs_Host,
+	Obs_Port,
+	Obs_Password,
+	Obs_Exe_Path,
+	Buffer_Dir,
+	Clips_Dir,
+	Rolling_Minutes,
+	Segment_Seconds,
+	Gsi_Port,
+	Auto_Record,
+	Auto_Launch_Obs,
+	Use_Clipmos_Obs_Profile,
+	Obs_Recording_Quality,
+	Auto_Stop_Delay_Secs,
+	Watched_Games,
+	Multikill_Window_Secs,
+	Buffer_Volume,
+	Buffer_Muted,
+	Editor_Volume,
+	Editor_Muted,
+	Copy_Limit_Mb,
+	Minimize_To_Tray,
+	Frame_Hold_Speed_Pct,
+	Auto_Clip_Bounds,
+	Fullscreen_Dock_Pinned,
+	Hidden_Event_Categories,
+	Jump_Skipped_Event_Categories,
+	Appearance_Style,
+	Glass_Accent,
+	Ambient_Brightness,
+	Ambient_Softness,
+	Glass_Frost,
+	Cursor_Hide_Ms,
+	Fullscreen_Flash_Ms,
+}
+
+/*
+What a setting holds, and so how config.json stores it:
+- Text: a string; Path: a string the settings form trims.
+- Port: an integer up to 65535 in the file (an unsigned 16-bit number in the prototype); Count: an integer up
+  to what an int holds (an unsigned 64-bit number in the prototype). A negative or larger value in the file
+  is the wrong type.
+- Flag: a boolean; Names: a list of strings.
+- Choice: an enum, stored by name; an unknown name gives the default.
+*/
+Setting_Kind :: enum {
+	Text,
+	Path,
+	Port,
+	Count,
+	Flag,
+	Names,
+	Choice,
+}
+
+/*
+One setting: its config.json key, where it sits in Config, its kind and default, and its limits.
+- The default is `number` for a port, a count or a choice (the member's ordinal), `on` for a flag, and `text`
+  for text, a path (a folder under Paths.videos_root when `in_videos`) and names (the one entry; none when
+  empty).
+- `min` and `max` are a port's or a count's range, which config_clamp keeps it within.
+- `names` are a choice's names in config.json, by member ordinal.
+*/
+Setting_Info :: struct {
+	key:       string,
+	offset:    uintptr,
+	kind:      Setting_Kind,
+	number:    int,
+	on:        bool,
+	text:      string,
+	in_videos: bool,
+	min, max:  int,
+	names:     []string,
+}
+
+PORT_MIN :: 1
+PORT_MAX :: 65535
+
+// The settings' descriptions; the ranges are the ones the prototype's settings form used.
+@(rodata)
+SETTINGS := [Setting]Setting_Info {
+	.Obs_Host = {key = "obs_host", offset = offset_of(Config, obs_host), kind = .Text, text = "127.0.0.1"},
+	.Obs_Port = {
+		key = "obs_port",
+		offset = offset_of(Config, obs_port),
+		kind = .Port,
+		number = obs.DEFAULT_WEBSOCKET_PORT,
+		min = PORT_MIN,
+		max = PORT_MAX,
+	},
+	.Obs_Password = {key = "obs_password", offset = offset_of(Config, obs_password), kind = .Text},
+	.Obs_Exe_Path = {
+		key = "obs_exe_path",
+		offset = offset_of(Config, obs_exe_path),
+		kind = .Path,
+		text = obs.DEFAULT_EXE_PATH,
+	},
+	.Buffer_Dir = {
+		key = "buffer_dir",
+		offset = offset_of(Config, buffer_dir),
+		kind = .Path,
+		text = "buffer",
+		in_videos = true,
+	},
+	.Clips_Dir = {
+		key = "clips_dir",
+		offset = offset_of(Config, clips_dir),
+		kind = .Path,
+		text = "clips",
+		in_videos = true,
+	},
+	.Rolling_Minutes = {
+		key = "rolling_minutes",
+		offset = offset_of(Config, rolling_minutes),
+		kind = .Count,
+		number = 120,
+		min = 1,
+		max = 600,
+	},
+	.Segment_Seconds = {
+		key = "segment_seconds",
+		offset = offset_of(Config, segment_seconds),
+		kind = .Count,
+		number = 60,
+		min = 15,
+		max = 600,
+	},
+	.Gsi_Port = {
+		key = "gsi_port",
+		offset = offset_of(Config, gsi_port),
+		kind = .Port,
+		number = 3073,
+		min = PORT_MIN,
+		max = PORT_MAX,
+	},
+	.Auto_Record = {key = "auto_record", offset = offset_of(Config, auto_record), kind = .Flag, on = true},
+	.Auto_Launch_Obs = {
+		key = "auto_launch_obs",
+		offset = offset_of(Config, auto_launch_obs),
+		kind = .Flag,
+		on = true,
+	},
+	.Use_Clipmos_Obs_Profile = {
+		key = "use_clipmos_obs_profile",
+		offset = offset_of(Config, use_clipmos_obs_profile),
+		kind = .Flag,
+	},
+	.Obs_Recording_Quality = {
+		key = "obs_recording_quality",
+		offset = offset_of(Config, obs_recording_quality),
+		kind = .Choice,
+		number = int(obs.Recording_Quality.High),
+		names = {"high", "balanced", "compact"},
+	},
+	.Auto_Stop_Delay_Secs = {
+		key = "auto_stop_delay_secs",
+		offset = offset_of(Config, auto_stop_delay_secs),
+		kind = .Count,
+		number = 15,
+		min = 0,
+		max = 300,
+	},
+	.Watched_Games = {
+		key = "watched_games",
+		offset = offset_of(Config, watched_games),
+		kind = .Names,
+		text = DEFAULT_WATCHED_GAME,
+	},
+	.Multikill_Window_Secs = {
+		key = "multikill_window_secs",
+		offset = offset_of(Config, multikill_window_secs),
+		kind = .Count,
+		number = 12,
+		min = 3,
+		max = 60,
+	},
+	.Buffer_Volume = {
+		key = "buffer_volume",
+		offset = offset_of(Config, buffer_volume),
+		kind = .Count,
+		number = 100,
+		min = 0,
+		max = 100,
+	},
+	.Buffer_Muted = {key = "buffer_muted", offset = offset_of(Config, buffer_muted), kind = .Flag},
+	.Editor_Volume = {
+		key = "editor_volume",
+		offset = offset_of(Config, editor_volume),
+		kind = .Count,
+		number = 100,
+		min = 0,
+		max = 100,
+	},
+	.Editor_Muted = {key = "editor_muted", offset = offset_of(Config, editor_muted), kind = .Flag},
+	// 500 MB is the owner's Discord upload limit (Nitro).
+	.Copy_Limit_Mb = {
+		key = "copy_limit_mb",
+		offset = offset_of(Config, copy_limit_mb),
+		kind = .Count,
+		number = 500,
+		min = 0,
+		max = 10_000,
+	},
+	.Minimize_To_Tray = {
+		key = "minimize_to_tray",
+		offset = offset_of(Config, minimize_to_tray),
+		kind = .Flag,
+		on = true,
+	},
+	// mpv plays no slower than 0.1x (mpv.player_set_speed clamps there).
+	.Frame_Hold_Speed_Pct = {
+		key = "frame_hold_speed_pct",
+		offset = offset_of(Config, frame_hold_speed_pct),
+		kind = .Count,
+		number = 25,
+		min = 10,
+		max = 100,
+	},
+	.Auto_Clip_Bounds = {
+		key = "auto_clip_bounds",
+		offset = offset_of(Config, auto_clip_bounds),
+		kind = .Flag,
+		on = true,
+	},
+	.Fullscreen_Dock_Pinned = {
+		key = "fullscreen_dock_pinned",
+		offset = offset_of(Config, fullscreen_dock_pinned),
+		kind = .Flag,
+	},
+	.Hidden_Event_Categories = {
+		key = "hidden_event_categories",
+		offset = offset_of(Config, hidden_event_categories),
+		kind = .Names,
+	},
+	.Jump_Skipped_Event_Categories = {
+		key = "jump_skipped_event_categories",
+		offset = offset_of(Config, jump_skipped_event_categories),
+		kind = .Names,
+	},
+	.Appearance_Style = {
+		key = "appearance_style",
+		offset = offset_of(Config, appearance_style),
+		kind = .Choice,
+		number = int(Appearance_Style.Glassy),
+		names = {"glassy", "opaque"},
+	},
+	.Glass_Accent = {
+		key = "glass_accent",
+		offset = offset_of(Config, glass_accent),
+		kind = .Choice,
+		number = int(Glass_Accent.Vibrancy),
+		names = {"vibrancy", "aurora"},
+	},
+	.Ambient_Brightness = {
+		key = "ambient_brightness",
+		offset = offset_of(Config, ambient_brightness),
+		kind = .Count,
+		number = 55,
+		min = 0,
+		max = 100,
+	},
+	.Ambient_Softness = {
+		key = "ambient_softness",
+		offset = offset_of(Config, ambient_softness),
+		kind = .Count,
+		number = 100,
+		min = 0,
+		max = 100,
+	},
+	.Glass_Frost = {
+		key = "glass_frost",
+		offset = offset_of(Config, glass_frost),
+		kind = .Count,
+		number = 35,
+		min = 10,
+		max = 100,
+	},
+	.Cursor_Hide_Ms = {
+		key = "cursor_hide_ms",
+		offset = offset_of(Config, cursor_hide_ms),
+		kind = .Count,
+		number = 2000,
+		min = 0,
+		max = 2000,
+	},
+	.Fullscreen_Flash_Ms = {
+		key = "fullscreen_flash_ms",
+		offset = offset_of(Config, fullscreen_flash_ms),
+		kind = .Count,
+		number = 3000,
+		min = 1000,
+		max = 10_000,
+	},
 }
 
 // The default settings; the buffer and clips folders sit under paths.videos_root.
 config_default :: proc(paths: Paths, allocator := context.allocator) -> Config {
 	c := Config {
-		obs_host = strings.clone(DEFAULT_OBS_HOST, allocator),
-		obs_port = DEFAULT_OBS_PORT,
-		obs_password = strings.clone("", allocator),
-		obs_exe_path = strings.clone(DEFAULT_OBS_EXE_PATH, allocator),
-		buffer_dir = join_path(paths.videos_root, "buffer", allocator),
-		clips_dir = join_path(paths.videos_root, "clips", allocator),
-		rolling_minutes = DEFAULT_ROLLING_MINUTES,
-		segment_seconds = DEFAULT_SEGMENT_SECONDS,
-		gsi_port = DEFAULT_GSI_PORT,
-		auto_record = true,
-		auto_launch_obs = true,
-		use_clipmos_obs_profile = false,
-		obs_recording_quality = strings.clone(DEFAULT_OBS_RECORDING_QUALITY, allocator),
-		auto_stop_delay_secs = DEFAULT_AUTO_STOP_DELAY_SECS,
-		watched_games = make([dynamic]string, allocator),
-		multikill_window_secs = DEFAULT_MULTIKILL_WINDOW_SECS,
-		buffer_volume = DEFAULT_BUFFER_VOLUME,
-		buffer_muted = false,
-		editor_volume = DEFAULT_EDITOR_VOLUME,
-		editor_muted = false,
-		copy_limit_mb = DEFAULT_COPY_LIMIT_MB,
-		minimize_to_tray = true,
-		frame_hold_speed_pct = DEFAULT_FRAME_HOLD_SPEED_PCT,
-		auto_clip_bounds = true,
-		fullscreen_dock_pinned = false,
-		hidden_event_categories = make([dynamic]string, allocator),
-		jump_skipped_event_categories = make([dynamic]string, allocator),
-		appearance_style = strings.clone(DEFAULT_APPEARANCE_STYLE, allocator),
-		glass_accent = strings.clone(DEFAULT_GLASS_ACCENT, allocator),
-		ambient_brightness = DEFAULT_AMBIENT_BRIGHTNESS,
-		ambient_softness = DEFAULT_AMBIENT_SOFTNESS,
-		glass_frost = DEFAULT_GLASS_FROST,
-		cursor_hide_ms = DEFAULT_CURSOR_HIDE_MS,
-		fullscreen_flash_ms = DEFAULT_FULLSCREEN_FLASH_MS,
+		allocator = allocator,
 	}
-	append(&c.watched_games, strings.clone(DEFAULT_WATCHED_GAME, allocator))
+	for &info, s in SETTINGS {
+		switch info.kind {
+		case .Text, .Path:
+			value := field(&c, s, string)
+			if info.in_videos {
+				value^ = join_path(paths.videos_root, info.text, allocator)
+			} else {
+				value^ = strings.clone(info.text, allocator)
+			}
+		case .Port, .Count, .Choice:
+			field(&c, s, int)^ = info.number
+		case .Flag:
+			field(&c, s, bool)^ = info.on
+		case .Names:
+			list := field(&c, s, [dynamic]string)
+			list^ = make([dynamic]string, allocator)
+			if info.text != "" {append(list, strings.clone(info.text, allocator))}
+		}
+	}
 	return c
 }
 
@@ -191,7 +428,7 @@ config_load :: proc(paths: Paths, allocator := context.allocator) -> Config {
 	c := config_default(paths, allocator)
 	data, read_err := os.read_entire_file(paths.config_file, allocator)
 	if read_err == nil {
-		if !decode(string(data), &c, allocator) {
+		if !decode(string(data), &c) {
 			config_destroy(&c)
 			c = config_default(paths, allocator)
 		}
@@ -202,7 +439,7 @@ config_load :: proc(paths: Paths, allocator := context.allocator) -> Config {
 	return c
 }
 
-// Writes c, clamped, to paths.config_file as 2-space pretty JSON in field order, with fsx.write_atomic,
+// Writes c, clamped, to paths.config_file as 2-space pretty JSON in SETTINGS order, with fsx.write_atomic,
 // so a failed save leaves the old file intact. The buffer, clips and data folders are created first
 // (errors ignored). On failure, message is a static sentence for the user.
 @(require_results)
@@ -213,53 +450,31 @@ config_save :: proc(c: Config, paths: Paths) -> (message: string, ok: bool) {
 	config_clamp(&clamped)
 	ensure_dirs(clamped, paths)
 
-	text := encode(clamped, context.temp_allocator)
+	text := encode(&clamped, context.temp_allocator)
 	if saved, wrote := fsx.write_atomic(paths.config_file, transmute([]u8)text); !saved {
 		return wrote ? "Could not replace the settings file." : "Could not write the settings file.", false
 	}
 	return "", true
 }
 
-// Keeps every number within its range, and trims the watched game names, drops empty ones and falls back to
-// cs2.exe when none are left.
+// Keeps every port and count within its range, and trims the names of every list, drops empty ones and
+// falls back to the default (cs2.exe for the watched games) when none are left.
 config_clamp :: proc(c: ^Config) {
-	c.obs_port = clamp(c.obs_port, PORT_MIN, PORT_MAX)
-	c.gsi_port = clamp(c.gsi_port, PORT_MIN, PORT_MAX)
-	c.rolling_minutes = clamp(c.rolling_minutes, ROLLING_MINUTES_MIN, ROLLING_MINUTES_MAX)
-	c.segment_seconds = clamp(c.segment_seconds, SEGMENT_SECONDS_MIN, SEGMENT_SECONDS_MAX)
-	c.auto_stop_delay_secs = clamp(c.auto_stop_delay_secs, AUTO_STOP_DELAY_SECS_MIN, AUTO_STOP_DELAY_SECS_MAX)
-	c.multikill_window_secs = clamp(
-		c.multikill_window_secs,
-		MULTIKILL_WINDOW_SECS_MIN,
-		MULTIKILL_WINDOW_SECS_MAX,
-	)
-	c.buffer_volume = clamp(c.buffer_volume, BUFFER_VOLUME_MIN, BUFFER_VOLUME_MAX)
-	c.editor_volume = clamp(c.editor_volume, EDITOR_VOLUME_MIN, EDITOR_VOLUME_MAX)
-	c.copy_limit_mb = clamp(c.copy_limit_mb, COPY_LIMIT_MB_MIN, COPY_LIMIT_MB_MAX)
-	c.frame_hold_speed_pct = clamp(c.frame_hold_speed_pct, FRAME_HOLD_SPEED_PCT_MIN, FRAME_HOLD_SPEED_PCT_MAX)
-	c.ambient_brightness = clamp(c.ambient_brightness, AMBIENT_BRIGHTNESS_MIN, AMBIENT_BRIGHTNESS_MAX)
-	c.ambient_softness = clamp(c.ambient_softness, AMBIENT_SOFTNESS_MIN, AMBIENT_SOFTNESS_MAX)
-	c.glass_frost = clamp(c.glass_frost, GLASS_FROST_MIN, GLASS_FROST_MAX)
-	c.cursor_hide_ms = clamp(c.cursor_hide_ms, CURSOR_HIDE_MS_MIN, CURSOR_HIDE_MS_MAX)
-	c.fullscreen_flash_ms = clamp(c.fullscreen_flash_ms, FULLSCREEN_FLASH_MS_MIN, FULLSCREEN_FLASH_MS_MAX)
-	if c.appearance_style != STYLE_GLASSY && c.appearance_style != STYLE_OPAQUE {
-		delete(c.appearance_style, c.watched_games.allocator)
-		c.appearance_style = strings.clone(DEFAULT_APPEARANCE_STYLE, c.watched_games.allocator)
+	for &info, s in SETTINGS {
+		#partial switch info.kind {
+		case .Port, .Count:
+			value := field(c, s, int)
+			value^ = clamp(value^, info.min, info.max)
+		case .Names:
+			clamp_names(field(c, s, [dynamic]string), info.text, c.allocator)
+		}
 	}
-	if c.glass_accent != GLASS_ACCENT_VIBRANCY && c.glass_accent != GLASS_ACCENT_AURORA {
-		delete(c.glass_accent, c.watched_games.allocator)
-		c.glass_accent = strings.clone(DEFAULT_GLASS_ACCENT, c.watched_games.allocator)
-	}
-	switch c.obs_recording_quality {
-	case QUALITY_HIGH, QUALITY_BALANCED, QUALITY_COMPACT:
-	case:
-		delete(c.obs_recording_quality, c.watched_games.allocator)
-		c.obs_recording_quality = strings.clone(DEFAULT_OBS_RECORDING_QUALITY, c.watched_games.allocator)
-	}
+}
 
-	allocator := c.watched_games.allocator
+@(private)
+clamp_names :: proc(list: ^[dynamic]string, fallback: string, allocator: runtime.Allocator) {
 	kept := 0
-	for name in c.watched_games {
+	for name in list {
 		trimmed := strings.trim_space(name)
 		if trimmed == "" {
 			delete(name, allocator)
@@ -269,15 +484,15 @@ config_clamp :: proc(c: ^Config) {
 		if len(trimmed) != len(name) {
 			copied := strings.clone(trimmed, allocator)
 			delete(name, allocator)
-			c.watched_games[kept] = copied
+			list[kept] = copied
 		} else {
-			c.watched_games[kept] = name
+			list[kept] = name
 		}
 		kept += 1
 	}
-	resize(&c.watched_games, kept)
-	if kept == 0 {
-		append(&c.watched_games, strings.clone(DEFAULT_WATCHED_GAME, allocator))
+	resize(list, kept)
+	if kept == 0 && fallback != "" {
+		append(list, strings.clone(fallback, allocator))
 	}
 }
 
@@ -311,56 +526,128 @@ config_check_dirs :: proc(c: Config) -> (message: string, ok: bool) {
 // A deep copy of c whose strings are allocated with allocator.
 config_clone :: proc(c: Config, allocator := context.allocator) -> Config {
 	copied := c
-	copied.obs_host = strings.clone(c.obs_host, allocator)
-	copied.obs_password = strings.clone(c.obs_password, allocator)
-	copied.obs_exe_path = strings.clone(c.obs_exe_path, allocator)
-	copied.buffer_dir = strings.clone(c.buffer_dir, allocator)
-	copied.clips_dir = strings.clone(c.clips_dir, allocator)
-	copied.appearance_style = strings.clone(c.appearance_style, allocator)
-	copied.glass_accent = strings.clone(c.glass_accent, allocator)
-	copied.obs_recording_quality = strings.clone(c.obs_recording_quality, allocator)
-	copied.watched_games = make([dynamic]string, 0, len(c.watched_games), allocator)
-	for name in c.watched_games {
-		append(&copied.watched_games, strings.clone(name, allocator))
+	copied.allocator = allocator
+	for &info, s in SETTINGS {
+		#partial switch info.kind {
+		case .Text, .Path:
+			value := field(&copied, s, string)
+			value^ = strings.clone(value^, allocator)
+		case .Names:
+			list := field(&copied, s, [dynamic]string)
+			list^ = clone_names(list[:], allocator)
+		}
 	}
-	copied.hidden_event_categories = make([dynamic]string, 0, len(c.hidden_event_categories), allocator)
-	for name in c.hidden_event_categories {
-		append(&copied.hidden_event_categories, strings.clone(name, allocator))
-	}
-	jumps := make([dynamic]string, 0, len(c.jump_skipped_event_categories), allocator)
-	for name in c.jump_skipped_event_categories {
-		append(&jumps, strings.clone(name, allocator))
-	}
-	copied.jump_skipped_event_categories = jumps
 	return copied
 }
 
-// Frees every string and list of c, with the allocator watched_games carries, and clears c.
+// Frees every string and list of c, with c.allocator, and clears c.
 config_destroy :: proc(c: ^Config) {
-	allocator := c.watched_games.allocator
-	if allocator.procedure != nil {
-		delete(c.obs_host, allocator)
-		delete(c.obs_password, allocator)
-		delete(c.obs_exe_path, allocator)
-		delete(c.buffer_dir, allocator)
-		delete(c.clips_dir, allocator)
-		delete(c.appearance_style, allocator)
-		delete(c.glass_accent, allocator)
-		delete(c.obs_recording_quality, allocator)
-		for name in c.watched_games {
-			delete(name, allocator)
+	if c.allocator.procedure != nil {
+		for &info, s in SETTINGS {
+			#partial switch info.kind {
+			case .Text, .Path:
+				delete(field(c, s, string)^, c.allocator)
+			case .Names:
+				list := field(c, s, [dynamic]string)
+				for name in list {delete(name, c.allocator)}
+				delete(list^)
+			}
 		}
-		delete(c.watched_games)
-		for name in c.hidden_event_categories {
-			delete(name, allocator)
-		}
-		delete(c.hidden_event_categories)
-		for name in c.jump_skipped_event_categories {
-			delete(name, allocator)
-		}
-		delete(c.jump_skipped_event_categories)
 	}
 	c^ = {}
+}
+
+// Whether a and b hold the same value for setting s.
+setting_equal :: proc(a, b: ^Config, s: Setting) -> bool {
+	switch SETTINGS[s].kind {
+	case .Text, .Path:
+		return field(a, s, string)^ == field(b, s, string)^
+	case .Port, .Count, .Choice:
+		return field(a, s, int)^ == field(b, s, int)^
+	case .Flag:
+		return field(a, s, bool)^ == field(b, s, bool)^
+	case .Names:
+		x, y := field(a, s, [dynamic]string), field(b, s, [dynamic]string)
+		if len(x) != len(y) {return false}
+		for name, i in x {
+			if name != y[i] {return false}
+		}
+		return true
+	}
+	return false
+}
+
+// Gives dst src's value for setting s, copying strings with dst.allocator.
+setting_copy :: proc(dst, src: ^Config, s: Setting) {
+	switch SETTINGS[s].kind {
+	case .Text, .Path:
+		value := field(dst, s, string)
+		delete(value^, dst.allocator)
+		value^ = strings.clone(field(src, s, string)^, dst.allocator)
+	case .Port, .Count, .Choice:
+		field(dst, s, int)^ = field(src, s, int)^
+	case .Flag:
+		field(dst, s, bool)^ = field(src, s, bool)^
+	case .Names:
+		set_names(dst, s, field(src, s, [dynamic]string)[:])
+	}
+}
+
+// Replaces the list setting s with copies of names, allocated with c.allocator.
+set_names :: proc(c: ^Config, s: Setting, names: []string) {
+	assert(SETTINGS[s].kind == .Names)
+	list := field(c, s, [dynamic]string)
+	for name in list {delete(name, c.allocator)}
+	clear(list)
+	for name in names {append(list, strings.clone(name, c.allocator))}
+}
+
+// The port or count setting s, for editing in place.
+number :: proc(c: ^Config, s: Setting) -> ^int {
+	assert(SETTINGS[s].kind == .Port || SETTINGS[s].kind == .Count)
+	return field(c, s, int)
+}
+
+// The flag setting s, for editing in place.
+flag :: proc(c: ^Config, s: Setting) -> ^bool {
+	assert(SETTINGS[s].kind == .Flag)
+	return field(c, s, bool)
+}
+
+// The text, path, port or count setting s as the settings form shows it, allocated with allocator.
+setting_text :: proc(c: ^Config, s: Setting, allocator := context.allocator) -> string {
+	#partial switch SETTINGS[s].kind {
+	case .Text, .Path:
+		return strings.clone(field(c, s, string)^, allocator)
+	case .Port, .Count:
+		return fmt.aprintf("%d", field(c, s, int)^, allocator = allocator)
+	}
+	panic("setting_text: not a text setting")
+}
+
+/*
+Sets the text, path, port or count setting s from what the settings form shows, `text`. A path is trimmed.
+A port or count is rounded and clamped to its range; an empty or invalid number (not a finite number) takes
+`current`'s value instead (E15).
+*/
+setting_parse :: proc(c: ^Config, s: Setting, text: string, current: ^Config) {
+	info := &SETTINGS[s]
+	#partial switch info.kind {
+	case .Text, .Path:
+		value := field(c, s, string)
+		delete(value^, c.allocator)
+		value^ = strings.clone(strings.trim_space(text) if info.kind == .Path else text, c.allocator)
+	case .Port, .Count:
+		value := field(c, s, int)
+		parsed, ok := strconv.parse_f64(strings.trim_space(text))
+		if !ok || math.is_nan(parsed) || math.is_inf(parsed) {
+			value^ = field(current, s, int)^
+		} else {
+			value^ = int(clamp(math.round(parsed), f64(info.min), f64(info.max)))
+		}
+	case:
+		panic("setting_parse: not a text setting")
+	}
 }
 
 // Creates the buffer, clips, data and audio cache folders, with their parents. Errors are ignored: a folder
@@ -374,10 +661,10 @@ ensure_dirs :: proc(c: Config, paths: Paths) {
 }
 
 // Applies the keys of the JSON object in text to c, replacing c's strings with ones allocated with
-// allocator. Returns false when text is not one JSON object or any known key has the wrong type or a value
+// c.allocator. Returns false when text is not one JSON object or any known key has the wrong type or a value
 // out of range for its type; c then holds a mix of old and new values and must be discarded.
 @(private)
-decode :: proc(text: string, c: ^Config, allocator: runtime.Allocator) -> bool {
+decode :: proc(text: string, c: ^Config) -> bool {
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	context.allocator = context.temp_allocator
 
@@ -391,202 +678,81 @@ decode :: proc(text: string, c: ^Config, allocator: runtime.Allocator) -> bool {
 	if !is_object {
 		return false
 	}
-
-	read_string(object, "obs_host", &c.obs_host, allocator) or_return
-	read_int(object, "obs_port", &c.obs_port, PORT_FIELD_MAX) or_return
-	read_string(object, "obs_password", &c.obs_password, allocator) or_return
-	read_string(object, "obs_exe_path", &c.obs_exe_path, allocator) or_return
-	read_string(object, "buffer_dir", &c.buffer_dir, allocator) or_return
-	read_string(object, "clips_dir", &c.clips_dir, allocator) or_return
-	read_int(object, "rolling_minutes", &c.rolling_minutes, COUNT_FIELD_MAX) or_return
-	read_int(object, "segment_seconds", &c.segment_seconds, COUNT_FIELD_MAX) or_return
-	read_int(object, "gsi_port", &c.gsi_port, PORT_FIELD_MAX) or_return
-	read_bool(object, "auto_record", &c.auto_record) or_return
-	read_bool(object, "auto_launch_obs", &c.auto_launch_obs) or_return
-	read_bool(object, "use_clipmos_obs_profile", &c.use_clipmos_obs_profile) or_return
-	read_string(object, "obs_recording_quality", &c.obs_recording_quality, allocator) or_return
-	read_int(object, "auto_stop_delay_secs", &c.auto_stop_delay_secs, COUNT_FIELD_MAX) or_return
-	read_string_list(object, "watched_games", &c.watched_games, allocator) or_return
-	read_int(object, "multikill_window_secs", &c.multikill_window_secs, COUNT_FIELD_MAX) or_return
-	read_int(object, "buffer_volume", &c.buffer_volume, COUNT_FIELD_MAX) or_return
-	read_bool(object, "buffer_muted", &c.buffer_muted) or_return
-	read_int(object, "editor_volume", &c.editor_volume, COUNT_FIELD_MAX) or_return
-	read_bool(object, "editor_muted", &c.editor_muted) or_return
-	read_int(object, "copy_limit_mb", &c.copy_limit_mb, COUNT_FIELD_MAX) or_return
-	read_bool(object, "minimize_to_tray", &c.minimize_to_tray) or_return
-	read_int(object, "frame_hold_speed_pct", &c.frame_hold_speed_pct, COUNT_FIELD_MAX) or_return
-	read_bool(object, "auto_clip_bounds", &c.auto_clip_bounds) or_return
-	read_bool(object, "fullscreen_dock_pinned", &c.fullscreen_dock_pinned) or_return
-	read_string_list(object, "hidden_event_categories", &c.hidden_event_categories, allocator) or_return
-	jumps := &c.jump_skipped_event_categories
-	read_string_list(object, "jump_skipped_event_categories", jumps, allocator) or_return
-	read_string(object, "appearance_style", &c.appearance_style, allocator) or_return
-	read_string(object, "glass_accent", &c.glass_accent, allocator) or_return
-	read_int(object, "ambient_brightness", &c.ambient_brightness, COUNT_FIELD_MAX) or_return
-	read_int(object, "ambient_softness", &c.ambient_softness, COUNT_FIELD_MAX) or_return
-	read_int(object, "glass_frost", &c.glass_frost, COUNT_FIELD_MAX) or_return
-	read_int(object, "cursor_hide_ms", &c.cursor_hide_ms, COUNT_FIELD_MAX) or_return
-	read_int(object, "fullscreen_flash_ms", &c.fullscreen_flash_ms, COUNT_FIELD_MAX) or_return
-	return true
-}
-
-// The largest value a port key (an unsigned 16-bit number in the prototype) may hold in the file.
-@(private)
-PORT_FIELD_MAX :: 65535
-// The largest value a count key (an unsigned 64-bit number in the prototype) may hold in the file; Config
-// keeps them in an int, so the file is held to what an int can store.
-@(private)
-COUNT_FIELD_MAX :: max(int)
-
-@(private)
-read_string :: proc(object: json.Object, key: string, field: ^string, allocator: runtime.Allocator) -> bool {
-	value, present := object[key]
-	if !present {
-		return true
-	}
-	text, is_string := value.(json.String)
-	if !is_string {
-		return false
-	}
-	delete(field^, allocator)
-	field^ = strings.clone(text, allocator)
-	return true
-}
-
-@(private)
-read_int :: proc(object: json.Object, key: string, field: ^int, maximum: int) -> bool {
-	value, present := object[key]
-	if !present {
-		return true
-	}
-	number, is_integer := value.(json.Integer)
-	if !is_integer || number < 0 || number > i64(maximum) {
-		return false
-	}
-	field^ = int(number)
-	return true
-}
-
-@(private)
-read_bool :: proc(object: json.Object, key: string, field: ^bool) -> bool {
-	value, present := object[key]
-	if !present {
-		return true
-	}
-	flag, is_bool := value.(json.Boolean)
-	if !is_bool {
-		return false
-	}
-	field^ = flag
-	return true
-}
-
-@(private)
-read_string_list :: proc(
-	object: json.Object,
-	key: string,
-	field: ^[dynamic]string,
-	allocator: runtime.Allocator,
-) -> bool {
-	value, present := object[key]
-	if !present {
-		return true
-	}
-	array, is_array := value.(json.Array)
-	if !is_array {
-		return false
-	}
-	for element in array {
-		if _, is_string := element.(json.String); !is_string {
-			return false
+	for &info, s in SETTINGS {
+		entry, present := object[info.key]
+		if !present {continue}
+		switch info.kind {
+		case .Text, .Path:
+			read := entry.(json.String) or_return
+			value := field(c, s, string)
+			delete(value^, c.allocator)
+			value^ = strings.clone(read, c.allocator)
+		case .Port, .Count:
+			number := entry.(json.Integer) or_return
+			if number < 0 || number > (PORT_MAX if info.kind == .Port else i64(max(int))) {return false}
+			field(c, s, int)^ = int(number)
+		case .Flag:
+			field(c, s, bool)^ = entry.(json.Boolean) or_return
+		case .Names:
+			array := entry.(json.Array) or_return
+			for element in array {
+				_ = element.(json.String) or_return
+			}
+			list := field(c, s, [dynamic]string)
+			for name in list {delete(name, c.allocator)}
+			clear(list)
+			for element in array {append(list, strings.clone(element.(json.String), c.allocator))}
+		case .Choice:
+			name := entry.(json.String) or_return
+			ordinal := info.number
+			for known, i in info.names {
+				if known == name {ordinal = i}
+			}
+			field(c, s, int)^ = ordinal
 		}
 	}
-	for name in field^ {
-		delete(name, allocator)
-	}
-	clear(field)
-	for element in array {
-		append(field, strings.clone(element.(json.String), allocator))
-	}
 	return true
 }
 
-// c as pretty JSON: 2-space indent, ": " after keys, keys in field order and no trailing newline, which is
+// c as pretty JSON: 2-space indent, ": " after keys, keys in SETTINGS order and no trailing newline, which is
 // how the prototype wrote the file. Allocated with allocator.
 @(private)
-encode :: proc(c: Config, allocator: runtime.Allocator) -> string {
+encode :: proc(c: ^Config, allocator: runtime.Allocator) -> string {
 	b := strings.builder_make(allocator)
 	strings.write_string(&b, "{\n")
-	write_key(&b, "obs_host")
-	write_json_string(&b, c.obs_host)
-	write_key(&b, "obs_port", first = false)
-	strings.write_int(&b, c.obs_port)
-	write_key(&b, "obs_password", first = false)
-	write_json_string(&b, c.obs_password)
-	write_key(&b, "obs_exe_path", first = false)
-	write_json_string(&b, c.obs_exe_path)
-	write_key(&b, "buffer_dir", first = false)
-	write_json_string(&b, c.buffer_dir)
-	write_key(&b, "clips_dir", first = false)
-	write_json_string(&b, c.clips_dir)
-	write_key(&b, "rolling_minutes", first = false)
-	strings.write_int(&b, c.rolling_minutes)
-	write_key(&b, "segment_seconds", first = false)
-	strings.write_int(&b, c.segment_seconds)
-	write_key(&b, "gsi_port", first = false)
-	strings.write_int(&b, c.gsi_port)
-	write_key(&b, "auto_record", first = false)
-	strings.write_string(&b, "true" if c.auto_record else "false")
-	write_key(&b, "auto_launch_obs", first = false)
-	strings.write_string(&b, "true" if c.auto_launch_obs else "false")
-	write_key(&b, "use_clipmos_obs_profile", first = false)
-	strings.write_string(&b, "true" if c.use_clipmos_obs_profile else "false")
-	write_key(&b, "obs_recording_quality", first = false)
-	write_json_string(&b, c.obs_recording_quality)
-	write_key(&b, "auto_stop_delay_secs", first = false)
-	strings.write_int(&b, c.auto_stop_delay_secs)
-	write_key(&b, "watched_games", first = false)
-	write_string_list(&b, c.watched_games[:])
-	write_key(&b, "multikill_window_secs", first = false)
-	strings.write_int(&b, c.multikill_window_secs)
-	write_key(&b, "buffer_volume", first = false)
-	strings.write_int(&b, c.buffer_volume)
-	write_key(&b, "buffer_muted", first = false)
-	strings.write_string(&b, "true" if c.buffer_muted else "false")
-	write_key(&b, "editor_volume", first = false)
-	strings.write_int(&b, c.editor_volume)
-	write_key(&b, "editor_muted", first = false)
-	strings.write_string(&b, "true" if c.editor_muted else "false")
-	write_key(&b, "copy_limit_mb", first = false)
-	strings.write_int(&b, c.copy_limit_mb)
-	write_key(&b, "minimize_to_tray", first = false)
-	strings.write_string(&b, "true" if c.minimize_to_tray else "false")
-	write_key(&b, "frame_hold_speed_pct", first = false)
-	strings.write_int(&b, c.frame_hold_speed_pct)
-	write_key(&b, "auto_clip_bounds", first = false)
-	strings.write_string(&b, "true" if c.auto_clip_bounds else "false")
-	write_key(&b, "fullscreen_dock_pinned", first = false)
-	strings.write_string(&b, "true" if c.fullscreen_dock_pinned else "false")
-	write_key(&b, "hidden_event_categories", first = false)
-	write_string_list(&b, c.hidden_event_categories[:])
-	write_key(&b, "jump_skipped_event_categories", first = false)
-	write_string_list(&b, c.jump_skipped_event_categories[:])
-	write_key(&b, "appearance_style", first = false)
-	write_json_string(&b, c.appearance_style)
-	write_key(&b, "glass_accent", first = false)
-	write_json_string(&b, c.glass_accent)
-	write_key(&b, "ambient_brightness", first = false)
-	strings.write_int(&b, c.ambient_brightness)
-	write_key(&b, "ambient_softness", first = false)
-	strings.write_int(&b, c.ambient_softness)
-	write_key(&b, "glass_frost", first = false)
-	strings.write_int(&b, c.glass_frost)
-	write_key(&b, "cursor_hide_ms", first = false)
-	strings.write_int(&b, c.cursor_hide_ms)
-	write_key(&b, "fullscreen_flash_ms", first = false)
-	strings.write_int(&b, c.fullscreen_flash_ms)
+	for &info, s in SETTINGS {
+		if s != min(Setting) {strings.write_string(&b, ",\n")}
+		strings.write_string(&b, "  ")
+		write_json_string(&b, info.key)
+		strings.write_string(&b, ": ")
+		switch info.kind {
+		case .Text, .Path:
+			write_json_string(&b, field(c, s, string)^)
+		case .Port, .Count:
+			strings.write_int(&b, field(c, s, int)^)
+		case .Flag:
+			strings.write_string(&b, "true" if field(c, s, bool)^ else "false")
+		case .Names:
+			write_string_list(&b, field(c, s, [dynamic]string)[:])
+		case .Choice:
+			write_json_string(&b, info.names[field(c, s, int)^])
+		}
+	}
 	strings.write_string(&b, "\n}")
 	return strings.to_string(b)
+}
+
+// The field of c that setting s describes, as a T.
+@(private)
+field :: proc(c: ^Config, s: Setting, $T: typeid) -> ^T {
+	return (^T)(uintptr(c) + SETTINGS[s].offset)
+}
+
+@(private)
+clone_names :: proc(names: []string, allocator: runtime.Allocator) -> [dynamic]string {
+	copied := make([dynamic]string, 0, len(names), allocator)
+	for name in names {append(&copied, strings.clone(name, allocator))}
+	return copied
 }
 
 // Writes `names` as a JSON array, one indented string per line, or `[]` when empty.
@@ -605,17 +771,6 @@ write_string_list :: proc(b: ^strings.Builder, names: []string) {
 		write_json_string(b, name)
 	}
 	strings.write_string(b, "\n  ]")
-}
-
-// Ends the previous member unless this is the first, then writes the indented key and its separator.
-@(private)
-write_key :: proc(b: ^strings.Builder, key: string, first := true) {
-	if !first {
-		strings.write_string(b, ",\n")
-	}
-	strings.write_string(b, "  ")
-	write_json_string(b, key)
-	strings.write_string(b, ": ")
 }
 
 // s as a quoted JSON string, escaped as serde_json does: quote, backslash and the short control escapes,

@@ -16,7 +16,7 @@ PASSWORD_LENGTH :: 24
 // to connect. Fields missing from the file, or holding the wrong JSON type, keep their zero values.
 Websocket_Config :: struct {
 	server_enabled: bool,
-	// 0 when absent, not an integer, or outside 1..65535.
+	// DEFAULT_WEBSOCKET_PORT when absent, not an integer, or outside 1..65535, as OBS does.
 	port:           int,
 	auth_required:  bool,
 	// Owned, allocated with the allocator passed to read_websocket_config; free with
@@ -24,12 +24,23 @@ Websocket_Config :: struct {
 	password:       string,
 }
 
-// %APPDATA%\obs-studio\plugin_config\obs-websocket\config.json, allocated with `allocator`. False when
-// APPDATA is unset or empty. Nothing is created or checked on disk.
-websocket_config_path :: proc(allocator := context.allocator) -> (path: string, ok: bool) {
+// What OBS's settings folder (config_root) holds, as far as Clipmos checks it: whether OBS has run, and
+// its WebSocket settings when the file could be read.
+Probe :: struct {
+	has_run:         bool,
+	websocket_found: bool,
+	websocket:       Websocket_Config,
+}
+
+// Reads OBS's settings folder, only reading. The WebSocket password is allocated with `allocator`.
+probe :: proc(allocator := context.allocator) -> (p: Probe) {
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD(ignore = allocator == context.temp_allocator)
-	root := config_root(context.temp_allocator) or_return
-	return websocket_config_file(root, allocator), true
+	root, found := config_root(context.temp_allocator)
+	if !found {return}
+	p.has_run = has_run(root)
+	path := websocket_config_file(root, context.temp_allocator)
+	p.websocket, p.websocket_found = read_websocket_config(path, allocator)
+	return
 }
 
 // `<root>\plugin_config\obs-websocket\config.json` under OBS's settings folder `root`, allocated with
@@ -69,9 +80,7 @@ read_websocket_config :: proc(
 	if enabled, is_bool := fields["server_enabled"].(json.Boolean); is_bool {
 		cfg.server_enabled = enabled
 	}
-	if port, is_integer := fields["server_port"].(json.Integer); is_integer && port >= 1 && port <= 65535 {
-		cfg.port = int(port)
-	}
+	cfg.port = websocket_port(fields)
 	if auth, is_bool := fields["auth_required"].(json.Boolean); is_bool {
 		cfg.auth_required = auth
 	}
@@ -88,13 +97,18 @@ websocket_config_destroy :: proc(cfg: ^Websocket_Config) {
 	cfg^ = {}
 }
 
-// Whether OBS's WebSocket settings file (websocket_config_path), which is only read, has the server on.
-// False when the file is missing, as before OBS first ran, or unreadable.
+// Whether OBS's WebSocket settings file, which is only read, has the server on. False when the file is
+// missing, as before OBS first ran, or unreadable.
 websocket_enabled :: proc() -> bool {
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
-	path := websocket_config_path(context.temp_allocator) or_return
-	cfg := read_websocket_config(path, context.temp_allocator) or_return
-	return cfg.server_enabled
+	return probe(context.temp_allocator).websocket.server_enabled
+}
+
+// The server_port of obs-websocket's settings, or DEFAULT_WEBSOCKET_PORT when it holds no port.
+@(private = "file")
+websocket_port :: proc(fields: json.Object) -> int {
+	port, is_integer := fields["server_port"].(json.Integer)
+	return int(port) if is_integer && port >= 1 && port <= 65535 else DEFAULT_WEBSOCKET_PORT
 }
 
 /*
@@ -138,10 +152,7 @@ enable_websocket :: proc(
 		fields = make(json.Object, context.temp_allocator)
 	}
 
-	port = DEFAULT_WEBSOCKET_PORT
-	if existing_port, is_integer := fields["server_port"].(json.Integer); is_integer {
-		if existing_port >= 1 && existing_port <= 65535 {port = int(existing_port)}
-	}
+	port = websocket_port(fields)
 	existing_password, _ := fields["server_password"].(json.String)
 	if enabled, _ := fields["server_enabled"].(json.Boolean); enabled {
 		auth, _ := fields["auth_required"].(json.Boolean)

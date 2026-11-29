@@ -41,7 +41,7 @@ games_menu_open :: proc(a: ^App) {
 	}
 	m := &s.games_menu
 	m.running = names
-	m.choices = games.running_choices(names, field_text(&s.watched_games), context.allocator)
+	m.choices = games.running_choices(names, field_text(&s.text[.Watched_Games]), context.allocator)
 	m.open = true
 	focus_clear(a)
 	a.dirty = true
@@ -68,7 +68,7 @@ games_menu_draw :: proc(a: ^App) {
 	m := &s.games_menu
 	if !m.open {return}
 	pal := palette(a)
-	presets := games.preset_choices(field_text(&s.watched_games), context.temp_allocator)
+	presets := games.preset_choices(field_text(&s.text[.Watched_Games]), context.temp_allocator)
 	pad, row_h, header_h, gap := dp(a, 5), dp(a, 26), dp(a, 22), dp(a, 6)
 	list_h := f32(clamp(len(m.choices), 1, GAMES_MENU_ROWS)) * row_h
 	height := pad * 2 + header_h + list_h
@@ -117,8 +117,9 @@ games_menu_draw :: proc(a: ^App) {
 		}
 	}
 	if chosen == "" {return}
-	appended := games.watched_append(field_text(&s.watched_games), chosen, context.temp_allocator)
-	field_set(&s.watched_games, appended)
+	field := &s.text[.Watched_Games]
+	field_set(field, games.watched_append(field_text(field), chosen, context.temp_allocator))
+	settings_edit_text(a, .Watched_Games)
 	games_menu_close(m)
 	a.dirty = true
 }

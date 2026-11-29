@@ -2,6 +2,7 @@ package gsi
 
 import "core:os"
 import "core:strings"
+import "clipmos:steam"
 
 // What ensure_cs2_cfg found and did.
 Ensure_Outcome :: enum {
@@ -28,7 +29,7 @@ ensure_cs2_cfg :: proc(
 	outcome: Ensure_Outcome,
 	message: string,
 ) {
-	roots := steam_roots(context.temp_allocator)
+	roots := steam.roots(context.temp_allocator)
 	dir, found := find_cs2_cfg_dir(roots[:], context.temp_allocator)
 	if !found {return .No_Cs2, ""}
 	return ensure_cs2_cfg_in(dir, port, allocator)
@@ -49,7 +50,7 @@ ensure_cs2_cfg_in :: proc(
 	outcome: Ensure_Outcome,
 	message: string,
 ) {
-	dir := normalize_dir(cfg_dir)
+	dir := steam.normalize_dir(cfg_dir)
 	path := strings.concatenate({dir, `\`, CFG_FILE_NAME}, context.temp_allocator)
 	legacy := strings.concatenate({dir, `\`, LEGACY_CFG_FILE_NAME}, context.temp_allocator)
 	current, read_err := os.read_entire_file(path, context.temp_allocator)

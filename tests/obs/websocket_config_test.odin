@@ -64,12 +64,12 @@ websocket_config_reads_auth_off :: proc(t: ^testing.T) {
 }
 
 @(test)
-websocket_config_missing_keys_keep_zero :: proc(t: ^testing.T) {
+websocket_config_missing_keys_keep_defaults :: proc(t: ^testing.T) {
 	cfg, ok := read_text(t, `{"first_load":true}`)
 	defer obs.websocket_config_destroy(&cfg)
 	testing.expect(t, ok)
 	testing.expect(t, !cfg.server_enabled)
-	testing.expect_value(t, cfg.port, 0)
+	testing.expect_value(t, cfg.port, obs.DEFAULT_WEBSOCKET_PORT)
 	testing.expect(t, !cfg.auth_required)
 	testing.expect_value(t, cfg.password, "")
 }
@@ -83,17 +83,17 @@ websocket_config_skips_wrong_typed_keys :: proc(t: ^testing.T) {
 	defer obs.websocket_config_destroy(&cfg)
 	testing.expect(t, ok)
 	testing.expect(t, cfg.server_enabled)
-	testing.expect_value(t, cfg.port, 0)
+	testing.expect_value(t, cfg.port, obs.DEFAULT_WEBSOCKET_PORT)
 	testing.expect(t, !cfg.auth_required)
 	testing.expect_value(t, cfg.password, "")
 }
 
 @(test)
-websocket_config_rejects_out_of_range_port :: proc(t: ^testing.T) {
+websocket_config_takes_the_default_for_an_out_of_range_port :: proc(t: ^testing.T) {
 	for text in ([]string{`{"server_port":0}`, `{"server_port":65536}`, `{"server_port":-1}`, `{"server_port":4455.5}`}) {
 		cfg, ok := read_text(t, text)
 		testing.expect(t, ok)
-		testing.expectf(t, cfg.port == 0, "%s gave port %d", text, cfg.port)
+		testing.expectf(t, cfg.port == obs.DEFAULT_WEBSOCKET_PORT, "%s gave port %d", text, cfg.port)
 		obs.websocket_config_destroy(&cfg)
 	}
 	cfg, ok := read_text(t, `{"server_port":65535}`)

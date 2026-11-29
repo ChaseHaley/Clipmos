@@ -1,7 +1,6 @@
 package main
 
 import "core:math"
-import "clipmos:config"
 import "cosmos:render"
 
 // Shared frosted-glass and ambient-glow parameters, in DIPs. Both windowed islands and fullscreen overlays
@@ -31,18 +30,9 @@ AMBIENT_CROP :: 0.06
 // 100%, 100%).
 @(private = "file")
 glass_levels :: proc(a: ^App) -> (brightness, softness, frost: f32) {
-	if a.settings.open {
-		if a.settings.style_opaque {return 0, 1, 1}
-		brightness = clamp(f32(a.settings.ambient_brightness), 0, 100) / 100
-		softness = clamp(f32(a.settings.ambient_softness), 0, 100) / 100
-		frost = clamp(f32(a.settings.glass_frost), f32(config.GLASS_FROST_MIN), 100) / 100
-		return
-	}
-	if a.config.appearance_style == config.STYLE_OPAQUE {return 0, 1, 1}
-	brightness = clamp(f32(a.config.ambient_brightness), 0, 100) / 100
-	softness = clamp(f32(a.config.ambient_softness), 0, 100) / 100
-	frost = clamp(f32(a.config.glass_frost), f32(config.GLASS_FROST_MIN), 100) / 100
-	return
+	c := settings_shown(a)
+	if c.appearance_style == .Opaque {return 0, 1, 1}
+	return f32(c.ambient_brightness) / 100, f32(c.ambient_softness) / 100, f32(c.glass_frost) / 100
 }
 
 // Draws the windowed ambient backdrop over `full`: a blurred, saturated mirror of the active video texture

@@ -3,7 +3,8 @@ package main
 import "core:fmt"
 import "core:math"
 import "core:os"
-import "core:strings"
+import "clipmos:config"
+import "clipmos:games"
 import "clipmos:obs"
 import "clipmos:process"
 import "cosmos:platform"
@@ -43,17 +44,6 @@ Setup_State :: enum {
 	Hidden,
 }
 
-// What Clipmos knows of the CS2 GSI cfg from its installer's last run.
-Setup_Gsi :: enum {
-	// No run finished yet.
-	Unknown,
-	Running,
-	// No CS2 cfg folder was found, so CS2 is taken as not installed.
-	No_Cs2,
-	Installed,
-	Failed,
-}
-
 // Everything setup_checks_evaluate decides from, gathered from the app by setup_inputs.
 Setup_Inputs :: struct {
 	// The configured OBS executable exists.
@@ -73,7 +63,7 @@ Setup_Inputs :: struct {
 	// Both ffmpeg and ffprobe resolve to a program.
 	ffmpeg_found:    bool,
 	cs2_watched:     bool,
-	gsi:             Setup_Gsi,
+	gsi:             Gsi_Install_State,
 }
 
 // What a row's button does.
@@ -87,10 +77,11 @@ Setup_Action :: enum {
 }
 
 /*
-The checklist's state in App: the disk checks as of `probe_at` (the next time they may run), whether the
-last empty viewer showed the checklist, and where it laid each action's button (empty when not shown).
-`own_profile` is the card's choice, for an OBS that has run, to keep recording with the user's own OBS
-profile; unticked (false), the recommended default, Set Up OBS makes the separate Clipmos profile.
+The checklist's state in App: the disk checks as of `probe_at` (the next time they may run; they run only
+while the recorder does), whether the last empty viewer showed the checklist, and where it laid each
+action's button (empty when not shown). `own_profile` is the card's choice, for an OBS that has run, to keep
+recording with the user's own OBS profile; unticked (false), the recommended default, Set Up OBS makes the
+separate Clipmos profile.
 */
 Setup_Checklist :: struct {
 	obs_installed:   bool,
@@ -306,7 +297,8 @@ setup_checklist_draw :: proc(a: ^App, box: Rect) -> bool {
 	s.shown = !setup_all_ready(states)
 	if !s.shown {return false}
 
-	scene_name := a.snapshot.scene_name if a.has_snapshot else ""
+	snapshot := services_snapshot(a)
+	scene_name := snapshot.scene_name if snapshot != nil else ""
 	rows: [Setup_Check]Setup_Row
 	for state, check in states {rows[check] = setup_row(check, state, inputs, scene_name)}
 	pad := dp(a, SETUP_PAD)
@@ -354,67 +346,38 @@ setup_inputs :: proc(a: ^App) -> Setup_Inputs {
 		ffmpeg_found    = s.ffmpeg_found,
 		setup_running   = obs_setup_running(a),
 	}
-	if a.has_snapshot {
-		inputs.obs_running = a.snapshot.obs_process_running
-		inputs.obs_connected = a.snapshot.obs.connected
-		inputs.obs_error = a.snapshot.obs.last_error != ""
-		inputs.scene_check = a.snapshot.scene_check
+	if snapshot := services_snapshot(a); snapshot != nil {
+		inputs.obs_running = snapshot.obs_process_running
+		inputs.obs_connected = snapshot.obs.connected
+		inputs.obs_error = snapshot.obs.last_error != ""
+		inputs.scene_check = snapshot.scene_check
 	}
-	for game in a.config.watched_games {
-		if strings.equal_fold(strings.trim_space(game), "cs2.exe") {
-			inputs.cs2_watched = true
-			break
-		}
-	}
-	install := &a.services.install
-	switch {
-	case install.thread != nil:
-		inputs.gsi = .Running
-	case !install.checked:
-		inputs.gsi = .Unknown
-	case:
-		switch install.outcome {
-		case .No_Cs2:
-			inputs.gsi = .No_Cs2
-		case .Up_To_Date, .Installed:
-			inputs.gsi = .Installed
-		case .Failed:
-			inputs.gsi = .Failed
-		}
-	}
+	inputs.cs2_watched = games.watches(a.config.watched_games[:], config.DEFAULT_WATCHED_GAME)
+	inputs.gsi = a.services.install.state
 	return inputs
 }
 
 /*
-Runs the checks that read the disk again once `probe_at` has passed: the configured OBS executable, whether
-OBS has run, OBS's WebSocket settings file, and ffmpeg and ffprobe as process.tool_path resolves them.
-Without services (headless tests) nothing is read, and the cached values are whatever the test set.
+Runs the checks that read the disk again once `probe_at` has passed: the configured OBS executable, OBS's
+settings folder (obs.probe), and ffmpeg and ffprobe as process.tool_path resolves them. Only while the
+recorder runs: headless tests run without it and set the cached values themselves.
 */
 @(private = "file")
 setup_probe :: proc(a: ^App) {
 	s := &a.setup
-	if !a.options.services || a.now_ms < s.probe_at {return}
+	if !a.services.recorder_running || a.now_ms < s.probe_at {return}
 	s.probe_at = a.now_ms + SETUP_PROBE_EVERY_MS
 	s.obs_installed = os.is_file(a.config.obs_exe_path)
-	root, found := obs.config_root(context.temp_allocator)
-	s.obs_has_run = found && obs.has_run(root)
-	s.websocket_ready = setup_websocket_ready(a)
+	found := obs.probe(context.temp_allocator)
+	s.obs_has_run = found.has_run
+	ws := found.websocket
+	s.websocket_ready =
+		ws.server_enabled &&
+		ws.port == a.config.obs_port &&
+		(!ws.auth_required || ws.password == a.config.obs_password)
 	_, ffmpeg := process.find_on_path(process.tool_path(.Ffmpeg), context.temp_allocator)
 	_, ffprobe := process.find_on_path(process.tool_path(.Ffprobe), context.temp_allocator)
 	s.ffmpeg_found = ffmpeg && ffprobe
-}
-
-// Whether OBS's WebSocket settings file, which is only read, has the server on, on the configured port
-// (4455 when the file names none) and with the configured password when authentication is on.
-@(private = "file")
-setup_websocket_ready :: proc(a: ^App) -> bool {
-	path, found := obs.websocket_config_path(context.temp_allocator)
-	if !found {return false}
-	ws, read := obs.read_websocket_config(path, context.temp_allocator)
-	if !read || !ws.server_enabled {return false}
-	port := ws.port if ws.port != 0 else obs.DEFAULT_WEBSOCKET_PORT
-	if port != a.config.obs_port {return false}
-	return !ws.auth_required || ws.password == a.config.obs_password
 }
 
 // The card's height for the rows that show, with or without their details.
@@ -505,12 +468,11 @@ setup_action_run :: proc(a: ^App, action: Setup_Action) {
 		settings_open(a)
 	case .Set_Up_Obs:
 		// A new OBS gets the Clipmos profile whatever the choice (obs_setup_run), and its row offers none.
-		quality := recording_quality_from_name(a.config.obs_recording_quality)
-		obs_setup_run(a, !a.setup.own_profile, quality)
+		obs_setup_run(a, !a.setup.own_profile, a.config.obs_recording_quality)
 	case .Connect_Obs:
 		// The button shows only while OBS is not connected, so the toggle connects.
 		services_connect_toggle(a)
 	case .Install_Gsi:
-		services_install_gsi(a)
+		services_install_gsi(a, auto = false)
 	}
 }

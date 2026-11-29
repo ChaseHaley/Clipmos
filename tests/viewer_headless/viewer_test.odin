@@ -12,6 +12,7 @@ import "core:time"
 import "clipmos:buffer"
 import "clipmos:events"
 import "clipmos:config"
+import "clipmos:recorder"
 import "clipmos:timeline"
 import "cosmos:input"
 import "cosmos:ui"
@@ -65,11 +66,10 @@ run :: proc(t: ^testing.T, root, media: string) {
 	if !testing.expect(t, started, "Clipmos did not start") {return}
 	cache: buffer.Probe_Cache
 	now := time.time_to_unix_nano(time.now()) / i64(time.Millisecond)
-	a.snapshot = {buffer = buffer.scan(media, &cache, false, now), scanned_ms = now}
+	a.services.snapshot = recorder.Snapshot{buffer = buffer.scan(media, &cache, false, now), scanned_ms = now}
 	buffer.cache_destroy(&cache)
-	a.has_snapshot = true
 	add_events(a)
-	segs := &a.snapshot.buffer.segments
+	segs := &app.services_snapshot(a).buffer.segments
 	if !testing.expectf(t, len(segs) == SEGMENTS, "scanned %d segments", len(segs)) {return}
 	pump(a, 2, nil)
 	app.viewer_seek_ms(a, segs[1].start_ms + 1500)
@@ -121,7 +121,7 @@ check_step :: proc(t: ^testing.T, a: ^app.App) {
 // Start clip with no range opens a 30 s range, ending at the buffer's end at most.
 @(private = "file")
 check_mark_in :: proc(t: ^testing.T, a: ^app.App) {
-	segs := a.snapshot.buffer.segments
+	segs := app.services_snapshot(a).buffer.segments
 	app.clear_range(a)
 	at := segs[0].start_ms + 1000
 	app.mark_in(a, at)
@@ -138,7 +138,7 @@ check_mark_in :: proc(t: ^testing.T, a: ^app.App) {
 // Alt+drag on the End handle shifts both bounds by the same amount and keeps the length.
 @(private = "file")
 check_alt_drag :: proc(t: ^testing.T, a: ^app.App) {
-	segs := a.snapshot.buffer.segments
+	segs := app.services_snapshot(a).buffer.segments
 	app.clear_range(a)
 	start := segs[0].start_ms + 2000
 	app.mark_in(a, start)
@@ -188,7 +188,7 @@ check_video_clicks :: proc(t: ^testing.T, a: ^app.App) {
 // found as the dock lays it out: after the speaker button (and the inline volume slider when it shows).
 @(private = "file")
 check_start_button :: proc(t: ^testing.T, a: ^app.App) {
-	segs := a.snapshot.buffer.segments
+	segs := app.services_snapshot(a).buffer.segments
 	app.clear_range(a)
 	app.viewer_seek_ms(a, segs[0].start_ms + 2000)
 	pump(a, 300, shows)
@@ -227,7 +227,7 @@ check_volume :: proc(t: ^testing.T, a: ^app.App) {
 	testing.expectf(t, pump(a, 100, reaches), "mpv's volume is %v", a.viewer.player.state.volume)
 
 	// A clip preview and the buffer reload after it keep the level.
-	segs := a.snapshot.buffer.segments
+	segs := app.services_snapshot(a).buffer.segments
 	app.viewer_preview_clip(a, buffer.Clip{filename = "segment_1.mp4", path = segs[0].path})
 	pump(a, 300, shows)
 	pump(a, 10, nil)
@@ -268,7 +268,7 @@ check_track_click :: proc(t: ^testing.T, a: ^app.App) {
 // Adds two isolated events and a dense run of ten within 2.7 s, 20 s into the buffer.
 @(private = "file")
 add_events :: proc(a: ^app.App) {
-	base := a.snapshot.buffer.segments[0].start_ms
+	base := app.services_snapshot(a).buffer.segments[0].start_ms
 	add :: proc(a: ^app.App, i: int, at: i64, kind: events.Kind, label: string) {
 		e := events.Event {
 			id           = fmt.tprintf("event-%d", i),
@@ -381,7 +381,7 @@ check_wheel :: proc(t: ^testing.T, a: ^app.App) {
 // instead of paging back to the playhead; a seek lets the window follow the playhead again.
 @(private = "file")
 check_pan_while_playing :: proc(t: ^testing.T, a: ^app.App) {
-	segs := &a.snapshot.buffer.segments
+	segs := &app.services_snapshot(a).buffer.segments
 	tl := &a.timeline
 	app.timeline_fit(a)
 	app.viewer_seek_ms(a, segs[1].start_ms + 7000)
@@ -429,7 +429,7 @@ wheel :: proc(a: ^app.App, at: [2]f32, notches: f32, modifiers: input.Modifiers)
 // own segment reloads exactly once.
 @(private = "file")
 check_reload_cadence :: proc(t: ^testing.T, a: ^app.App) {
-	segs := &a.snapshot.buffer.segments
+	segs := &app.services_snapshot(a).buffer.segments
 	app.viewer_seek_ms(a, segs[1].start_ms + 1500)
 	pump(a, 300, shows)
 	loads := a.viewer.loads

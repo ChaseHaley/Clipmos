@@ -100,7 +100,7 @@ confirm_open :: proc(a: ^App, message: string, confirm_label: string, action: Co
 
 // Whether a modal surface has the input: the confirm dialog or the settings panel.
 modal_open :: proc(a: ^App) -> bool {
-	return a.overlays.confirm_shown || settings_is_open(a)
+	return a.overlays.confirm_shown || a.settings.open
 }
 
 // Frees the open question, if any.
