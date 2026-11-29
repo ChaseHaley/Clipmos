@@ -13,7 +13,6 @@ package audiolib
 
 import "core:crypto"
 import "core:encoding/uuid"
-import "core:fmt"
 import "core:os"
 import "core:slice"
 import "core:strconv"
@@ -42,6 +41,43 @@ Called while a YouTube import runs, on the thread that runs it, with the overall
 (0..1, never decreasing) and a short stage text for the UI.
 */
 Progress_Proc :: #type proc(fraction: f64, stage: string, user: rawptr)
+
+// Why a library or yt-dlp operation failed.
+Failure :: enum {
+	None,
+	Cancelled,
+	// import_youtube takes only http(s) URLs.
+	Invalid_Url,
+	// delete_item refuses empty names, names that could reach outside the library, and folders.
+	Invalid_Name,
+	// A file or folder could not be made, copied, read, renamed or removed: `os_error`.
+	File,
+	// The program (yt-dlp, or curl.exe for an install) did not run, or its output could not be read: `spawn`.
+	Not_Run,
+	Timed_Out,
+	// The program exited with an error; `detail` is the last line it wrote.
+	Program_Failed,
+	// yt-dlp finished without leaving an audio file.
+	No_Audio,
+	// yt-dlp's checksum list has no entry for yt-dlp.exe.
+	Not_Listed,
+	// The downloaded yt-dlp does not match its published SHA-256.
+	Mismatch,
+}
+
+// A failure and the values that say how. `detail` is allocated with the allocator the operation was given;
+// free it with error_destroy.
+Error :: struct {
+	failure:  Failure,
+	os_error: os.Error,
+	spawn:    process.Error,
+	detail:   string,
+}
+
+error_destroy :: proc(err: ^Error, allocator := context.allocator) {
+	delete(err.detail, allocator)
+	err^ = {}
+}
 
 // The length of the uuid prefix of every stored file name.
 ID_LENGTH :: uuid.EXPECTED_LENGTH
@@ -109,19 +145,11 @@ items_destroy :: proc(items: ^[dynamic]Item) {
 }
 
 /*
-Copies source_path into the library under a fresh "<uuid>_<file name>" name. On success message is
-empty; on failure item is empty and message is "Failed to stage audio file: <reason>", allocated
-with `allocator`. The item's strings are allocated with `allocator` too.
+Copies source_path into the library under a fresh "<uuid>_<file name>" name. On failure (File) the item
+is empty. The item's strings are allocated with `allocator`.
 */
 @(require_results)
-import_file :: proc(
-	dir, source_path: string,
-	allocator := context.allocator,
-) -> (
-	item: Item,
-	message: string,
-	ok: bool,
-) {
+import_file :: proc(dir, source_path: string, allocator := context.allocator) -> (item: Item, err: Error) {
 	ensure_dir(dir)
 	filename := os.base(source_path)
 	if filename == "" || filename == "." || filename == ".." {filename = DEFAULT_FILENAME}
@@ -132,18 +160,17 @@ import_file :: proc(
 	path := join(dir, serve_name, allocator)
 
 	info: os.File_Info
-	err := os.copy_file(path, source_path)
-	if err == nil {info, err = os.stat(path, allocator)}
+	os_error := os.copy_file(path, source_path)
+	if os_error == nil {info, os_error = os.stat(path, allocator)}
 	defer os.file_info_delete(info, allocator)
-	if err != nil {
+	if os_error != nil {
 		// A copy that failed halfway must not show up in the library.
 		_ = os.remove(path)
 		delete(serve_name, allocator)
 		delete(path, allocator)
-		message = fmt.aprintf("Failed to stage audio file: %s", os.error_string(err), allocator = allocator)
-		return {}, message, false
+		return {}, {failure = .File, os_error = os_error}
 	}
-	return to_item_at(serve_name, path, info, allocator), "", true
+	return to_item_at(serve_name, path, info, allocator), {}
 }
 
 /*
@@ -152,8 +179,8 @@ reporting progress through `progress` (may be nil) and stopping when `cancel` (m
 true. Blocks until yt-dlp ends, so it belongs on a worker thread.
 
 Only http(s) URLs are accepted; is_youtube_url is the stricter check for the UI. On failure or cancel
-every file the download left in dir is removed. On success message is empty; otherwise item is empty
-and message is the text to show, allocated with `allocator` like the item's strings.
+the item is empty and every file the download left in dir is removed. The item's strings and the error
+are allocated with `allocator`.
 */
 @(require_results)
 import_youtube :: proc(
@@ -165,12 +192,11 @@ import_youtube :: proc(
 	allocator := context.allocator,
 ) -> (
 	item: Item,
-	message: string,
-	ok: bool,
+	err: Error,
 ) {
 	trimmed := strings.trim_space(url)
 	if !strings.has_prefix(trimmed, "http://") && !strings.has_prefix(trimmed, "https://") {
-		return {}, strings.clone("Please enter a valid http(s) YouTube URL", allocator), false
+		return {}, {failure = .Invalid_Url}
 	}
 	ensure_dir(dir)
 
@@ -189,34 +215,39 @@ import_youtube :: proc(
 		on_line = on_download_line,
 		user    = &download,
 	}
-	result, err := process.run(argv, options, allocator)
+	result, spawn := process.run(argv, options, allocator)
 	defer delete(result.stdout, allocator)
 	defer delete(result.stderr, allocator)
 
-	switch {
-	case err == .Not_Found:
-		message = strings.clone("Failed to run yt-dlp: program not found", allocator)
-	case err == .Start_Failed:
-		message = strings.clone("Failed to run yt-dlp: the process could not be started", allocator)
-	case err == .Io:
-		message = strings.clone("yt-dlp failed: its output could not be read", allocator)
-	case result.cancelled:
-		message = strings.clone("YouTube import cancelled", allocator)
-	case result.exit_code != 0:
-		message = fmt.aprintf("yt-dlp failed: %s", last_line(result.stderr), allocator = allocator)
+	err = run_error(result, spawn, allocator)
+	if err.failure == .None {
+		claimed: bool
+		item, claimed = claim_download(dir, id, allocator)
+		if !claimed {err.failure = .No_Audio}
 	}
-	if message != "" {
+	if err.failure != .None {
 		discard_download(dir, id)
-		return {}, message, false
-	}
-
-	item, ok = claim_download(dir, id, allocator)
-	if !ok {
-		discard_download(dir, id)
-		return {}, strings.clone("yt-dlp finished, but extracted audio file was not found", allocator), false
+		return {}, err
 	}
 	report(&download, 1, "Saved")
-	return item, "", true
+	return item, {}
+}
+
+// How a program run went: no failure when it exited cleanly. A failure's detail is the last line the
+// program wrote to stderr, allocated with `allocator`.
+@(private)
+run_error :: proc(result: process.Run_Result, spawn: process.Error, allocator := context.allocator) -> Error {
+	switch {
+	case spawn != .None:
+		return {failure = .Not_Run, spawn = spawn}
+	case result.cancelled:
+		return {failure = .Cancelled}
+	case result.timed_out:
+		return {failure = .Timed_Out}
+	case result.exit_code != 0:
+		return {failure = .Program_Failed, detail = strings.clone(last_line(result.stderr), allocator)}
+	}
+	return {}
 }
 
 /*
@@ -326,24 +357,20 @@ discard_download :: proc(dir, id: string) {
 }
 
 /*
-Removes dir\serve_name. Names with "/", "\", ":" or "..", and empty names, are rejected with
-"Invalid filename" so nothing outside dir can be reached; so is a name that is a directory. A missing
-file is fine. On success message is empty; a failure's message is allocated with
-context.temp_allocator.
+Removes dir\serve_name. Names with "/", "\", ":" or "..", and empty names, are rejected (Invalid_Name)
+so nothing outside dir can be reached; so is a name that is a directory. A missing file is fine.
 */
 @(require_results)
-delete_item :: proc(dir, serve_name: string) -> (message: string, ok: bool) {
+delete_item :: proc(dir, serve_name: string) -> Error {
 	if serve_name == "" || strings.contains_any(serve_name, `/\:`) || strings.contains(serve_name, "..") {
-		return "Invalid filename", false
+		return {failure = .Invalid_Name}
 	}
 	path := join(dir, serve_name, context.allocator)
 	defer delete(path)
-	if os.is_directory(path) {return "Invalid filename", false}
-	if !os.exists(path) {return "", true}
-	if err := os.remove(path); err != nil {
-		return fmt.tprintf("Failed to delete audio file: %s", os.error_string(err)), false
-	}
-	return "", true
+	if os.is_directory(path) {return {failure = .Invalid_Name}}
+	if !os.exists(path) {return {}}
+	if os_error := os.remove(path); os_error != nil {return {failure = .File, os_error = os_error}}
+	return {}
 }
 
 /*

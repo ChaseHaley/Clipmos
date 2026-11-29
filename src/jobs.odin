@@ -3,7 +3,6 @@ package main
 import "core:fmt"
 import "core:os"
 import "core:strings"
-import "core:sync"
 import "core:time"
 import "clipmos:audiolib"
 import "clipmos:buffer"
@@ -113,17 +112,16 @@ Jobs_Progress :: struct {
 }
 
 /*
-A finished job, owning its strings. An export's outcome is `result`. An import or yt-dlp run has `message`,
-the error text (or yt-dlp's own words on an update); an import's new library item is `filename` and
-`serve_name`.
+A finished job, owning its strings. An export's outcome is `result`; an import's or yt-dlp run's is
+`failure`, with yt-dlp's own words after an update in `said`. An import's new library item is `filename`
+and `serve_name`.
 */
 Jobs_Done :: struct {
 	kind:       Job_Kind,
 	target:     Export_Target,
-	ok:         bool,
-	cancelled:  bool,
 	result:     export.Result,
-	message:    string,
+	failure:    audiolib.Error,
+	said:       string,
 	filename:   string,
 	serve_name: string,
 }
@@ -531,19 +529,15 @@ jobs_run :: proc(w: ^Jobs_Worker, request: ^Jobs_Request) {
 		r.request.segments = r.summary.segments[:]
 		result := export.run(r.tools, r.request, r.output, jobs_progress, &run, &w.cancel)
 		done = Jobs_Done {
-			kind      = r.kind,
-			target    = r.target,
-			ok        = result.failure == .None,
-			cancelled = result.failure == .Cancelled,
-			result    = result,
+			kind   = r.kind,
+			target = r.target,
+			result = result,
 		}
 	case Jobs_Import:
-		item, message, ok := audiolib.import_youtube(r.tools, r.dir, r.url, jobs_progress, &run, &w.cancel)
+		item, failure := audiolib.import_youtube(r.tools, r.dir, r.url, jobs_progress, &run, &w.cancel)
 		done = Jobs_Done {
 			kind       = .Youtube_Import,
-			ok         = ok,
-			cancelled  = !ok && sync.atomic_load(&w.cancel),
-			message    = message,
+			failure    = failure,
 			filename   = item.filename,
 			serve_name = item.serve_name,
 		}
@@ -552,11 +546,10 @@ jobs_run :: proc(w: ^Jobs_Worker, request: ^Jobs_Request) {
 		done.kind = r.kind
 		if r.kind == .Ytdlp_Install {
 			exe, sums := audiolib.YTDLP_EXE_URL, audiolib.YTDLP_SUMS_URL
-			done.message, done.ok = audiolib.ytdlp_install(r.bin_dir, exe, sums, jobs_progress, &run, &w.cancel)
+			done.failure = audiolib.ytdlp_install(r.bin_dir, exe, sums, jobs_progress, &run, &w.cancel)
 		} else {
-			done.message, done.ok = audiolib.ytdlp_update(r.bin_dir, &w.cancel)
+			done.said, done.failure = audiolib.ytdlp_update(r.bin_dir, &w.cancel)
 		}
-		done.cancelled = !done.ok && sync.atomic_load(&w.cancel)
 	}
 	worker_post(w, Jobs_Message(done))
 }
@@ -582,7 +575,8 @@ jobs_message_destroy :: proc(m: ^Jobs_Message) {
 		delete(v.stage)
 	case Jobs_Done:
 		export.result_destroy(&v.result)
-		delete(v.message)
+		audiolib.error_destroy(&v.failure)
+		delete(v.said)
 		delete(v.filename)
 		delete(v.serve_name)
 	}

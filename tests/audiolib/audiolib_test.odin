@@ -161,12 +161,12 @@ import_file_copies_and_lists_newest_first :: proc(t: ^testing.T) {
 	write_file(t, first_source, "first audio")
 	write_file(t, unicode_source, "unicode audio")
 
-	first, first_message, first_ok := audiolib.import_file(cache, first_source)
+	first, first_err := audiolib.import_file(cache, first_source)
 	defer audiolib.item_destroy(first)
-	testing.expect(t, first_ok, first_message)
-	unicode, unicode_message, unicode_ok := audiolib.import_file(cache, unicode_source)
+	testing.expect_value(t, first_err.failure, audiolib.Failure.None)
+	unicode, unicode_err := audiolib.import_file(cache, unicode_source)
 	defer audiolib.item_destroy(unicode)
-	testing.expect(t, unicode_ok, unicode_message)
+	testing.expect_value(t, unicode_err.failure, audiolib.Failure.None)
 
 	testing.expect_value(t, first.filename, "first song.mp3")
 	testing.expect_value(t, unicode.filename, "Résumé — 曲.flac")
@@ -210,11 +210,10 @@ import_file_reports_a_missing_source :: proc(t: ^testing.T) {
 	cache := make_dir(t)
 	defer remove_dir(cache)
 
-	item, message, ok := audiolib.import_file(cache, path_in(cache, "missing.mp3"))
+	item, err := audiolib.import_file(cache, path_in(cache, "missing.mp3"))
 	defer audiolib.item_destroy(item)
-	defer delete(message)
-	testing.expect(t, !ok, "a missing source fails")
-	testing.expectf(t, strings.has_prefix(message, "Failed to stage audio file: "), "message %q", message)
+	testing.expect_value(t, err.failure, audiolib.Failure.File)
+	testing.expect(t, err.os_error != nil, "the failure names the file error")
 	testing.expect_value(t, len(names_in(t, cache)), 0)
 }
 
@@ -242,12 +241,10 @@ delete_item_removes_only_files_in_the_cache :: proc(t: ^testing.T) {
 	write_file(t, path_in(cache, inside), "song")
 	testing.expect_value(t, os.make_directory(path_in(cache, "folder")), nil)
 
-	message, ok := audiolib.delete_item(cache, inside)
-	testing.expect(t, ok, message)
+	testing.expect_value(t, audiolib.delete_item(cache, inside).failure, audiolib.Failure.None)
 	testing.expect(t, !os.exists(path_in(cache, inside)), "the item is removed")
 
-	message, ok = audiolib.delete_item(cache, inside)
-	testing.expect(t, ok, "deleting a missing item is fine")
+	testing.expect_value(t, audiolib.delete_item(cache, inside).failure, audiolib.Failure.None)
 
 	invalid := [?]string {
 		"",
@@ -261,9 +258,8 @@ delete_item_removes_only_files_in_the_cache :: proc(t: ^testing.T) {
 		"folder",
 	}
 	for name in invalid {
-		message, ok = audiolib.delete_item(cache, name)
-		testing.expectf(t, !ok, "%q must be rejected", name)
-		testing.expect_value(t, message, "Invalid filename")
+		failure := audiolib.delete_item(cache, name).failure
+		testing.expectf(t, failure == .Invalid_Name, "%q must be rejected, got %v", name, failure)
 	}
 	testing.expect(t, os.exists(outside), "nothing outside the cache is removed")
 	testing.expect(t, os.is_directory(path_in(cache, "folder")), "directories are never removed")
@@ -276,11 +272,9 @@ import_youtube_rejects_non_http_urls :: proc(t: ^testing.T) {
 
 	urls := [?]string{"", "   ", "www.youtube.com/watch?v=x", "file:///C:/x.mp3"}
 	for url in urls {
-		item, message, ok := audiolib.import_youtube(nil, cache, url, nil, nil, nil)
-		testing.expect(t, !ok, "only http(s) URLs are accepted")
-		testing.expect_value(t, message, "Please enter a valid http(s) YouTube URL")
+		item, err := audiolib.import_youtube(nil, cache, url, nil, nil, nil)
+		testing.expect_value(t, err.failure, audiolib.Failure.Invalid_Url)
 		testing.expect_value(t, item.serve_name, "")
-		delete(message)
 	}
 	testing.expect_value(t, len(names_in(t, cache)), 0)
 }

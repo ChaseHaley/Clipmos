@@ -885,8 +885,8 @@ editor_clip_audio_lane :: proc(a: ^App, lane: Rect, boxes: []Editor_Box) {
 		if part.id == e.selected {stroke(a, bar, color_alpha(pal.accent, 0.8), radius)}
 		editor_part_input(a, part, i, bar, boxes[i], 1)
 
-		// The waveform, scaled by the part's gain and the Clip Audio volume.
-		gain := m.clip_volume * part.volume
+		// The waveform, scaled by the part's gain.
+		gain := montage.part_gain(m^, part)
 		speed := montage.part_speed(part)
 		shown := render.rect_intersect(bar, lane)
 		from := boxes[i].at + f64(shown.x - bar.x) / tl.px_per_sec
@@ -968,7 +968,7 @@ editor_track_lane :: proc(a: ^App, lane: Rect, index: int) {
 			for &v, k in tl.wave[:columns] {
 				if v <= 0 {continue}
 				t := from + (f64(k) + 0.5) * step
-				v *= f32(c.volume * track.volume * montage.audio_fade_gain(c, t))
+				v *= f32(montage.audio_clip_gain(track, c) * montage.audio_fade_gain(c, t))
 			}
 			color := color_alpha(pal.text, 0.3) if quiet else color_alpha(tint, 0.9)
 			editor_wave_draw(a, rect_inset(shown, 0, dp(a, 3)), tl.wave[:columns], color)

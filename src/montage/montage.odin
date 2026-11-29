@@ -131,6 +131,11 @@ part_gain :: proc(m: Montage, p: Part) -> f64 {
 	return m.clip_volume * p.volume
 }
 
+// The gain preview and export give audio clip c on `track`, before its fades: its volume times its track's.
+audio_clip_gain :: proc(track: Audio_Track, c: Audio_Clip) -> f64 {
+	return c.volume * track.volume
+}
+
 find_part :: proc(m: Montage, id: u64) -> (index: int, ok: bool) {
 	for part, i in m.parts {
 		if part.id == id {

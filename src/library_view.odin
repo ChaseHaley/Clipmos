@@ -1,6 +1,7 @@
 package main
 
 import "core:fmt"
+import "core:os"
 import "core:strings"
 import "cosmos:platform"
 import "cosmos:ui"
@@ -96,27 +97,23 @@ makes the tools resolve again and starts the import it was for.
 */
 library_job_done :: proc(a: ^App, done: Jobs_Done) {
 	lib := &a.editor.library
-	failure := Toast_Kind.Info if done.cancelled else Toast_Kind.Error
+	if failure := done.failure.failure; failure != .None {
+		notify(a, .Info if failure == .Cancelled else .Error, library_failure_text(done.kind, done.failure))
+		if done.kind == .Youtube_Import && failure != .Cancelled {library_youtube_failed(a)}
+		if done.kind == .Ytdlp_Update {lib.offer = .None}
+		return
+	}
 	#partial switch done.kind {
 	case .Youtube_Import:
-		if !done.ok {
-			notify(a, failure, done.message)
-			if !done.cancelled {library_youtube_failed(a)}
-			return
-		}
 		library_refresh(a)
 		for item in lib.items {
 			if item.serve_name != done.serve_name {continue}
-			library_use(a, item)
+			library_add_clip(a, item, a.editor.out_secs, 0)
 			field_set(&lib.url_field, "")
 			break
 		}
 		notify(a, .Success, fmt.tprintf("Saved to Audio Library: %s", done.filename))
 	case .Ytdlp_Install:
-		if !done.ok {
-			notify(a, failure, done.message)
-			return
-		}
 		process.tools_refresh(&a.tools)
 		notify(a, .Success, "yt-dlp is ready")
 		if audiolib.ytdlp_locate(&a.tools) != .Missing {
@@ -124,9 +121,59 @@ library_job_done :: proc(a: ^App, done: Jobs_Done) {
 			library_youtube_start(a)
 		}
 	case .Ytdlp_Update:
-		notify(a, .Success if done.ok else failure, done.message)
+		notify(a, .Success, done.said)
 		lib.offer = .None
 	}
+}
+
+// The notice for a failed YouTube import or yt-dlp download or update. Temp-allocated.
+@(private = "file")
+library_failure_text :: proc(kind: Job_Kind, err: audiolib.Error) -> string {
+	#partial switch kind {
+	case .Youtube_Import:
+		#partial switch err.failure {
+		case .Cancelled:
+			return "YouTube import cancelled"
+		case .Invalid_Url:
+			return "Please enter a valid http(s) YouTube URL"
+		case .Not_Run:
+			#partial switch err.spawn {
+			case .Not_Found:
+				return "Failed to run yt-dlp: program not found"
+			case .Io:
+				return "yt-dlp failed: its output could not be read"
+			}
+			return "Failed to run yt-dlp: the process could not be started"
+		case .No_Audio:
+			return "yt-dlp finished, but extracted audio file was not found"
+		}
+		return fmt.tprintf("yt-dlp failed: %s", err.detail)
+	case .Ytdlp_Install:
+		#partial switch err.failure {
+		case .Cancelled:
+			return "yt-dlp download cancelled"
+		case .Timed_Out:
+			return "yt-dlp download timed out"
+		case .Not_Run:
+			return "Could not run curl.exe to download yt-dlp"
+		case .Program_Failed:
+			return fmt.tprintf("Could not download yt-dlp: %s", err.detail)
+		case .Not_Listed:
+			return "yt-dlp's checksum list has no entry for yt-dlp.exe"
+		case .Mismatch:
+			return "The downloaded yt-dlp does not match its published SHA-256"
+		}
+		return fmt.tprintf("Could not install yt-dlp: %s", os.error_string(err.os_error))
+	}
+	#partial switch err.failure {
+	case .Cancelled:
+		return "yt-dlp update cancelled"
+	case .Timed_Out:
+		return "yt-dlp update timed out"
+	case .Not_Run:
+		return "Could not run yt-dlp to update it"
+	}
+	return fmt.tprintf("yt-dlp update failed: %s", err.detail)
 }
 
 // Whether a YouTube import or yt-dlp download or update is running, which the panel shows in place of the
@@ -135,12 +182,6 @@ library_job_done :: proc(a: ^App, done: Jobs_Done) {
 library_job_running :: proc(a: ^App) -> bool {
 	kind := jobs_status(a).kind
 	return kind == .Youtube_Import || kind == .Ytdlp_Install || kind == .Ytdlp_Update
-}
-
-// Lays `item` on the timeline at the playhead, on the first audio track with room there or a new one, and
-// selects the new clip.
-library_use :: proc(a: ^App, item: audiolib.Item) {
-	library_add_clip(a, item, a.editor.out_secs, 0)
 }
 
 // Lays `item` on the timeline at output time `at` and selects the new clip: on the track with id `track`,
@@ -206,14 +247,13 @@ library_draw :: proc(a: ^App, r: Rect) {
 // Copies a picked file into the library; a copy is quick enough for the UI thread.
 @(private = "file")
 library_import_local :: proc(a: ^App, path: string) {
-	item, message, ok := audiolib.import_file(a.paths.audio_cache_dir, path)
-	if !ok {
-		notify(a, .Error, fmt.tprintf("Could not load audio: %s", message))
-		delete(message)
+	item, err := audiolib.import_file(a.paths.audio_cache_dir, path)
+	if err.failure != .None {
+		notify(a, .Error, fmt.tprintf("Could not load audio: %s", os.error_string(err.os_error)))
 		return
 	}
 	defer audiolib.item_destroy(item)
-	library_use(a, item)
+	library_add_clip(a, item, a.editor.out_secs, 0)
 	library_refresh(a)
 	notify(a, .Success, fmt.tprintf("Added music track: %s", item.filename))
 }
@@ -360,7 +400,7 @@ library_list_draw :: proc(a: ^App, r: Rect) {
 		library_delete(a, remove)
 	} else if use >= 0 {
 		item := lib.items[use]
-		library_use(a, item)
+		library_add_clip(a, item, a.editor.out_secs, 0)
 		notify(a, .Success, fmt.tprintf("Added %s at the playhead", item.filename))
 	}
 }
@@ -375,11 +415,15 @@ library_row_visible :: proc(control, list: Rect) -> bool {
 library_delete :: proc(a: ^App, index: int) {
 	lib := &a.editor.library
 	item := lib.items[index]
-	message, ok := audiolib.delete_item(a.paths.audio_cache_dir, item.serve_name)
+	err := audiolib.delete_item(a.paths.audio_cache_dir, item.serve_name)
 	delete(lib.armed)
 	lib.armed = ""
-	if !ok {
-		notify(a, .Error, message)
+	#partial switch err.failure {
+	case .Invalid_Name:
+		notify(a, .Error, "Invalid filename")
+		return
+	case .File:
+		notify(a, .Error, fmt.tprintf("Failed to delete audio file: %s", os.error_string(err.os_error)))
 		return
 	}
 	notify(a, .Success, fmt.tprintf("Removed from library: %s", item.filename))

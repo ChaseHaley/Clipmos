@@ -79,3 +79,18 @@ part_spans :: proc(
 	}
 	return list
 }
+
+// The output length of the footage an export renders: the parts the buffer covers (part_covered), each
+// without the gaps between its segments, at its speed. Segments must be ascending by start_ms.
+covered_out_secs :: proc(m: Montage, segments: []buffer.Segment) -> f64 {
+	total: f64
+	for part in m.parts {
+		if !part_covered(part, segments) {continue}
+		for &segment in segments {
+			if span, ok := buffer.span_of(&segment, part.start_ms, part.end_ms); ok {
+				total += span.length_secs / part_speed(part)
+			}
+		}
+	}
+	return total
+}

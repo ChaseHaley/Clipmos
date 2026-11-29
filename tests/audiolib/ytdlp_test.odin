@@ -127,9 +127,9 @@ ytdlp_install_places_a_verified_download :: proc(t: ^testing.T) {
 	digest := strings.to_upper(sha256_hex(FAKE_EXE), context.temp_allocator)
 	exe_url, sums_url, bin := fake_release(t, root, digest)
 
-	message, ok := audiolib.ytdlp_install(bin, exe_url, sums_url, nil, nil, nil)
-	defer delete(message)
-	testing.expectf(t, ok, "install failed: %s", message)
+	install := audiolib.ytdlp_install(bin, exe_url, sums_url, nil, nil, nil)
+	defer audiolib.error_destroy(&install)
+	testing.expectf(t, install.failure == .None, "install failed: %v", install)
 	data, err := os.read_entire_file(in_dir(bin, "yt-dlp.exe"), context.temp_allocator)
 	testing.expect_value(t, err, nil)
 	testing.expect_value(t, string(data), FAKE_EXE)
@@ -145,10 +145,9 @@ ytdlp_install_refuses_a_mismatched_download :: proc(t: ^testing.T) {
 	installed := in_dir(bin, "yt-dlp.exe")
 	put_file(t, installed, "old")
 
-	message, ok := audiolib.ytdlp_install(bin, exe_url, sums_url, nil, nil, nil)
-	defer delete(message)
-	testing.expect(t, !ok)
-	testing.expect_value(t, message, "The downloaded yt-dlp does not match its published SHA-256")
+	install := audiolib.ytdlp_install(bin, exe_url, sums_url, nil, nil, nil)
+	defer audiolib.error_destroy(&install)
+	testing.expect_value(t, install.failure, audiolib.Failure.Mismatch)
 	data, err := os.read_entire_file(installed, context.temp_allocator)
 	testing.expect_value(t, err, nil)
 	testing.expect_value(t, string(data), "old")
@@ -162,10 +161,10 @@ ytdlp_install_reports_a_failed_download :: proc(t: ^testing.T) {
 	exe_url, _, bin := fake_release(t, root, sha256_hex(FAKE_EXE))
 	missing := file_url(in_dir(root, "missing"))
 
-	message, ok := audiolib.ytdlp_install(bin, exe_url, missing, nil, nil, nil)
-	defer delete(message)
-	testing.expect(t, !ok)
-	testing.expectf(t, strings.has_prefix(message, "Could not download yt-dlp: "), "got %q", message)
+	install := audiolib.ytdlp_install(bin, exe_url, missing, nil, nil, nil)
+	defer audiolib.error_destroy(&install)
+	testing.expect_value(t, install.failure, audiolib.Failure.Program_Failed)
+	testing.expect(t, install.detail != "", "the failure carries curl's reason")
 	testing.expect_value(t, entry_count(t, bin), 0)
 }
 

@@ -96,7 +96,7 @@ montage_audio :: proc(m: montage.Montage, covered: []bool, allocator: runtime.Al
 					at_secs       = exported_start + (lo - span_start),
 					in_secs       = c.in_secs + (lo - c.at_secs),
 					length_secs   = hi - lo,
-					volume        = c.volume * track.volume,
+					volume        = montage.audio_clip_gain(track, c),
 					fade_in_secs  = c.fade_in_secs if lo == c.at_secs else 0,
 					fade_out_secs = c.fade_out_secs if hi == clip_end else 0,
 				}
