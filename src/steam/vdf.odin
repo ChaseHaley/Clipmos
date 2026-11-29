@@ -1,18 +1,25 @@
 package steam
 
 import "base:runtime"
+import "core:slice"
+import "core:strconv"
 import "core:strings"
 
-// One Steam library from libraryfolders.vdf: its folder and whether CS2 (app 730) is installed in it.
+// One Steam library from libraryfolders.vdf: its folder and the ids of the apps installed in it.
 Library :: struct {
-	path:    string,
-	has_cs2: bool,
+	path: string,
+	apps: [dynamic]u32,
+}
+
+// Whether the app `id` is installed in `library`.
+has_app :: proc(library: Library, id: u32) -> bool {
+	return slice.contains(library.apps[:], id)
 }
 
 // Parses the text of a Steam `libraryfolders.vdf` (Valve KeyValues) into its libraries, in file order.
-// Each child block of the root contributes its unescaped "path" and whether its "apps" block has key
-// "730"; children without a path are skipped. Returns ok = false (and nothing) on malformed text. The list
-// and its paths are allocated with `allocator`.
+// Each child block of the root contributes its unescaped "path" and the numeric keys of its "apps" block;
+// children without a path are skipped. Returns ok = false (and nothing) on malformed text. The list, its
+// paths and app lists are allocated with `allocator`.
 @(require_results)
 parse_library_folders :: proc(
 	text: string,
@@ -32,7 +39,10 @@ parse_library_folders :: proc(
 
 @(private = "file")
 libraries_destroy :: proc(libraries: ^[dynamic]Library) {
-	for library in libraries {delete(library.path, libraries.allocator)}
+	for &library in libraries {
+		delete(library.path, libraries.allocator)
+		delete(library.apps)
+	}
 	delete(libraries^)
 	libraries^ = nil
 }
@@ -133,8 +143,12 @@ parse_library_root :: proc(
 		case .Text:
 		// A plain value at this level (e.g. "contentstatsid") is not a library.
 		case .Open:
-			library: Library
-			raw_path, has_path := parse_library_block(p, &library) or_return
+			library := Library {
+				apps = make([dynamic]u32, allocator),
+			}
+			raw_path, has_path, ok := parse_library_block(p, &library)
+			if !ok || !has_path {delete(library.apps)}
+			if !ok {return false}
 			if has_path {
 				library.path = vdf_unescape(raw_path, allocator)
 				append(libraries, library)
@@ -145,7 +159,7 @@ parse_library_root :: proc(
 	}
 }
 
-// Reads one library block (its `{` already read), noting whether app 730 is listed.
+// Reads one library block (its `{` already read), noting the apps it lists.
 @(private)
 parse_library_block :: proc(p: ^Vdf_Parser, library: ^Library) -> (raw_path: string, has_path, ok: bool) {
 	for {
@@ -165,7 +179,7 @@ parse_library_block :: proc(p: ^Vdf_Parser, library: ^Library) -> (raw_path: str
 			}
 		case .Open:
 			if strings.equal_fold(key.text, "apps") {
-				library.has_cs2 = parse_apps_block(p) or_return
+				parse_apps_block(p, &library.apps) or_return
 			} else if !vdf_skip_block(p) {
 				return
 			}
@@ -176,17 +190,19 @@ parse_library_block :: proc(p: ^Vdf_Parser, library: ^Library) -> (raw_path: str
 }
 
 @(private)
-parse_apps_block :: proc(p: ^Vdf_Parser) -> (has_cs2, ok: bool) {
+parse_apps_block :: proc(p: ^Vdf_Parser, apps: ^[dynamic]u32) -> (ok: bool) {
 	for {
 		key := vdf_next(p)
 		switch key.kind {
 		case .Close:
-			return has_cs2, true
+			return true
 		case .Text:
 		case .End, .Open, .Bad:
 			return
 		}
-		if key.text == "730" {has_cs2 = true}
+		if id, is_id := strconv.parse_u64_of_base(key.text, 10); is_id && id <= u64(max(u32)) {
+			append(apps, u32(id))
+		}
 		value := vdf_next(p)
 		switch value.kind {
 		case .Text:

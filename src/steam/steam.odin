@@ -72,8 +72,8 @@ normalize_dir :: proc(path: string) -> string {
 	return strings.trim_right(replaced, `\`)
 }
 
-// Appends a copy of `path` (with the list's allocator) unless it is empty or already listed, ignoring case.
-@(private)
+// Appends a copy of `path` (with the list's allocator) unless it is empty or already listed, ignoring case as
+// Windows paths do.
 add_unique :: proc(list: ^[dynamic]string, path: string) {
 	if path == "" {return}
 	for existing in list {
