@@ -1,9 +1,10 @@
 package main
 
 // The quality popup the Copy and Export buttons of the dock and the Editor open: the export package's
-// compressions, each with what it does and the size the export is expected to come out at; choosing one
-// starts the export at it. For a copy, a quality expected to exceed the clipboard limit is disabled. The last
-// choice is highlighted when the popup next opens; every launch starts at Original (lossless).
+// compressions, each with what it does and the size the export is expected to come out at (export.plan);
+// choosing one starts the export at it. A quality whose export cannot be made within its size (for a copy,
+// the clipboard limit) is disabled. The last choice is highlighted when the popup next opens; every launch
+// starts at Original (lossless).
 
 import "core:fmt"
 import "core:math"
@@ -14,9 +15,8 @@ import "cosmos:ui"
 The popup: open for an export of `source` to `target`, above `anchor`, the button it opened from, which
 reports itself every frame it draws (`seen`); a button no longer drawn closes the popup, except on the
 frame it opened (`fresh`), when a shortcut may open it before a hidden fullscreen dock draws its button.
-`highlight` is the row the pointer or the arrow keys are on, `sizes` the estimates taken when it opened,
-`limit` the most a copy may take (0 for any size, and for a save), and `compression` the quality last
-exported at.
+`highlight` is the row the pointer or the arrow keys are on, `plans` what each quality's export was expected
+to come to when it opened, and `compression` the quality last exported at.
 */
 Export_Quality :: struct {
 	compression: export.Compression,
@@ -24,8 +24,7 @@ Export_Quality :: struct {
 	source:      Export_Source,
 	target:      Export_Target,
 	highlight:   export.Compression,
-	sizes:       [export.Compression]i64,
-	limit:       i64,
+	plans:       [export.Compression]export.Plan,
 	anchor:      Rect,
 	seen:        bool,
 	fresh:       bool,
@@ -41,8 +40,7 @@ export_quality_toggle :: proc(a: ^App, source: Export_Source, target: Export_Tar
 	timeline_menu_close(a)
 	a.topbar.menu_open = false
 	q.open, q.source, q.target = true, source, target
-	q.sizes = jobs_export_sizes(a, source)
-	q.limit = jobs_copy_limit(a) if target == .Copy else 0
+	q.plans = jobs_export_plans(a, source, target)
 	q.highlight = q.compression
 	if !export_quality_allowed(q^, q.highlight) {export_quality_step(q, 1)}
 	q.fresh = true
@@ -92,9 +90,9 @@ export_quality_popup_draw :: proc(a: ^App) {
 	pad, row_h, inset, gap := dp(a, 5), dp(a, 24), dp(a, 8), dp(a, 12)
 	name_w, hint_w, size_w: f32
 	for c in export.Compression {
-		name_w = max(name_w, text_width(a, export_quality_label(c), .Body))
+		name_w = max(name_w, text_width(a, export.compression_preset(c).label, .Body))
 		hint_w = max(hint_w, text_width(a, export_quality_hint(c), .Small))
-		size_w = max(size_w, text_width(a, export_quality_size(q.sizes[c]), .Small))
+		size_w = max(size_w, text_width(a, export_quality_size(q.plans[c].expected_bytes), .Small))
 	}
 	width := max(q.anchor.width, pad * 2 + inset * 2 + name_w + gap + hint_w + gap + size_w)
 	height := pad * 2 + f32(len(export.Compression)) * row_h
@@ -115,8 +113,8 @@ export_quality_popup_draw :: proc(a: ^App) {
 		hit := interact(a, id, row, .Hand if allowed else .Arrow)
 		if hit.hovered && allowed {q.highlight = c}
 		if hit.hovered && !allowed {
-			tooltip_set(a, id, row, fmt.tprintf("The clip is too large to copy (clipboard limit: %d MB)",
-				q.limit / 1_000_000))
+			megabytes := q.plans[c].limit_bytes / 1_000_000
+			tooltip_set(a, id, row, fmt.tprintf("Too long to fit in %d MB at a watchable quality", megabytes))
 		}
 		if c == q.highlight && allowed {
 			fill(a, row, pal.selection, ui.pill_radius(row))
@@ -124,8 +122,9 @@ export_quality_popup_draw :: proc(a: ^App) {
 		ink := pal.text if allowed else pal.muted
 		hint_ink := pal.muted if allowed else color_alpha(pal.muted, 0.6)
 		content := rect_inset(row, inset, 0)
-		text(a, cut_left(&content, name_w + gap), export_quality_label(c), .Body, ink)
-		text(a, cut_right(&content, size_w), export_quality_size(q.sizes[c]), .Small, ink, .Right)
+		text(a, cut_left(&content, name_w + gap), export.compression_preset(c).label, .Body, ink)
+		size := export_quality_size(q.plans[c].expected_bytes)
+		text(a, cut_right(&content, size_w), size, .Small, ink, .Right)
 		text(a, content, export_quality_hint(c), .Small, hint_ink)
 		if hit.clicked && allowed {
 			export_quality_choose(a, c)
@@ -151,10 +150,10 @@ export_quality_choose :: proc(a: ^App, c: export.Compression) {
 	}
 }
 
-// Whether the popup offers `c`: anything for a save, and for a copy a quality expected to fit the limit.
+// Whether the popup offers `c`: a quality whose export can be made within its size.
 @(private = "file")
 export_quality_allowed :: proc(q: Export_Quality, c: export.Compression) -> bool {
-	return q.limit <= 0 || q.sizes[c] <= q.limit
+	return q.plans[c].fits
 }
 
 // Moves the highlight `dir` rows (-1 up, 1 down) to the next allowed quality; it stays when there is none.
@@ -169,36 +168,17 @@ export_quality_step :: proc(q: ^Export_Quality, dir: int) {
 	}
 }
 
-// The compression's name.
-@(private = "file")
-export_quality_label :: proc(c: export.Compression) -> string {
-	switch c {
-	case .Original:
-		return "Original"
-	case .Smaller:
-		return "Smaller"
-	case .Compact:
-		return "Compact"
-	case .Discord:
-		return "Discord"
-	}
-	return ""
-}
-
-// What the compression does, beside its name in the popup.
+// What the compression does, beside its name in the popup, from what it re-encodes at.
 @(private = "file")
 export_quality_hint :: proc(c: export.Compression) -> string {
-	switch c {
-	case .Original:
-		return "Lossless, fastest"
-	case .Smaller:
-		return "Up to 1080p"
-	case .Compact:
-		return "720p, smallest"
-	case .Discord:
-		return fmt.tprintf("Best quality under %d MB", export.DISCORD_BYTES / 1_000_000)
+	preset := export.compression_preset(c)
+	switch {
+	case preset.limit_bytes > 0:
+		return fmt.tprintf("Best quality under %d MB", preset.limit_bytes / 1_000_000)
+	case preset.max_height > 0:
+		return fmt.tprintf("Up to %dp", preset.max_height)
 	}
-	return ""
+	return "Lossless, fastest"
 }
 
 // An expected size as the popup shows it, valid for this frame: "" when there is nothing to export.

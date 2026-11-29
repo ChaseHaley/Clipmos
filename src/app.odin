@@ -1,7 +1,6 @@
 package main
 
 import "core:time"
-import "clipmos:audiolib"
 import "clipmos:buffer"
 import "clipmos:config"
 import "clipmos:events"
@@ -100,7 +99,6 @@ App :: struct {
 	montage:          montage.Montage,
 	// The montage's undo and redo (montage_history.odin).
 	history:          Montage_History,
-	library:          [dynamic]audiolib.Item,
 	jobs:             Jobs,
 	// The audio peaks the editor timeline draws (waveform_service.odin).
 	waveforms:        Waveform_Service,

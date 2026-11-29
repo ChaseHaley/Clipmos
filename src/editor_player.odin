@@ -528,17 +528,12 @@ editor_part_sources :: proc(a: ^App) -> []Editor_Source {
 		sources[i].ranges = make([dynamic]Editor_Range, context.temp_allocator)
 		edl[i] = make([dynamic]mpv.Edl_Part, context.temp_allocator)
 	}
-	for piece in montage.source_ranges(m, segments, context.temp_allocator) {
+	for piece in montage.part_spans(m, segments, context.temp_allocator) {
 		part := m.parts[piece.part]
+		span := piece.span
 		// The piece's start inside the part comes from its segment's start time, so gaps between segments
 		// inside a part keep the output mapping exact.
-		from_ms := part.start_ms
-		for segment in segments {
-			if segment.path == piece.path {
-				from_ms = segment.start_ms + i64(math.round(piece.start_secs * 1000))
-				break
-			}
-		}
+		from_ms := span.segment.start_ms + i64(math.round(span.in_secs * 1000))
 		source := &sources[piece.part]
 		edl_start: f64
 		if n := len(source.ranges); n > 0 {edl_start = source.ranges[n - 1].edl_start + source.ranges[n - 1].length}
@@ -547,10 +542,10 @@ editor_part_sources :: proc(a: ^App) -> []Editor_Source {
 			Editor_Range {
 				edl_start = edl_start,
 				part_offset = max(f64(from_ms - part.start_ms) / 1000, 0),
-				length = piece.length_secs,
+				length = span.length_secs,
 			},
 		)
-		piece_edl := mpv.Edl_Part{path = piece.path, start = piece.start_secs, length = piece.length_secs}
+		piece_edl := mpv.Edl_Part{path = span.segment.path, start = span.in_secs, length = span.length_secs}
 		append(&edl[piece.part], piece_edl)
 	}
 	for &source, i in sources {
@@ -851,7 +846,7 @@ editor_player_apply :: proc(a: ^App) {
 		want := Editor_Applied {
 			valid  = true,
 			speed  = montage.part_speed(part),
-			volume = clamp(a.montage.clip_volume * part.volume * 100 * editor_master_gain(a), 0, EDITOR_VOLUME_MAX),
+			volume = clamp(montage.part_gain(a.montage, part) * 100 * editor_master_gain(a), 0, EDITOR_VOLUME_MAX),
 			muted  = part.muted || a.montage.clip_muted,
 		}
 		if s.applied == want {continue}

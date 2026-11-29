@@ -107,7 +107,7 @@ Editor_Drag :: struct {
 	new_track:  bool,
 	drop_at:    f64,
 	drop_row:   int,
-	// A library drop's item, as an index into a.library.
+	// A library drop's item, as an index into library_items.
 	item:       int,
 	// The lane a gain line was grabbed in, and the gain and fades of what was pressed.
 	lane:       Rect,
@@ -1659,11 +1659,11 @@ editor_library_drag_start :: proc(a: ^App, item: int) {
 @(private = "file")
 editor_library_drop_update :: proc(a: ^App, rows: []Editor_Row, area: Rect, t: f64, held: bool) {
 	d := &a.editor.timeline.drag
-	if d.item < 0 || d.item >= len(a.library) {
+	if d.item < 0 || d.item >= len(library_items(a)) {
 		d^ = {}
 		return
 	}
-	item := a.library[d.item]
+	item := library_items(a)[d.item]
 	over := rect_contains(Rect{area.x, rows[0].lane.y, area.width, area.y + area.height - rows[0].lane.y},
 		a.ui.pointer)
 	d.drop_row = editor_row_at(rows, a.ui.pointer.y) if over else -1
@@ -1721,8 +1721,8 @@ editor_drag_overlay :: proc(a: ^App, rows: []Editor_Row, area: Rect) {
 			ghost = editor_block(a, rows[len(rows) - 1].lane, d.drop_at, c.length_secs)
 			ghost_label = c.source.filename
 		}
-	case d.kind == .Library && d.drop_row >= 0 && d.item < len(a.library):
-		item := a.library[d.item]
+	case d.kind == .Library && d.drop_row >= 0 && d.item < len(library_items(a)):
+		item := library_items(a)[d.item]
 		file_secs, _ := waveform_file_secs(a, item.path)
 		row := rows[d.drop_row]
 		lane := row.lane

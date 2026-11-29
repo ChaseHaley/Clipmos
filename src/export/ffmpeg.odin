@@ -5,71 +5,17 @@ import "base:runtime"
 import "core:fmt"
 import "core:strconv"
 import "core:strings"
+import "clipmos:buffer"
 import "clipmos:process"
 
-// Starts every ffmpeg argv: overwrite the output, no banner or stats on stderr (so a failure's stderr
-// is just the error), and progress as key=value lines on stdout. Allocated with `allocator`.
+// The audio every re-encoded part, generated silence and the audio mix are brought to, so the parts' audio
+// streams match for the copy concat.
 @(private)
-ffmpeg_argv :: proc(allocator: runtime.Allocator) -> [dynamic]string {
-	argv := make([dynamic]string, allocator)
-	append(&argv, process.tool_path(.Ffmpeg), "-y", "-hide_banner", "-loglevel", "error", "-nostats")
-	append(&argv, "-progress", "pipe:1")
-	return argv
-}
-
-// The speed range export accepts; anything outside is clamped.
-MIN_SPEED :: 0.1
-MAX_SPEED :: 16.0
-
-// One concat demuxer entry: a file, optionally cut to [inpoint, outpoint] seconds into it.
-Concat_Entry :: struct {
-	path:         string,
-	inpoint:      f64,
-	outpoint:     f64,
-	has_inpoint:  bool,
-	has_outpoint: bool,
-}
-
-// One source file's share of a re-encoded part: `length_secs` seconds from `in_secs` into the file.
-Piece :: struct {
-	path:        string,
-	in_secs:     f64,
-	length_secs: f64,
-	// Whether the file has an audio stream; a piece without one gets silence of its length.
-	has_audio:   bool,
-}
-
-Encoder :: enum {
-	Nvenc,
-	X264,
-}
-
-// Everything one re-encoded montage part needs.
-Part_Encode :: struct {
-	pieces:      []Piece,
-	// Already clamped to [MIN_SPEED, MAX_SPEED].
-	speed:       f64,
-	// The part's audio gain in [0, 4]; ignored when muted.
-	volume:      f64,
-	muted:       bool,
-	// The output frame rate as ffprobe reports it ("30/1"); "" keeps the source timing. Every part gets
-	// the same rate, so the parts' H.264 headers match for the stream-copy concat.
-	fps:         string,
-	encoder:     Encoder,
-	// The average video bitrate in kbit/s; 0 encodes at a constant quality instead.
-	video_kbps:  int,
-	// The constant quality and bitrate cap when video_kbps is 0; one without a quality, such as Original,
-	// keeps the high default quality.
-	compression: Compression,
-	// The audio bitrate in kbit/s; 0 means the compression's, or DEFAULT_AUDIO_KBPS at Original.
-	audio_kbps:  int,
-	// The output picture height; 0 keeps the source's.
-	height:      int,
-	// With video_kbps and libx264: 1 or 2 for the first or second of two passes, which share their stats
-	// through the files named from `passlog`; 0 encodes in one pass.
-	pass:        int,
-	passlog:     string,
-}
+AUDIO_RATE :: "48000"
+@(private)
+AUDIO_FORMAT :: "aformat=sample_rates=" + AUDIO_RATE + ":channel_layouts=stereo"
+@(private)
+SILENCE :: "anullsrc=r=" + AUDIO_RATE + ":cl=stereo"
 
 // The libx264 preset of two-pass encodes, which are for the best picture at a size rather than speed.
 @(private)
@@ -80,13 +26,60 @@ TWO_PASS_PRESET :: "slow"
 DEFAULT_AUDIO_KBPS :: 192
 
 /*
-The audio tempo filters for `speed` (clamped to [MIN_SPEED, MAX_SPEED]): atempo only accepts factors
-in [0.5, 2], so larger or smaller speeds become a chain whose factors multiply to the speed, such as
-"atempo=2.0,atempo=2.0,atempo=2.0" for 8. The last factor is printed with up to four decimals and at
-least one. Allocated with `allocator`.
+Starts every export's ffmpeg argv: the shared start, overwriting the output, no stats on stderr, and
+progress as key=value lines on stdout. Allocated with `allocator`.
 */
-atempo_chain :: proc(speed: f64, allocator := context.allocator) -> string {
-	s := clamp(speed, MIN_SPEED, MAX_SPEED)
+@(private)
+ffmpeg_argv :: proc(allocator: runtime.Allocator) -> [dynamic]string {
+	argv := process.ffmpeg_argv(process.tool_path(.Ffmpeg), allocator)
+	append(&argv, "-y", "-nostats", "-progress", "pipe:1")
+	return argv
+}
+
+// One concat demuxer entry: a file, optionally cut to [inpoint, outpoint] seconds into it.
+@(private)
+Concat_Entry :: struct {
+	path:         string,
+	inpoint:      f64,
+	outpoint:     f64,
+	has_inpoint:  bool,
+	has_outpoint: bool,
+}
+
+@(private)
+Encoder :: enum {
+	Nvenc,
+	X264,
+}
+
+// Everything one re-encoded montage part needs.
+@(private)
+Part_Encode :: struct {
+	spans:      []buffer.Span,
+	// Whether each span's file has an audio stream; a span without one gets silence of its length.
+	has_audio:  []bool,
+	part:       Part,
+	// The output frame rate as ffprobe reports it ("30/1"); "" keeps the source timing. Every part gets
+	// the same rate, so the parts' H.264 headers match for the stream-copy concat.
+	fps:        string,
+	encoder:    Encoder,
+	encode:     Encode,
+	// The output picture height; 0 keeps the source's.
+	height:     int,
+	// With a bitrate and libx264: 1 or 2 for the first or second of two passes, which share their stats
+	// through the files named from `passlog`; 0 encodes in one pass.
+	pass:       int,
+	passlog:    string,
+}
+
+/*
+The audio tempo filters for `speed`: atempo only accepts factors in [0.5, 2], so larger or smaller speeds
+become a chain whose factors multiply to the speed, such as "atempo=2.0,atempo=2.0,atempo=2.0" for 8. The
+last factor is printed with up to four decimals and at least one. Allocated with `allocator`.
+*/
+@(private)
+atempo_chain :: proc(speed: f64, allocator: runtime.Allocator) -> string {
+	s := speed
 	b := strings.builder_make(allocator)
 	for s > 2 {
 		strings.write_string(&b, "atempo=2.0,")
@@ -117,6 +110,7 @@ The seconds an ffmpeg `-progress` line reports as written so far: `out_time_us=<
 the older `out_time_ms=`, which despite its name also counts microseconds. Any other line, or "N/A",
 gives ok = false.
 */
+@(private)
 progress_seconds :: proc(line: string) -> (secs: f64, ok: bool) {
 	value: string
 	switch {
@@ -135,7 +129,8 @@ progress_seconds :: proc(line: string) -> (secs: f64, ok: bool) {
 The concat demuxer list for `entries`: per entry `file '<path>'`, every ' in the path written as
 '\'' so the quoting survives, then `inpoint`/`outpoint` lines when set. Allocated with `allocator`.
 */
-concat_list_text :: proc(entries: []Concat_Entry, allocator := context.allocator) -> string {
+@(private)
+concat_list_text :: proc(entries: []Concat_Entry, allocator: runtime.Allocator) -> string {
 	b := strings.builder_make(allocator)
 	for e in entries {
 		strings.write_string(&b, "file '")
@@ -155,14 +150,14 @@ concat_list_text :: proc(entries: []Concat_Entry, allocator := context.allocator
 
 /*
 The lossless cut of one segment: an input seek to `offset_secs` (so the copy starts at the keyframe
-at or before it), `duration_secs` long, every stream copied. The slice and its formatted numbers are
-allocated with `allocator`; use an arena, the elements are not separately freeable.
+at or before it), `duration_secs` long, every stream copied. Allocated with `allocator`; use an arena.
 */
+@(private)
 clip_single_argv :: proc(
 	segment_path: string,
 	offset_secs, duration_secs: f64,
 	out_path: string,
-	allocator := context.allocator,
+	allocator: runtime.Allocator,
 ) -> []string {
 	argv := ffmpeg_argv(allocator)
 	append(&argv, "-ss", secs3(offset_secs, allocator), "-i", segment_path)
@@ -172,10 +167,11 @@ clip_single_argv :: proc(
 }
 
 /*
-Joins the files a concat list names, every stream copied. Used for multi-segment clips (the list
+Joins the files a concat list names, every stream copied. Used for cuts across segments (the list
 carries the per-file cut points) and for joining montage parts. Allocated with `allocator`.
 */
-concat_argv :: proc(list_path, out_path: string, allocator := context.allocator) -> []string {
+@(private)
+concat_argv :: proc(list_path, out_path: string, allocator: runtime.Allocator) -> []string {
 	argv := ffmpeg_argv(allocator)
 	append(&argv, "-f", "concat", "-safe", "0", "-i", list_path)
 	append(&argv, "-c", "copy", "-map", "0", "-movflags", "+faststart", out_path)
@@ -183,55 +179,55 @@ concat_argv :: proc(list_path, out_path: string, allocator := context.allocator)
 }
 
 /*
-The filter graph of one re-encoded part, with outputs [v] and [a]. The pieces are joined, re-timed
-from zero, sped up or slowed down with setpts and the atempo chain, and the video is brought to the
-common frame rate and, when `height` is set, scaled to it. A muted part's audio, and the audio of a
-piece without any, is generated silence, so every part has the same audio stream for the concat.
-Allocated with `allocator`.
+The filter graph of one re-encoded part, with outputs [v] and [a]. The spans are joined, re-timed from
+zero, sped up or slowed down with setpts and the atempo chain, and the video is brought to the common
+frame rate and, when `height` is set, scaled to it. A muted part's audio, and the audio of a span whose
+file has none, is generated silence, so every part has the same audio stream for the concat. Allocated
+with `allocator`.
 */
-part_filter :: proc(p: Part_Encode, allocator := context.allocator) -> string {
+@(private)
+part_filter :: proc(p: Part_Encode, allocator: runtime.Allocator) -> string {
 	b := strings.builder_make(allocator)
-	n := len(p.pieces)
+	n := len(p.spans)
+	speed := p.part.speed
 	for i in 0 ..< n {fmt.sbprintf(&b, "[%d:v:0]", i)}
 	if n > 1 {fmt.sbprintf(&b, "concat=n=%d:v=1:a=0,", n)}
-	fmt.sbprintf(&b, "setpts=(PTS-STARTPTS)/%.4f", p.speed)
+	fmt.sbprintf(&b, "setpts=(PTS-STARTPTS)/%.4f", speed)
 	if p.fps != "" {fmt.sbprintf(&b, ",fps=%s", p.fps)}
 	if p.height > 0 {fmt.sbprintf(&b, ",scale=-2:%d", p.height)}
 	strings.write_string(&b, "[v];")
 
-	if p.muted {
+	if p.part.muted {
 		total: f64
-		for piece in p.pieces {total += piece.length_secs}
-		fmt.sbprintf(&b, "%s,atrim=duration=%.3f[a]", SILENCE, total / p.speed)
+		for span in p.spans {total += span.length_secs}
+		fmt.sbprintf(&b, "%s,atrim=duration=%.3f[a]", SILENCE, total / speed)
 		return strings.to_string(b)
 	}
-	for piece, i in p.pieces {
-		if piece.has_audio {
-			fmt.sbprintf(&b, "[%d:a:0]aformat=sample_rates=48000:channel_layouts=stereo[a%d];", i, i)
+	for span, i in p.spans {
+		if p.has_audio[i] {
+			fmt.sbprintf(&b, "[%d:a:0]%s[a%d];", i, AUDIO_FORMAT, i)
 		} else {
-			fmt.sbprintf(&b, "%s,atrim=duration=%.3f[a%d];", SILENCE, piece.length_secs, i)
+			fmt.sbprintf(&b, "%s,atrim=duration=%.3f[a%d];", SILENCE, span.length_secs, i)
 		}
 	}
 	for i in 0 ..< n {fmt.sbprintf(&b, "[a%d]", i)}
 	if n > 1 {fmt.sbprintf(&b, "concat=n=%d:v=0:a=1,", n)}
-	fmt.sbprintf(&b, "asetpts=PTS-STARTPTS,%s,volume=%.3f[a]", atempo_chain(p.speed, allocator), p.volume)
+	tempo := atempo_chain(speed, allocator)
+	fmt.sbprintf(&b, "asetpts=PTS-STARTPTS,%s,volume=%.3f[a]", tempo, p.part.volume)
 	return strings.to_string(b)
 }
 
-// The silent stereo source muted parts and audio-less pieces get.
-@(private)
-SILENCE :: "anullsrc=r=48000:cl=stereo"
-
 /*
-Re-encodes one montage part straight from its source files: each piece is an accurately seeked
-input (`-ss` before `-i`, decoded from the keyframe before), and part_filter does the rest. A first
-pass writes only its stats, not `out_path`. Allocated with `allocator`; use an arena.
+Re-encodes one montage part straight from its source files: each span is an accurately seeked input (`-ss`
+before `-i`, decoded from the keyframe before), and part_filter does the rest. A first pass writes only its
+stats, not `out_path`. Allocated with `allocator`; use an arena.
 */
-part_encode_argv :: proc(p: Part_Encode, out_path: string, allocator := context.allocator) -> []string {
+@(private)
+part_encode_argv :: proc(p: Part_Encode, out_path: string, allocator: runtime.Allocator) -> []string {
 	argv := ffmpeg_argv(allocator)
-	for piece in p.pieces {
-		append(&argv, "-ss", secs3(piece.in_secs, allocator), "-t", secs3(piece.length_secs, allocator))
-		append(&argv, "-i", piece.path)
+	for span in p.spans {
+		append(&argv, "-ss", secs3(span.in_secs, allocator), "-t", secs3(span.length_secs, allocator))
+		append(&argv, "-i", span.segment.path)
 	}
 	append(&argv, "-filter_complex", part_filter(p, allocator), "-map", "[v]", "-map", "[a]")
 	switch p.encoder {
@@ -240,16 +236,17 @@ part_encode_argv :: proc(p: Part_Encode, out_path: string, allocator := context.
 	case .X264:
 		append(&argv, "-c:v", "libx264", "-preset", p.pass > 0 ? TWO_PASS_PRESET : "veryfast")
 	}
+	video_kbps := p.encode.video_kbps
 	if p.pass > 0 {
 		// The second pass spends the bits where the first found the picture needs them, so peaks are not
 		// capped.
 		pass := fmt.aprintf("%d", p.pass, allocator = allocator)
-		append(&argv, "-b:v", kbps(p.video_kbps, allocator), "-pass", pass, "-passlogfile", p.passlog)
-	} else if p.video_kbps > 0 {
+		append(&argv, "-b:v", kbps(video_kbps, allocator), "-pass", pass, "-passlogfile", p.passlog)
+	} else if video_kbps > 0 {
 		// Peaks may reach half again the average, so busy moments keep their detail.
-		append(&argv, "-b:v", kbps(p.video_kbps, allocator), "-maxrate", kbps(p.video_kbps * 3 / 2, allocator))
-		append(&argv, "-bufsize", kbps(p.video_kbps * 2, allocator))
-	} else if preset := compression_preset(p.compression); preset.quality > 0 {
+		append(&argv, "-b:v", kbps(video_kbps, allocator), "-maxrate", kbps(video_kbps * 3 / 2, allocator))
+		append(&argv, "-bufsize", kbps(video_kbps * 2, allocator))
+	} else if preset := compressions[p.encode.compression]; preset.quality > 0 {
 		quality := fmt.aprintf("%d", preset.quality, allocator = allocator)
 		append(&argv, p.encoder == .Nvenc ? "-cq" : "-crf", quality)
 		// Without an average bitrate h264_nvenc aims at its default one instead of the constant quality.
@@ -259,8 +256,8 @@ part_encode_argv :: proc(p: Part_Encode, out_path: string, allocator := context.
 	} else {
 		append(&argv, p.encoder == .Nvenc ? "-cq" : "-crf", "20")
 	}
-	audio := kbps(audio_kbps_for(p.audio_kbps, p.compression), allocator)
-	append(&argv, "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", audio, "-ar", "48000")
+	audio := kbps(audio_kbps(p.encode), allocator)
+	append(&argv, "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", audio, "-ar", AUDIO_RATE)
 	if p.pass == 1 {
 		append(&argv, "-f", "null", "NUL")
 	} else {
@@ -269,12 +266,12 @@ part_encode_argv :: proc(p: Part_Encode, out_path: string, allocator := context.
 	return argv[:]
 }
 
-// The audio bitrate in kbit/s an export encodes at: `requested` when set, else the compression's, else
+// The audio bitrate in kbit/s `e` encodes at: its own when set, else its compression's, else
 // DEFAULT_AUDIO_KBPS.
 @(private)
-audio_kbps_for :: proc(requested: int, c: Compression) -> int {
-	if requested > 0 {return requested}
-	preset := compression_preset(c)
+audio_kbps :: proc(e: Encode) -> int {
+	if e.audio_kbps > 0 {return e.audio_kbps}
+	preset := compressions[e.compression]
 	return preset.audio_kbps > 0 ? preset.audio_kbps : DEFAULT_AUDIO_KBPS
 }
 
@@ -288,20 +285,21 @@ mix_plays :: proc(c: Audio_Clip, video_secs: f64) -> bool {
 /*
 The filter graph that lays `clips` under the stitched montage, with one output [aout] exactly `video_secs`
 long. The base is the stitched audio padded with silence, or generated silence when the stitched file has
-none. Every clip the mix plays (mix_plays), input 1, 2, ... in order, is brought to 48 kHz stereo, scaled
-by its volume (clamped to [0, 4]), faded in from its start and out to its end over its fades (each only
-when above 0, at most its length), and delayed to at_secs; amix adds them to the base without halving
-(normalize=0) or a ramp when one ends, for as long as the base lasts. Allocated with `allocator`.
+none. Every clip the mix plays (mix_plays), input 1, 2, ... in order, is brought to the common audio format,
+scaled by its volume, faded in from its start and out to its end over its fades (each only when above 0, at
+most its length), and delayed to at_secs; amix adds them to the base without halving (normalize=0) or a
+ramp when one ends, for as long as the base lasts. Allocated with `allocator`.
 */
+@(private)
 audio_mix_filter :: proc(
 	clips: []Audio_Clip,
 	stitched_has_audio: bool,
 	video_secs: f64,
-	allocator := context.allocator,
+	allocator: runtime.Allocator,
 ) -> string {
 	b := strings.builder_make(allocator)
 	if stitched_has_audio {
-		strings.write_string(&b, "[0:a]aformat=sample_rates=48000:channel_layouts=stereo,apad,")
+		strings.write_string(&b, "[0:a]" + AUDIO_FORMAT + ",apad,")
 	} else {
 		strings.write_string(&b, SILENCE + ",")
 	}
@@ -319,8 +317,7 @@ audio_mix_filter :: proc(
 	for c in clips {
 		if !mix_plays(c, video_secs) {continue}
 		input += 1
-		fmt.sbprintf(&b, "[%d:a]aformat=sample_rates=48000:channel_layouts=stereo,asetpts=PTS-STARTPTS", input)
-		fmt.sbprintf(&b, ",volume=%.3f", clamp(c.volume, 0, 4))
+		fmt.sbprintf(&b, "[%d:a]%s,asetpts=PTS-STARTPTS,volume=%.3f", input, AUDIO_FORMAT, c.volume)
 		fade_in := min(c.fade_in_secs, c.length_secs)
 		if fade_in > 0 {fmt.sbprintf(&b, ",afade=t=in:st=0:d=%.3f", fade_in)}
 		fade_out := min(c.fade_out_secs, c.length_secs)
@@ -336,9 +333,10 @@ audio_mix_filter :: proc(
 /*
 Lays `clips` under the stitched montage with audio_mix_filter: each clip the mix plays is an input
 seeked to in_secs (clamped to >= 0) and cut to length_secs, after the stitched file. The video is copied
-and bounds the output; the audio is encoded at `audio_kbps` (0 = DEFAULT_AUDIO_KBPS). The caller leaves
-out clips whose file is missing. Allocated with `allocator`; use an arena.
+and bounds the output; the audio is encoded at `audio_kbps`. The caller leaves out clips whose file is
+missing. Allocated with `allocator`; use an arena.
 */
+@(private)
 audio_mix_argv :: proc(
 	stitched_path: string,
 	clips: []Audio_Clip,
@@ -346,7 +344,7 @@ audio_mix_argv :: proc(
 	video_secs: f64,
 	audio_kbps: int,
 	out_path: string,
-	allocator := context.allocator,
+	allocator: runtime.Allocator,
 ) -> []string {
 	argv := ffmpeg_argv(allocator)
 	append(&argv, "-i", stitched_path)
@@ -357,7 +355,7 @@ audio_mix_argv :: proc(
 	}
 	filter := audio_mix_filter(clips, stitched_has_audio, video_secs, allocator)
 	append(&argv, "-filter_complex", filter, "-map", "0:v:0", "-map", "[aout]")
-	audio := kbps(audio_kbps > 0 ? audio_kbps : DEFAULT_AUDIO_KBPS, allocator)
+	audio := kbps(audio_kbps, allocator)
 	append(&argv, "-c:v", "copy", "-c:a", "aac", "-b:a", audio, "-movflags", "+faststart", out_path)
 	return argv[:]
 }
@@ -416,80 +414,29 @@ tracker_line :: proc(line: string, user: rawptr) {
 	tracker_report(t, secs / t.expected_secs)
 }
 
-@(private)
-Outcome :: enum {
-	Ok,
-	// ffmpeg could not be started.
-	Spawn_Failed,
-	// ffmpeg, or a step around it, failed.
-	Failed,
-	Cancelled,
-}
-
 /*
-Runs one ffmpeg command, feeding its progress to `tracker` and killing it when `cancel` turns true.
-`detail` is the reason for a spawn failure or ffmpeg's trimmed stderr for a failed run, allocated
-with `scratch`, which also holds the run's output.
+Runs one ffmpeg command for `step`, feeding its progress to `tracker` and killing it when `cancel` turns
+true. A failure's stderr is cloned with `allocator`, which also holds the run's output.
 */
 @(private, require_results)
 run_ffmpeg :: proc(
 	argv: []string,
+	step: Step,
 	tracker: ^Tracker,
 	cancel: ^bool,
-	scratch: runtime.Allocator,
-) -> (
-	outcome: Outcome,
-	detail: string,
-) {
+	allocator: runtime.Allocator,
+) -> Result {
 	options := process.Run_Options {
 		cancel  = cancel,
 		on_line = tracker_line,
 		user    = tracker,
 	}
-	result, err := process.run(argv, options, scratch)
-	if err != .None {return .Spawn_Failed, spawn_error_text(err)}
-	if result.cancelled {return .Cancelled, ""}
-	if result.exit_code != 0 {return .Failed, strings.trim_space(result.stderr)}
+	result, err := process.run(argv, options, allocator)
+	if err != .None {return {failure = .Not_Started, step = step, spawn = err}}
+	if result.cancelled {return {failure = .Cancelled}}
+	if result.exit_code != 0 {
+		return {failure = .Ffmpeg, step = step, detail = strings.trim_space(result.stderr)}
+	}
 	tracker_report(tracker, 1)
-	return .Ok, ""
-}
-
-// Why a program could not be run, for "Failed to run ffmpeg: <reason>".
-@(private)
-spawn_error_text :: proc(err: process.Error) -> string {
-	switch err {
-	case .None:
-		return ""
-	case .Not_Found:
-		return "the program was not found on PATH"
-	case .Start_Failed:
-		return "Windows could not start it"
-	case .Io:
-		return "reading its output failed"
-	}
-	return ""
-}
-
-/*
-The user-facing message for a run that did not succeed: `spawn_prefix` + reason when it could not
-start, `failed_prefix` + stderr when it failed, the cancel text when cancelled. Allocated with
-`scratch`.
-*/
-@(private)
-describe :: proc(
-	outcome: Outcome,
-	detail, spawn_prefix, failed_prefix: string,
-	scratch: runtime.Allocator,
-) -> string {
-	switch outcome {
-	case .Ok:
-		return ""
-	case .Spawn_Failed:
-		return strings.concatenate({spawn_prefix, detail}, scratch)
-	case .Failed:
-		return strings.concatenate({failed_prefix, detail}, scratch)
-	case .Cancelled:
-		return CANCELLED_MESSAGE
-	}
-	return ""
+	return {}
 }

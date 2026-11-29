@@ -244,9 +244,9 @@ run_scenario :: proc(t: ^testing.T, root, media: string, scenario: Scenario) {
 			// The capture shows the quality popup over the dock, with each quality's expected size.
 			app.export_quality_toggle(a, .Clip, .Save)
 			pump(a, 3, nil)
-			sizes := a.export_quality.sizes
+			plans := a.export_quality.plans
 			testing.expectf(t, app.export_quality_showing(a, .Clip, .Save), "%s: the quality popup closed", name)
-			testing.expectf(t, sizes[.Original] > 0, "%s: the clip's expected sizes are %v", name, sizes)
+			testing.expectf(t, plans[.Original].expected_bytes > 0, "%s: the clip's plans are %v", name, plans)
 		case .Buffer_Empty, .Settings, .Confirm, .Editor, .Editor_Drags:
 		}
 	case .Editor, .Editor_Drags:
@@ -494,8 +494,8 @@ buffer_exports_clip :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	tap(a, .S, {.Control})
 	opened := app.export_quality_showing(a, .Clip, .Save)
 	if !testing.expectf(t, opened, "%s: Ctrl+S did not open the quality popup", name) {return}
-	sizes := a.export_quality.sizes
-	testing.expectf(t, sizes[.Original] > 0, "%s: the clip's expected sizes are %v", name, sizes)
+	plans := a.export_quality.plans
+	testing.expectf(t, plans[.Original].expected_bytes > 0, "%s: the clip's plans are %v", name, plans)
 	tap(a, .Enter)
 	testing.expectf(t, !a.export_quality.open, "%s: Enter left the quality popup open", name)
 	idle :: proc(a: ^app.App) -> bool {return !app.jobs_busy(a)}
@@ -1313,20 +1313,26 @@ set_times :: proc(t: ^testing.T, path: string, created_ms, modified_ms: i64) -> 
 	return testing.expectf(t, bool(SetFileTime(handle, &creation, nil, &last_write)), "could not time %s", path)
 }
 
-// In the Copy popup a quality expected over the clipboard limit is greyed out (captured as <name>_copy): Enter
-// on it copies nothing, and Down skips to the next quality that fits. The test footage is far under any limit,
-// so the sizes and the limit are set by hand; nothing is copied, so the clipboard is left alone.
+// In the Copy popup a quality whose copy cannot fit the clipboard limit is greyed out (captured as
+// <name>_copy): Enter on it copies nothing, and Down skips to the next quality that fits. The test footage
+// fits any limit, so the plans are set by hand; nothing is copied, so the clipboard is left alone.
 @(private = "file")
 copy_too_large :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	app.export_quality_toggle(a, .Clip, .Copy)
 	q := &a.export_quality
-	q.sizes = {.Original = 900_000_000, .Smaller = 600_000_000, .Compact = 200_000_000, .Discord = 48_500_000}
-	q.limit = 500_000_000
+	limit := i64(500_000_000)
+	q.plans = {
+		.Original = {expected_bytes = 460_000_000, limit_bytes = limit},
+		.Smaller = {expected_bytes = 460_000_000, limit_bytes = limit},
+		.Compact = {expected_bytes = 200_000_000, limit_bytes = limit, fits = true},
+		.Discord = {expected_bytes = 48_500_000, limit_bytes = 50_000_000, fits = true},
+	}
 	q.highlight = .Original
 	pump(a, 3, nil)
 	tap(a, .Enter)
 	refused := q.open && !app.jobs_busy(a)
-	testing.expectf(t, refused, "%s: Enter on a quality too large to copy started a %v job", name, a.jobs.kind)
+	job := app.jobs_status(a).kind
+	testing.expectf(t, refused, "%s: Enter on a quality too long to copy started a %v job", name, job)
 	tap(a, .Arrow_Down)
 	testing.expectf(t, q.highlight == .Compact, "%s: Down went to %v, not the Compact that fits", name, q.highlight)
 	capture(t, a, fmt.tprintf("%s_copy", name))

@@ -334,7 +334,7 @@ part_covered_tolerates_split_gaps_only :: proc(t: ^testing.T) {
 }
 
 @(test)
-source_ranges_split_at_segment_boundaries_and_skip_gaps :: proc(t: ^testing.T) {
+part_spans_split_at_segment_boundaries_and_skip_gaps :: proc(t: ^testing.T) {
 	segments := []buffer.Segment {
 		segment("a.mp4", 100_000, 160_000),
 		segment("b.mp4", 160_500, 220_500),
@@ -348,53 +348,25 @@ source_ranges_split_at_segment_boundaries_and_skip_gaps :: proc(t: ^testing.T) {
 	montage.add_part(&m, 230_000, 240_000, "pruned")
 	montage.add_part(&m, 359_000, 360_000, "end of c")
 
-	ranges := montage.source_ranges(m, segments)
-	defer delete(ranges)
-	expected := []montage.Source_Range {
-		{part = 0, path = "a.mp4", start_secs = 50, length_secs = 10},
-		{part = 0, path = "b.mp4", start_secs = 0, length_secs = 9.5},
-		{part = 1, path = "b.mp4", start_secs = 39.5, length_secs = 10},
-		{part = 3, path = "c.mp4", start_secs = 59, length_secs = 1},
+	spans := montage.part_spans(m, segments)
+	defer delete(spans)
+	Want :: struct {
+		part:                 int,
+		path:                 string,
+		in_secs, length_secs: f64,
 	}
-	if !testing.expect_value(t, len(ranges), len(expected)) {
+	expected := []Want {
+		{part = 0, path = "a.mp4", in_secs = 50, length_secs = 10},
+		{part = 0, path = "b.mp4", in_secs = 0, length_secs = 9.5},
+		{part = 1, path = "b.mp4", in_secs = 39.5, length_secs = 10},
+		{part = 3, path = "c.mp4", in_secs = 59, length_secs = 1},
+	}
+	if !testing.expect_value(t, len(spans), len(expected)) {
 		return
 	}
-	for source, i in ranges {
-		testing.expectf(t, source == expected[i], "range %d: got %v, expected %v", i, source, expected[i])
-	}
-}
-
-@(test)
-export_parts_carry_times_speed_mute_and_gain :: proc(t: ^testing.T) {
-	m: montage.Montage
-	montage.montage_init(&m)
-	defer montage.montage_destroy(&m)
-	montage.add_part(&m, 1_000, 2_000, "a")
-	pruned := montage.add_part(&m, 2_000, 3_000, "pruned")
-	b := montage.add_part(&m, 3_000, 5_000, "b")
-	montage.set_speed(&m, b, 8)
-	montage.set_muted(&m, b, true)
-	montage.set_part_volume(&m, pruned, 0.5)
-	montage.set_part_volume(&m, b, 1.5)
-	montage.set_clip_volume(&m, 0.8)
-
-	parts := montage.to_export_parts(m, {true, false, true})
-	defer delete(parts)
-	if !testing.expect_value(t, len(parts), 2) {
-		return
-	}
-	testing.expect(t, parts[0].start_ms == 1_000 && parts[0].end_ms == 2_000)
-	testing.expect(t, parts[0].speed == 1 && !parts[0].muted && parts[0].volume == 0.8)
-	testing.expect(t, parts[1].start_ms == 3_000 && parts[1].end_ms == 5_000)
-	testing.expect(t, parts[1].speed == 8 && parts[1].muted)
-	testing.expect(t, abs(parts[1].volume - 1.2) < 1e-9)
-
-	// Muting the Clip Audio track mutes every part.
-	montage.set_clip_muted(&m, true)
-	muted := montage.to_export_parts(m, {true, true, true})
-	defer delete(muted)
-	for part in muted {
-		testing.expect(t, part.muted)
+	for s, i in spans {
+		got := Want{s.part, s.span.segment.path, s.span.in_secs, s.span.length_secs}
+		testing.expectf(t, got == expected[i], "span %d: got %v, expected %v", i, got, expected[i])
 	}
 }
 
@@ -679,57 +651,6 @@ audio_clip_trims_splits_and_fades :: proc(t: ^testing.T) {
 	testing.expect(t, !montage.uses_audio_source(m, "u_song.mp3"))
 	testing.expect_value(t, len(m.tracks[0].clips), 0)
 	testing.expect(t, !montage.remove_audio_clip(&m, before))
-}
-
-@(test)
-export_audio_follows_the_exported_parts :: proc(t: ^testing.T) {
-	m: montage.Montage
-	montage.montage_init(&m)
-	defer montage.montage_destroy(&m)
-	// Three 4 s parts; the middle one was pruned, so the export is 8 s long.
-	montage.add_part(&m, 0, 4_000, "a")
-	montage.add_part(&m, 10_000, 14_000, "pruned")
-	montage.add_part(&m, 20_000, 24_000, "c")
-	song := montage.Audio_Source{path = "song.mp3", filename = "song.mp3", serve_name = "u_song.mp3"}
-	music := montage.add_track(&m)
-	montage.set_track_volume(&m, music, 0.5)
-	// 2..10 s: across the pruned part, so it is cut into two pieces.
-	across := montage.add_audio_clip(&m, music, song, 2, 1, 8, 0)
-	montage.set_audio_fades(&m, across, 1, 1)
-	// 10..20 s: past the end of the montage, so it is cut there.
-	_ = montage.add_audio_clip(&m, music, song, 10, 0, 10, 0)
-	muted := montage.add_track(&m)
-	_ = montage.add_audio_clip(&m, muted, song, 0, 0, 4, 0)
-	montage.set_track_muted(&m, muted, true)
-
-	clips := montage.to_export_audio(m, {true, false, true})
-	defer delete(clips)
-	Want :: struct {
-		at, in_secs, length, fade_in, fade_out: f64,
-	}
-	want := []Want{{2, 1, 2, 1, 0}, {4, 7, 2, 0, 1}, {6, 0, 2, 0, 0}}
-	if !testing.expect_value(t, len(clips), len(want)) {
-		return
-	}
-	for w, i in want {
-		c := clips[i]
-		testing.expectf(
-			t,
-			c.at_secs == w.at && c.in_secs == w.in_secs && c.length_secs == w.length &&
-			c.fade_in_secs == w.fade_in && c.fade_out_secs == w.fade_out && c.volume == 0.5 && c.path == "song.mp3",
-			"piece %d: got %v, expected %v",
-			i,
-			c,
-			w,
-		)
-	}
-
-	// With every part there, the first clip stays whole.
-	whole := montage.to_export_audio(m, {true, true, true})
-	defer delete(whole)
-	if testing.expect(t, len(whole) >= 1) {
-		testing.expect(t, whole[0].at_secs == 2 && whole[0].length_secs == 8 && whole[0].fade_out_secs == 1)
-	}
 }
 
 @(test)
