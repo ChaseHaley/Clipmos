@@ -5,7 +5,6 @@ import "core:math"
 import "core:strings"
 import "clipmos:events"
 import "clipmos:timeline"
-import "cosmos:ui"
 
 // Shared rail metrics in DIPs (spec-buffer-ui 2.1): the fixed rail-head, the scrolling rail-body's padding
 // and item gap, and the line heights the cards and rows lay their text out on.
@@ -43,46 +42,30 @@ LEFT_RAIL_CLEAR_MESSAGE ::
 	"Delete all completed segments and events in your rolling buffer? (Saved clips and kept sessions are " +
 	"untouched.)"
 
-// Scroll state of both rails. The scroll offsets survive across frames so each list keeps its position.
-Rails :: struct {
-	left_scroll:      Scroll,
-	montage_scroll:   Scroll,
-	events_scroll:    Scroll,
-	clips_scroll:     Scroll,
+// The left rail's state across frames.
+Left_Rail :: struct {
+	scroll:          Scroll,
 	// The session card Shift+click marks a range from: the last one clicked, -1 for none.
-	session_anchor:   int,
+	session_anchor:  int,
 	// The current session last frame (-1 for none), so the list reveals it when it changes.
-	current_session:  int,
-	// Smooth slide (0 = Events, 1 = Clips) for the right rail's tab underline.
-	tab_slide:        ui.Motion,
+	current_session: int,
 }
 
-rails_init :: proc(a: ^App) {
-	a.rails.session_anchor = -1
-	a.rails.current_session = -1
+left_rail_init :: proc(a: ^App) {
+	a.left_rail.session_anchor = -1
+	a.left_rail.current_session = -1
 }
 
 // Frees the session marks, which a.buf owns.
-rails_destroy :: proc(a: ^App) {
+left_rail_destroy :: proc(a: ^App) {
 	services_unmark_sessions(a)
 	delete(a.buf.marked_sessions)
 	a.buf.marked_sessions = nil
 }
 
-// Draws the Buffer view's left rail: the "Sessions" head with Clear Buffer and Refresh, then the scrolling
+// The left rail's head and list in `r`: the "Sessions" head with Clear Buffer and Refresh, then the scrolling
 // list of the Full Rolling Buffer card, one card per session (oldest first) and the current session's rounds
 // grid or continuous-mode note.
-left_rail_draw :: proc(a: ^App, r: Rect) {
-	pal := palette(a)
-	fill(a, r, pal.surface)
-	line_v(a, r.x + r.width - 1, r.y, r.y + r.height, pal.border)
-	area := r
-	_ = cut_right(&area, 1)
-	left_rail_content(a, area)
-}
-
-// The left rail's head and list in `r`, without the rail's background and edge, which fullscreen's glass
-// island replaces.
 left_rail_content :: proc(a: ^App, r: Rect) {
 	area := r
 	head := cut_top(&area, dp(a, RAIL_HEAD_HEIGHT))
@@ -119,7 +102,7 @@ left_rail_head :: proc(a: ^App, head: Rect) {
 @(private = "file")
 left_rail_body :: proc(a: ^App, body: Rect) {
 	pal := palette(a)
-	scroll := &a.rails.left_scroll
+	scroll := &a.left_rail.scroll
 	scroll_id := id_of("left_rail.scroll")
 	pad := dp(a, RAIL_PADDING)
 	gap := dp(a, RAIL_GAP)
@@ -129,8 +112,8 @@ left_rail_body :: proc(a: ^App, body: Rect) {
 	card_h := left_rail_card_height(a)
 	y := origin + pad
 
-	// The Full Buffer card sums the buffer and fits all of it; it never seeks. Kept sessions are not part of
-	// its total.
+	// The Full Buffer card sums the buffer; a click drops the session marks, as a plain click on a session
+	// card does, and fits the whole buffer. It never seeks. Kept sessions are not part of its total.
 	rolling_secs, _, kept_secs := services_rolling_totals(a)
 	duration_buf, kept_buf: [32]u8
 	sub := timeline.format_duration(rolling_secs, duration_buf[:])
@@ -140,11 +123,11 @@ left_rail_body :: proc(a: ^App, body: Rect) {
 		title       = "Full Buffer",
 		sub         = sub,
 		title_color = pal.accent,
-		tooltip     = "Fit the whole buffer (0)",
+		tooltip     = buffer_action_tip(a, .Fit),
 	}
 	if left_rail_card(a, id_of("left_rail.full"), full, body, full_card) {
 		services_unmark_sessions(a)
-		timeline_fit(a)
+		buffer_action_run(a, .Fit)
 	}
 	y += card_h
 
@@ -152,8 +135,8 @@ left_rail_body :: proc(a: ^App, body: Rect) {
 	// unless sessions are marked, and keeps its play mark either way. When it changes the list scrolls it
 	// into view.
 	current := services_current_session(a)
-	reveal := current != a.rails.current_session
-	a.rails.current_session = current
+	reveal := current != a.left_rail.current_session
+	a.left_rail.current_session = current
 	marking := len(a.buf.marked_sessions) > 0
 	for &session, i in a.sessions {
 		y += gap
@@ -240,7 +223,7 @@ left_rail_body :: proc(a: ^App, body: Rect) {
 @(private = "file")
 left_rail_session_click :: proc(a: ^App, i: int) {
 	session := a.sessions[i]
-	anchor := a.rails.session_anchor
+	anchor := a.left_rail.session_anchor
 	switch {
 	case .Shift in a.ui.modifiers && 0 <= anchor && anchor < len(a.sessions):
 		for k in min(anchor, i) ..= max(anchor, i) {
@@ -253,12 +236,12 @@ left_rail_session_click :: proc(a: ^App, i: int) {
 			}
 		}
 		services_mark_session(a, session.id, !services_session_marked(a, session.id))
-		a.rails.session_anchor = i
+		a.left_rail.session_anchor = i
 	case:
 		services_unmark_sessions(a)
 		viewer_seek_ms(a, session.start_ms)
 		timeline_fit_span(a, session.start_ms, session.end_ms)
-		a.rails.session_anchor = i
+		a.left_rail.session_anchor = i
 	}
 }
 
@@ -349,31 +332,15 @@ left_rail_rounds :: proc(a: ^App, session: ^events.Session_Block, area: Rect, cl
 			viewer_seek_ms(a, round.start_ms)
 		}
 
-		// The 3K, 4K and ACE tiers take the colour of the matching multikill event, increasingly strong; the
-		// ACE tile also glows.
+		// A round's best shows as the matching event: its tag, glyph and colour. 3K, 4K and ACE also tint the
+		// tile, increasingly strongly; the ACE tile also glows.
 		tag := ""
 		tag_glyph := Glyph.None
 		tag_color := pal.text
-		tier := 0
-		#partial switch round.best {
-		case .K5:
-			tag, tag_glyph, tier = "5K", .Crown, 3
-			tag_color = event_color(a, .Multikill_5k)
-		case .K4:
-			tag, tier = "4K", 2
-			tag_color = event_color(a, .Multikill_4k)
-		case .K3:
-			tag, tier = "3K", 1
-			tag_color = event_color(a, .Multikill_3k)
-		case .K2:
-			tag = "2K"
-		case .Defuse:
-			tag_glyph = .Shield_Check
-			tag_color = event_color(a, .Bomb_Defused)
-		case .Plant:
-			tag_glyph = .Bomb
-			tag_color = event_color(a, .Bomb_Planted)
+		if kind, has_kind := events.round_best_kind(round.best); has_kind {
+			tag, tag_glyph, tag_color = events.kind_tag(kind), event_glyph(kind), event_color(a, kind)
 		}
+		tier := max(0, int(round.best) - int(events.Round_Best.K2))
 		fill_alpha := [4]f32{0, 0.12, 0.22, 0.32}
 		edge_alpha := [4]f32{0, 0.45, 0.7, 1}
 		// The ACE glow lies under an opaque base, so it only rims the tile even where the raised surface is

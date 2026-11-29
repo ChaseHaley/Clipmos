@@ -212,7 +212,7 @@ jobs_poll :: proc(a: ^App) {
 jobs_export_clip :: proc(a: ^App, target: Export_Target, compression: export.Compression) {
 	if a.jobs.busy {return}
 	if !range_valid(a) {
-		notify(a, .Info, "Set Start clip & End clip first")
+		notify(a, .Info, RANGE_UNSET_TEXT)
 		return
 	}
 	plan := jobs_plan_make(a, .Export_Clip, target, "", compression)
@@ -272,7 +272,7 @@ jobs_export_sizes :: proc(a: ^App, source: Export_Source) -> (sizes: [export.Com
 // The Buffer's clip range as an export part.
 @(private = "file")
 jobs_clip_part :: proc(a: ^App) -> export.Part {
-	return {start_ms = a.buf.in_ms, end_ms = a.buf.out_ms, speed = 1, volume = 1}
+	return {start_ms = a.buf.range.in_ms, end_ms = a.buf.range.out_ms, speed = 1, volume = 1}
 }
 
 // Which of the Editor's clips still have their footage in the buffer, temp-allocated, and how many do not.

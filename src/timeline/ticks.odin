@@ -15,15 +15,10 @@ TICK_STEPS :: [?]f64 {
 TICKS_PER_VIEWPORT :: 8
 MIN_TICKS :: 6
 
-// MIN_MINOR_PX is the narrowest spacing at which unlabelled half-step minor ticks are emitted between the
-// majors.
-MIN_MINOR_PX :: 12
-
-// Tick is one ruler mark at timeline position `sec`. Major ticks carry a `formatDuration`-style label of the
-// buffer-relative media time (spec-buffer-ui E24); minor ticks have an empty label.
+// Tick is one labelled ruler mark at timeline position `sec`; the label is a `formatDuration`-style text of
+// the buffer-relative media time (spec-buffer-ui E24).
 Tick :: struct {
 	sec:   f64,
-	major: bool,
 	label: string,
 }
 
@@ -41,10 +36,8 @@ tick_step :: proc(zoom: f64, total_secs: f64) -> f64 {
 }
 
 // ticks returns the ruler ticks inside the visible window, in increasing `sec` order, at
-// `t = 0, step, 2 * step, ... < total_secs` (plus half-step minors when they are at least MIN_MINOR_PX
-// apart). Only the visible range is generated because a 20x track can be very wide. The array and every
-// label are allocated with `allocator` (a frame allocator is the usual choice); otherwise release them with
-// `ticks_destroy`.
+// `t = 0, step, 2 * step, ... < total_secs`. Only the visible range is generated because a 20x track can be
+// very wide. The array and every label are allocated with `allocator`, a frame allocator in the app.
 ticks :: proc(v: View, total_secs: f64, width: f32, allocator := context.allocator) -> [dynamic]Tick {
 	result := make([dynamic]Tick, allocator)
 	visible := view_visible_secs(v, total_secs)
@@ -52,35 +45,15 @@ ticks :: proc(v: View, total_secs: f64, width: f32, allocator := context.allocat
 		return result
 	}
 	step := tick_step(v.zoom, total_secs)
-	interval := step
-	per_major := 1
-	if step / 2 / visible * f64(width) >= MIN_MINOR_PX {
-		interval = step / 2
-		per_major = 2
-	}
 	window_end := v.start_secs + visible
-	first := max(0, int(math.floor(v.start_secs / interval)))
+	first := max(0, int(math.floor(v.start_secs / step)))
 	buf: [16]u8
-	for k := first; f64(k) * interval < total_secs && f64(k) * interval <= window_end; k += 1 {
-		sec := f64(k) * interval
+	for k := first; f64(k) * step < total_secs && f64(k) * step <= window_end; k += 1 {
+		sec := f64(k) * step
 		if sec < v.start_secs {
 			continue
 		}
-		major := k % per_major == 0
-		label := ""
-		if major {
-			label = strings.clone(format_duration(sec, buf[:]), allocator)
-		}
-		append(&result, Tick{sec = sec, major = major, label = label})
+		append(&result, Tick{sec = sec, label = strings.clone(format_duration(sec, buf[:]), allocator)})
 	}
 	return result
-}
-
-// ticks_destroy frees every label and the array returned by `ticks`, using the array's own allocator.
-ticks_destroy :: proc(list: ^[dynamic]Tick) {
-	for tick in list^ {
-		delete(tick.label, list.allocator)
-	}
-	delete(list^)
-	list^ = nil
 }

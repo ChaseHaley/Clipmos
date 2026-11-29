@@ -593,7 +593,7 @@ clip_marks :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	app.clear_range(a)
 	x := track_x(a, base + 6500)
 	double_click_drag(a, {x, y}, {x, y})
-	b := a.buf
+	b := a.buf.range
 	want := track_time_at(a, x)
 	lone := b.has_in && !b.has_out && b.in_ms == want
 	testing.expectf(t, lone, "%s: the double click left in %v %v, out %v %v; want in %v", name, b.has_in, b.in_ms,
@@ -603,7 +603,7 @@ clip_marks :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	drag(a, {x, y}, {moved_x, y})
 	// A press right after a handle's release is swallowed.
 	pump(a, 10, nil)
-	b = a.buf
+	b = a.buf.range
 	want = track_time_at(a, moved_x)
 	testing.expectf(t, b.has_in && !b.has_out && b.in_ms == want, "%s: the lone start went to %v, not %v", name,
 		b.in_ms, want)
@@ -613,7 +613,7 @@ clip_marks :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	app.clear_range(a)
 	x = track_x(a, base + 4500)
 	double_click_drag(a, {x, y}, {x, y})
-	b = a.buf
+	b = a.buf.range
 	buffer_end := segments[len(segments) - 1].end_ms
 	want = track_time_at(a, x)
 	opened := b.has_in && b.in_ms == want && b.has_out && b.out_ms == buffer_end
@@ -623,9 +623,9 @@ clip_marks :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	// On the ACE marker, a little right of the event's time.
 	app.clear_range(a)
 	x = track_x(a, base + 9500) + 4
-	marker_y := track.y + track.height * 0.56
+	marker_y := track.y + track.height * app.TIMELINE_MARKER_ROW
 	double_click_drag(a, {x, marker_y}, {x, marker_y})
-	b = a.buf
+	b = a.buf.range
 	want = track_time_at(a, x)
 	at, _ := app.viewer_current_ms(a)
 	on_marker := b.has_in && b.in_ms == want && abs(at - want) <= 5
@@ -637,7 +637,7 @@ clip_marks :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	x = track_x(a, base + 2000)
 	end_x := track_x(a, base + 5000)
 	double_click_drag(a, {x, y}, {end_x, y})
-	b = a.buf
+	b = a.buf.range
 	want_in, want_out := track_time_at(a, x), track_time_at(a, end_x)
 	pulled := b.has_in && b.has_out && b.in_ms == want_in && b.out_ms == want_out
 	testing.expectf(t, pulled, "%s: the double-click drag made %v-%v, want %v-%v", name, b.in_ms, b.out_ms,
@@ -648,7 +648,7 @@ clip_marks :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	x = track_x(a, base + 6000)
 	back_x := track_x(a, base + 3000)
 	double_click_drag(a, {x, y}, {back_x, y})
-	b = a.buf
+	b = a.buf.range
 	want_in, want_out = track_time_at(a, back_x), track_time_at(a, x)
 	swapped := b.has_in && b.has_out && b.in_ms == want_in && b.out_ms == want_out
 	testing.expectf(t, swapped, "%s: dragged back, the clip is %v-%v, want %v-%v", name, b.in_ms, b.out_ms,
@@ -660,15 +660,17 @@ clip_marks :: proc(t: ^testing.T, a: ^app.App, name: string) {
 play_clip :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	segments := app.services_segments(a)
 	start := segments[1].start_ms + 500
-	a.buf.in_ms, a.buf.has_in = start, true
-	a.buf.out_ms, a.buf.has_out = start + 1000, true
+	app.clear_range(a)
+	app.mark_in(a, start)
+	app.mark_out(a, start + 1000)
 	app.viewer_play_clip(a)
 	testing.expectf(t, app.viewer_playing(a), "%s: Play clip did not play", name)
 	paused :: proc(a: ^app.App) -> bool {return !app.viewer_playing(a)}
 	if !testing.expectf(t, pump(a, 600, paused), "%s: the clip played on past its end", name) {return}
 	at, _ := app.viewer_current_ms(a)
-	at_end := at >= a.buf.out_ms && at < a.buf.out_ms + 500
-	testing.expectf(t, at_end, "%s: Play clip paused at %v, not at the clip's end %v", name, at, a.buf.out_ms)
+	out := a.buf.range.out_ms
+	at_end := at >= out && at < out + 500
+	testing.expectf(t, at_end, "%s: Play clip paused at %v, not at the clip's end %v", name, at, out)
 }
 
 // Windowed, the cursor resting on the video hides after the Hide Cursor delay and comes back when it moves.
@@ -732,17 +734,16 @@ session_zoom :: proc(t: ^testing.T, a: ^app.App, name: string) {
 event_jumps :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	if _, grouped := dense_group(t, a, name, 300); !grouped {return}
 	app.viewer_set_playing(a, false)
-	items := a.track.items
-	first_ms, last_ms := items[0].start_ms, items[len(items) - 1].end_ms
-	// Not frame scratch: the pumps below free that.
+	first_ms, last_ms, _ := timeline.track_span(a.track)
+	// Not frame scratch: the pumps below free that. With no category skipped, H and L stop at every time of
+	// a listed event on the track.
 	times := make([dynamic]i64)
 	defer delete(times)
 	for e in app.services_scoped_events(a) {
 		at := e.timestamp_ms
-		if e.kind == .Session_Change || at < first_ms || at > last_ms || slice.contains(times[:], at) {continue}
+		if at < first_ms || at > last_ms || slice.contains(times[:], at) {continue}
 		append(&times, at)
 	}
-	slice.sort(times[:])
 	if !testing.expectf(t, len(times) >= 6, "%s: only %d events to step through", name, len(times)) {return}
 	jump :: proc(a: ^app.App, key: input.Key, modifiers: input.Modifiers) {
 		app.app_event(a, input.Key_Event{window = a.window, key = key, modifiers = modifiers, pressed = true})
@@ -875,7 +876,7 @@ frame_key_hold :: proc(t: ^testing.T, a: ^app.App, name: string) {
 		app.app_event(a, e)
 		pump(a, 2, nil)
 	}
-	unset := !a.buf.has_in && !a.buf.has_out
+	unset := !a.buf.range.has_in && !a.buf.range.has_out
 	testing.expectf(t, unset, "%s: a track click set the clip", name)
 }
 
@@ -1006,7 +1007,7 @@ fullscreen_panels :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	move(a, w / 2, h / 2)
 	testing.expectf(t, a.fullscreen.shown == {}, "%s: leaving the dock, panels %v", name, a.fullscreen.shown)
 	// Add to Editor brings the right rail out.
-	app.add_range_to_montage(a)
+	app.buffer_action_run(a, .Add_To_Editor)
 	pump(a, 1, nil)
 	shown = a.fullscreen.shown
 	testing.expectf(t, shown == only(.Right), "%s: after Add to Editor, panels %v", name, shown)
@@ -1249,8 +1250,8 @@ load_scene :: proc(t: ^testing.T, a: ^app.App, media: string) -> bool {
 		if session.title == "de_dust2" {dust2 = true}
 	}
 	testing.expect(t, dust2, "no de_dust2 session was derived")
-	a.buf.in_ms, a.buf.has_in = base + 4000, true
-	a.buf.out_ms, a.buf.has_out = base + 7000, true
+	app.mark_in(a, base + 4000)
+	app.mark_out(a, base + 7000)
 	_ = montage.add_part(&a.montage, base + 1000, base + 3000, "Round 1")
 	_ = montage.add_part(&a.montage, base + 5000, base + 8000, "3K")
 	app.montage_changed(a)

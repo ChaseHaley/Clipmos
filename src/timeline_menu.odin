@@ -28,20 +28,15 @@ Timeline_Menu :: struct {
 	volume_anchor:      Rect,
 	volume_anchor_seen: bool,
 	volume_slider:      Rect,
-	// The event filter popup (event_filter.odin) works the same way above the dock's Filter button.
+	// The event filter popup (event_filter.odin) works the same way under the topbar's Filter button.
 	filter_open:        bool,
 	filter_anchor:      Rect,
 	filter_anchor_seen: bool,
 }
 
+// The actions the menu offers for the clicked time, those enabled there, in this order.
 @(private = "file")
-Timeline_Menu_Item :: enum {
-	Start_Clip,
-	End_Clip,
-	Add_Selection,
-	Add_Bookmark,
-	Clear_Range,
-}
+TIMELINE_MENU_ACTIONS :: [?]Buffer_Action{.Start_Clip, .End_Clip, .Add_To_Editor, .Bookmark, .Clear_Range}
 
 // timeline_menu_open opens the menu at window position `pos` for absolute time `target_ms`.
 timeline_menu_open :: proc(a: ^App, pos: [2]f32, target_ms: i64) {
@@ -105,20 +100,17 @@ timeline_menu_draw :: proc(a: ^App) {
 		return
 	}
 	pal := palette(a)
-	items := make([dynamic]Timeline_Menu_Item, 0, len(Timeline_Menu_Item), context.temp_allocator)
-	append(&items, Timeline_Menu_Item.Start_Clip, Timeline_Menu_Item.End_Clip)
-	if range_valid(a) {
-		append(&items, Timeline_Menu_Item.Add_Selection)
+	target := m.target_ms
+	items := make([dynamic]Buffer_Action, 0, len(TIMELINE_MENU_ACTIONS), context.temp_allocator)
+	for action in TIMELINE_MENU_ACTIONS {
+		if buffer_action_enabled(a, action, target) {append(&items, action)}
 	}
-	append(&items, Timeline_Menu_Item.Add_Bookmark)
-	if a.buf.has_in || a.buf.has_out {
-		append(&items, Timeline_Menu_Item.Clear_Range)
-	}
+	actions := &BUFFER_ACTIONS
 
 	pad, gap, row_h, header_h := dp(a, 5), dp(a, 2), dp(a, 26), dp(a, 20)
 	width := dp(a, 195)
 	for item in items {
-		label, _ := timeline_menu_item_text(item)
+		label := actions[item].menu
 		width = max(width, pad * 2 + dp(a, 10) + dp(a, 16) + dp(a, 8) + text_width(a, label, .Body) + dp(a, 12))
 	}
 	height := pad * 2 + header_h + dp(a, 5) + f32(len(items)) * (row_h + gap) - gap
@@ -139,7 +131,6 @@ timeline_menu_draw :: proc(a: ^App) {
 	line_h(a, panel.x + 1, panel.x + panel.width - 1, header.y + header.height + dp(a, 2), pal.border)
 	_ = cut_top(&body, dp(a, 5))
 
-	target := m.target_ms
 	chosen := -1
 	for item, i in items {
 		row := cut_top(&body, row_h)
@@ -150,7 +141,7 @@ timeline_menu_draw :: proc(a: ^App) {
 		if hit.hovered {
 			fill(a, row, pal.selection, ui.pill_radius(row))
 		}
-		label, glyph := timeline_menu_item_text(item)
+		label, glyph := actions[item].menu, actions[item].glyph
 		content := rect_inset(row, dp(a, 10), 0)
 		icon := dp(a, 16)
 		glyph_draw(a, glyph, {content.x, math.round(row.y + (row.height - icon) / 2), icon, icon}, pal.muted)
@@ -163,7 +154,7 @@ timeline_menu_draw :: proc(a: ^App) {
 
 	if chosen >= 0 {
 		timeline_menu_close(a)
-		timeline_menu_run(a, Timeline_Menu_Item(chosen), target)
+		buffer_action_run(a, Buffer_Action(chosen), target)
 		return
 	}
 	pressed_outside := a.ui.mouse_pressed != {} && !rect_contains(panel, a.ui.pointer)
@@ -171,42 +162,6 @@ timeline_menu_draw :: proc(a: ^App) {
 		timeline_menu_close(a)
 	}
 	m.just_opened = false
-}
-
-@(private = "file")
-timeline_menu_item_text :: proc(item: Timeline_Menu_Item) -> (label: string, glyph: Glyph) {
-	switch item {
-	case .Start_Clip:
-		return "Start clip here", .Scissors
-	case .End_Clip:
-		return "End clip here", .Scissors
-	case .Add_Selection:
-		return "Add selection to Editor", .Plus
-	case .Add_Bookmark:
-		return "Add bookmark here", .Bookmark
-	case .Clear_Range:
-		return "Clear clip range", .Close
-	}
-	return "", .None
-}
-
-// timeline_menu_run performs a chosen item for absolute time `target_ms`; the menu is already closed.
-@(private = "file")
-timeline_menu_run :: proc(a: ^App, item: Timeline_Menu_Item, target_ms: i64) {
-	switch item {
-	case .Start_Clip:
-		mark_in(a, target_ms)
-		notify(a, .Info, fmt.tprintf("Start clip: %s", timeline_clock_text(target_ms)))
-	case .End_Clip:
-		mark_out(a, target_ms)
-		notify(a, .Info, fmt.tprintf("End clip: %s", timeline_clock_text(target_ms)))
-	case .Add_Selection:
-		add_range_to_montage(a)
-	case .Add_Bookmark:
-		services_add_bookmark(a, target_ms)
-	case .Clear_Range:
-		clear_range(a)
-	}
 }
 
 // speed_menu_draw draws the playback speed popup opening upward from the dock's speed button: every speed,
@@ -310,7 +265,7 @@ volume_menu_draw :: proc(a: ^App) {
 	_ = cut_right(&row, dp(a, 8))
 	volume_slider_draw(a, id_of("volume_menu.slider"), row)
 	if notches, _ := wheel_take(a, panel); notches != 0 {
-		viewer_set_volume(a, viewer_volume(a) + int(math.round(notches)) * VOLUME_WHEEL_STEP)
+		volume_nudge(a, int(math.round(notches)))
 	}
 	pressed := a.ui.mouse_pressed != {}
 	if pressed && !rect_contains(panel, a.ui.pointer) && !rect_contains(m.volume_anchor, a.ui.pointer) {

@@ -48,8 +48,6 @@ RIGHT_RAIL_WIDTH :: 276
 CENTER_PADDING_X :: 10
 @(private)
 CENTER_PADDING_Y :: 8
-@(private)
-DOCK_HEIGHT :: 128
 
 main :: proc() {
 	context.logger = log.create_console_logger(.Info)
@@ -164,7 +162,7 @@ app_init :: proc(a: ^App, driver: render.Driver, options: App_Options) -> bool {
 	services_init(a)
 	viewer_init(a)
 	timeline_init(a)
-	rails_init(a)
+	left_rail_init(a)
 	topbar_init(a)
 	settings_init(a)
 	editor_init(a)
@@ -289,7 +287,7 @@ app_destroy :: proc(a: ^App) {
 		editor_destroy(a)
 		settings_destroy(a)
 		topbar_destroy(a)
-		rails_destroy(a)
+		left_rail_destroy(a)
 		timeline_destroy(a)
 		thumbnail_destroy(a)
 		viewer_destroy(a)
@@ -591,7 +589,7 @@ app_layout :: proc(a: ^App) -> (l: App_Layout) {
 	l.right_montage = cut_top(&right, montage_h)
 	_ = cut_top(&right, gap)
 	l.right_lists = right
-	l.dock = cut_bottom(&rest, dp(a, DOCK_HEIGHT))
+	l.dock = cut_bottom(&rest, dock_height(a))
 	_ = cut_bottom(&rest, gap)
 	l.video = rest
 	return

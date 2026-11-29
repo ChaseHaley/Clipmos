@@ -8,7 +8,6 @@ package main
 
 import "core:fmt"
 import "core:math"
-import "core:slice"
 import "cosmos:render"
 import "cosmos:ui"
 import "clipmos:events"
@@ -45,19 +44,14 @@ Event_Ribbon_Stop :: struct {
 	more:  int,
 }
 
-// The times the jump keys step through, oldest first, as shortcuts_jump_event finds them: the scoped events
-// on the buffer but session markers. Frame scratch.
+// The times the jump keys step through, oldest first (jump_events). Frame scratch.
 @(private = "file")
 event_ribbon_stops :: proc(a: ^App) -> []Event_Ribbon_Stop {
-	items := a.track.items
-	first_ms, last_ms := items[0].start_ms, items[len(items) - 1].end_ms
-	scoped := services_scoped_events(a)
-	stops := make([dynamic]Event_Ribbon_Stop, 0, len(scoped), context.temp_allocator)
-	for e in scoped {
-		if e.kind == .Session_Change || e.timestamp_ms < first_ms || e.timestamp_ms > last_ms {continue}
+	jumps := jump_events(a)
+	stops := make([dynamic]Event_Ribbon_Stop, 0, len(jumps), context.temp_allocator)
+	for e in jumps {
 		append(&stops, Event_Ribbon_Stop{e.timestamp_ms, e.kind, e.label, 0})
 	}
-	slice.stable_sort_by(stops[:], proc(p, q: Event_Ribbon_Stop) -> bool {return p.ms < q.ms})
 	n := 0
 	for i in 0 ..< len(stops) {
 		s := stops[i]

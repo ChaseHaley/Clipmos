@@ -743,11 +743,7 @@ settings_save :: proc(a: ^App) {
 	c.glass_frost = int(math.round(s.glass_frost))
 	c.cursor_hide_ms = int(math.round(s.cursor_hide * 1000))
 	c.fullscreen_flash_ms = int(math.round(s.fullscreen_flash * 1000))
-	c.jump_skipped_event_categories = make([dynamic]string, context.temp_allocator)
-	category_names := events.CATEGORY_NAMES
-	for category in s.jump_skipped {
-		append(&c.jump_skipped_event_categories, category_names[category])
-	}
+	c.jump_skipped_event_categories = events.hidden_to_names(s.jump_skipped, context.temp_allocator)
 	c.watched_games = make([dynamic]string, context.temp_allocator)
 	for name in strings.split(field_text(&s.watched_games), ",", context.temp_allocator) {
 		trimmed := strings.trim_space(name)

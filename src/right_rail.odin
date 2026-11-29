@@ -1,7 +1,7 @@
 package main
 
 import "core:fmt"
-import "core:math"
+import "cosmos:ui"
 import "clipmos:events"
 import "clipmos:montage"
 import "clipmos:timeline"
@@ -28,19 +28,13 @@ RIGHT_RAIL_BADGE_GLYPH :: 14
 // The filter chip count: "All", then one per event category (EVENT_CATEGORY_LABELS).
 RIGHT_RAIL_CHIPS :: len(events.Category) + 1
 
-// Draws the Buffer view's right rail: the Editor Clips queue on top, then the Events / Clips lists with the
-// Open Clips Folder footer.
-right_rail_draw :: proc(a: ^App, r: Rect) {
-	pal := palette(a)
-	fill(a, r, pal.surface)
-	line_v(a, r.x, r.y, r.y + r.height, pal.border)
-	area := r
-	_ = cut_left(&area, 1)
-	montage_r := cut_top(&area, math.round(area.height * RIGHT_RAIL_MONTAGE_SHARE))
-	line_h(a, montage_r.x, montage_r.x + montage_r.width, montage_r.y + montage_r.height - 1, pal.border)
-	_ = cut_bottom(&montage_r, 1)
-	right_rail_montage(a, montage_r)
-	right_rail_lists(a, area)
+// The right rail's state across frames: each list's scroll and the tab underline's slide (0 = Events,
+// 1 = Clips).
+Right_Rail :: struct {
+	montage_scroll: Scroll,
+	events_scroll:  Scroll,
+	clips_scroll:   Scroll,
+	tab_slide:      ui.Motion,
 }
 
 // A change to the Editor Clips queue requested by a control while the cards were drawn; applied after the
@@ -89,7 +83,7 @@ right_rail_montage :: proc(a: ^App, r: Rect) {
 @(private = "file")
 right_rail_queue :: proc(a: ^App, body: Rect) {
 	pal := palette(a)
-	scroll := &a.rails.montage_scroll
+	scroll := &a.right_rail.montage_scroll
 	scroll_id := id_of("right_rail.montage_scroll")
 	pad := dp(a, RAIL_PADDING)
 	gap := dp(a, RAIL_GAP)
@@ -212,14 +206,14 @@ right_rail_lists :: proc(a: ^App, r: Rect) {
 		color := pal.text if selected || interaction.hovered else pal.muted
 		text(a, tab_r, labels[tab], Text_Kind.Strong if selected else Text_Kind.Body, color, .Center)
 	}
-	tab_t := slide_step(a, &a.rails.tab_slide, 1 if a.buf.sidebar_tab == .Clips else 0)
+	tab_t := slide_step(a, &a.right_rail.tab_slide, 1 if a.buf.sidebar_tab == .Clips else 0)
 	underline := dp(a, RIGHT_RAIL_TAB_UNDERLINE)
 	bar := Rect{tabs.x + tab_t * half, tabs.y + tabs.height - 1 - underline, half, underline}
 	accent_bar(a, bar, pal.accent, underline / 2)
 
 	if a.buf.sidebar_tab == .Events {
 		_ = interact(a, id_of("right_rail.filter"), filter)
-		// All toggles every type on or off, like the timeline popup's "Show all".
+		// All toggles every type on or off, like the topbar filter popup's "Show all".
 		if button(a, id_of("right_rail.filter_chip", 0), filter_rects[0], "All", .Chip,
 			selected = event_filter_shows_all(a)) {
 			event_filter_toggle_all(a)
@@ -279,7 +273,7 @@ right_rail_row_height :: proc(a: ^App) -> f32 {
 @(private = "file")
 right_rail_events :: proc(a: ^App, body: Rect, scoped: []events.Event) {
 	pal := palette(a)
-	scroll := &a.rails.events_scroll
+	scroll := &a.right_rail.events_scroll
 	scroll_id := id_of("right_rail.events_scroll")
 	pad := dp(a, RAIL_PADDING)
 	gap := dp(a, RAIL_GAP)
@@ -327,7 +321,7 @@ right_rail_events :: proc(a: ^App, body: Rect, scoped: []events.Event) {
 @(private = "file")
 right_rail_clips :: proc(a: ^App, body: Rect) {
 	pal := palette(a)
-	scroll := &a.rails.clips_scroll
+	scroll := &a.right_rail.clips_scroll
 	scroll_id := id_of("right_rail.clips_scroll")
 	pad := dp(a, RAIL_PADDING)
 	gap := dp(a, RAIL_GAP)

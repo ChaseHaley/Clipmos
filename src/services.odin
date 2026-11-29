@@ -331,11 +331,7 @@ services_delete_sessions :: proc(a: ^App, ids: []string) {
 		for session in a.sessions[run[0]:run[1] + 1] {
 			services_keep_session(a, session.id, false)
 		}
-		in_range :: proc(ms, lo, hi: i64) -> bool {return lo <= ms && ms < hi}
-		if (a.buf.has_in && in_range(a.buf.in_ms, start_ms, events_end)) ||
-		   (a.buf.has_out && in_range(a.buf.out_ms, start_ms, events_end)) {
-			a.buf.has_in, a.buf.has_out = false, false
-		}
+		timeline.range_clear_if_touching(&a.buf.range, start_ms, events_end)
 		count := run[1] - run[0] + 1
 		title := first.title if count == 1 else fmt.tprintf("%d sessions", count)
 		a.services.deletes_pending += 1
@@ -504,29 +500,11 @@ services_refresh_clips :: proc(a: ^App) {
 	a.services.clips_at = services_now_ms(a) + SERVICES_CLIPS_EVERY_MS
 }
 
-/*
-Adds a bookmark at `ms`; a non-positive `ms` falls back to the playhead, then the newest footage, then
-now (E20). The bookmark carries the map CS2 reports now.
-*/
+// Adds a bookmark at `ms` (buffer_action_ms). The bookmark carries the map CS2 reports now.
 services_add_bookmark :: proc(a: ^App, ms: i64) {
-	t := ms
-	if t <= 0 {
-		if current, ok := viewer_current_ms(a); ok {
-			t = current
-		} else if len(services_segments(a)) > 0 {
-			t = a.snapshot.buffer.newest_ms
-		} else {
-			t = services_now_ms(a)
-		}
-	}
 	clock_buf: [16]u8
-	clock := timeline.format_clock(t, clock_buf[:])
-	_ = events.store_add_bookmark(
-		&a.event_store,
-		t,
-		fmt.tprintf("Bookmark @ %s", clock),
-		a.gsi_status.current_map,
-	)
+	clock := timeline.format_clock(ms, clock_buf[:])
+	events.store_add_bookmark(&a.event_store, ms, fmt.tprintf("Bookmark @ %s", clock), a.gsi_status.current_map)
 	a.services.sessions_dirty = true
 	notify(a, .Success, fmt.tprintf("Bookmarked %s", clock))
 }
@@ -545,18 +523,41 @@ services_segments :: proc(a: ^App) -> []buffer.Segment {
 }
 
 /*
-The events the Events list and the timeline markers show (spec-buffer-ui 5.2): visible against the
-buffer span (E11) and matching the filter chip, oldest first, from every session wherever the playhead
-is. The slice is allocated with `allocator`; its strings borrow from the store.
+The events the Events list shows (spec-buffer-ui 5.2): visible against the buffer span (E11) and matching
+the filter chip, oldest first, from every session wherever the playhead is. The slice is allocated with
+`allocator`; its strings borrow from the store.
 */
 services_scoped_events :: proc(a: ^App, allocator := context.temp_allocator) -> []events.Event {
+	return services_events_between(a, a.buf.hidden_events, min(i64), max(i64), allocator)
+}
+
+// The scoped events in the categories `hidden` leaves showing that lie on the timeline's track, oldest
+// first: the markers (with the filter) and the jump keys (jump_events).
+services_track_events :: proc(
+	a: ^App,
+	hidden: events.Hidden,
+	allocator := context.temp_allocator,
+) -> []events.Event {
+	first, last, ok := timeline.track_span(a.track)
+	if !ok {return nil}
+	return services_events_between(a, hidden, first, last, allocator)
+}
+
+@(private = "file")
+services_events_between :: proc(
+	a: ^App,
+	hidden: events.Hidden,
+	first_ms, last_ms: i64,
+	allocator: runtime.Allocator,
+) -> []events.Event {
 	segments := services_segments(a)
 	has_buffer := len(segments) > 0
 	oldest, newest: i64
 	if has_buffer {oldest, newest = a.snapshot.buffer.oldest_ms, a.snapshot.buffer.newest_ms}
 	scoped := make([dynamic]events.Event, 0, len(a.event_store.events), allocator)
 	for e in a.event_store.events {
-		if !events.filter_match(e.kind, a.buf.hidden_events) {continue}
+		if e.timestamp_ms < first_ms || e.timestamp_ms > last_ms {continue}
+		if !events.filter_match(e.kind, hidden) {continue}
 		if !events.event_visible(e, oldest, newest, has_buffer) {continue}
 		append(&scoped, e)
 	}
@@ -593,7 +594,7 @@ services_recorder_message :: proc(a: ^App, m: ^recorder.Message) {
 	case recorder.Cleared:
 		// The recorder already posted the "Cleared buffer" toast; reset what pointed into the old buffer (E18).
 		events.store_clear(&a.event_store)
-		a.buf.has_in, a.buf.has_out = false, false
+		clear_range(a)
 		a.services.sessions_dirty = true
 	case recorder.Deleted_Range:
 		// The events and the selection changed when the delete was asked; the recorder has posted the

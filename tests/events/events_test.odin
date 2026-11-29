@@ -29,7 +29,8 @@ join :: proc(dir, name: string) -> string {
 // kill event stands for its kind's kills: one, or N for an NK multikill.
 @(private = "file")
 ev :: proc(ts: i64, kind: events.Kind, label := "", map_name := "", mode := "", round := -1) -> events.Event {
-	kills := kind in events.SINGLE_KILL_KINDS ? 1 : 0
+	kills := 0
+	if c, ok := events.kind_category(kind); ok && c == .Kills {kills = 1}
 	#partial switch kind {
 	case .Multikill_2k:
 		kills = 2
@@ -253,18 +254,18 @@ prune_clear_and_delete_range :: proc(t: ^testing.T) {
 bookmarks_are_manual_with_uuid_v4 :: proc(t: ^testing.T) {
 	store: events.Store
 	defer events.store_destroy(&store)
-	id := events.store_add_bookmark(&store, 7000, "", "de_inferno")
-	other := events.store_add_bookmark(&store, 8000, "Bookmark @ 12:00:00")
-	testing.expect(t, id != other)
+	events.store_add_bookmark(&store, 7000, "Mark", "de_inferno")
+	events.store_add_bookmark(&store, 8000, "Bookmark @ 12:00:00")
 
 	b := store.events[0]
-	testing.expect_value(t, b.id, id)
+	id := b.id
+	testing.expect(t, id != store.events[1].id)
 	testing.expect_value(t, len(id), 36)
 	testing.expect_value(t, id[14], '4')
 	testing.expect(t, strings.contains_rune("89ab", rune(id[19])), id)
 	testing.expect_value(t, id, strings.to_lower(id, context.temp_allocator))
 	testing.expect_value(t, b.kind, events.Kind.Bookmark)
-	testing.expect_value(t, b.label, events.BOOKMARK_LABEL)
+	testing.expect_value(t, b.label, "Mark")
 	testing.expect_value(t, b.game, events.GAME_MANUAL)
 	testing.expect_value(t, b.map_name, "de_inferno")
 	testing.expect_value(t, b.mode, "")
@@ -273,13 +274,15 @@ bookmarks_are_manual_with_uuid_v4 :: proc(t: ^testing.T) {
 }
 
 @(test)
-filters_tags_and_tiers :: proc(t: ^testing.T) {
-	names := events.KIND_NAMES
+filters_and_names :: proc(t: ^testing.T) {
 	for k in events.Kind {
+		name := events.kind_name(k)
+		back, ok := events.kind_from_name(name)
+		testing.expectf(t, ok && back == k, "%v's name %q does not map back", k, name)
 		testing.expect_value(t, events.filter_match(k, {}), k != .Session_Change)
-		multikill := strings.has_prefix(names[k], "multikill_")
+		multikill := strings.has_prefix(name, "multikill_")
 		testing.expect_value(t, events.filter_match(k, {.Multikills}), !multikill && k != .Session_Change)
-		bomb := strings.has_prefix(names[k], "bomb_")
+		bomb := strings.has_prefix(name, "bomb_")
 		testing.expect_value(t, events.filter_match(k, events.HIDE_ALL &~ {.Bomb}), bomb)
 	}
 	kills := bit_set[events.Kind]{
@@ -288,18 +291,32 @@ filters_tags_and_tiers :: proc(t: ^testing.T) {
 	}
 	for k in events.Kind {
 		testing.expect_value(t, events.filter_match(k, events.HIDE_ALL &~ {.Kills, .Multikills}), k in kills)
+		testing.expect_value(t, events.kind_is_kill(k), k in kills)
 	}
-	for c in events.Category {
-		testing.expectf(t, c in events.HIDE_ALL, "HIDE_ALL lacks %v", c)
-	}
+	_, ok := events.kind_from_name("no_such_kind")
+	testing.expect(t, !ok, "an unknown name mapped to a kind")
+}
 
-	testing.expect_value(t, events.kind_tag(.Multikill_5k), "ACE")
-	testing.expect_value(t, events.kind_tag(.Low_Hp_Clutch), "LOW HP")
-	testing.expect_value(t, events.kind_tag(.High_Dmg), "300+")
-	testing.expect_value(t, events.kind_tag(.Kill), "")
-	testing.expect_value(t, events.kind_tier(.Multikill_5k), events.Tier.Ace)
-	testing.expect_value(t, events.kind_tier(.Blind_Kill), events.Tier.Multikill)
-	testing.expect_value(t, events.kind_tier(.Smoke_Kill), events.Tier.Normal)
+// The hidden categories survive config.json's names, which ignore unknown entries.
+@(test)
+hidden_names_round_trip :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	for hidden in ([?]events.Hidden{{}, {.Kills}, {.Bomb, .Bookmarks, .Rounds}, events.HIDE_ALL}) {
+		names := events.hidden_to_names(hidden, context.temp_allocator)
+		testing.expect_value(t, events.hidden_from_names(names[:]), hidden)
+	}
+	testing.expect_value(t, events.hidden_from_names({"kills", "nonsense"}), events.Hidden{.Kills})
+}
+
+// A round's best shows as the event kind it stands for.
+@(test)
+round_best_maps_to_kinds :: proc(t: ^testing.T) {
+	_, ok := events.round_best_kind(.None)
+	testing.expect(t, !ok, "a round with no best has a kind")
+	kind, _ := events.round_best_kind(.K5)
+	testing.expect_value(t, kind, events.Kind.Multikill_5k)
+	kind, _ = events.round_best_kind(.Plant)
+	testing.expect_value(t, kind, events.Kind.Bomb_Planted)
 }
 
 // H and L go to the shown categories the jump keeps, and to every shown one when it keeps none of them.
@@ -624,7 +641,7 @@ Migrated :: struct {
 expect_kills :: proc(t: ^testing.T, store: ^events.Store, want: []Migrated, loc := #caller_location) {
 	got := make([dynamic]Migrated, context.temp_allocator)
 	for e in store.events {
-		if e.kind in events.KILL_KINDS {append(&got, Migrated{e.timestamp_ms, e.kind, e.label, e.kills})}
+		if events.kind_is_kill(e.kind) {append(&got, Migrated{e.timestamp_ms, e.kind, e.label, e.kills})}
 	}
 	if !testing.expectf(t, len(got) == len(want), "got %v, want %v", got[:], want, loc = loc) {return}
 	for w, i in want {

@@ -305,7 +305,7 @@ viewer_poll :: proc(a: ^App) {
 		v.position_ms = viewer_parts_ms(v.parts[:], p.state.time_pos)
 		v.has_position = true
 	}
-	if v.playing_clip && v.playing && v.has_position && range_valid(a) && v.position_ms >= a.buf.out_ms {
+	if v.playing_clip && v.playing && v.has_position && range_valid(a) && v.position_ms >= a.buf.range.out_ms {
 		viewer_set_playing(a, false)
 	}
 	if _, kept := viewer_parts_secs(desired, v.position_ms); !kept {
@@ -554,7 +554,7 @@ viewer_toggle_play :: proc(a: ^App) {
 // Plays the clip range from its start, pausing at its end.
 viewer_play_clip :: proc(a: ^App) {
 	if !range_valid(a) {return}
-	viewer_seek_ms(a, a.buf.in_ms)
+	viewer_seek_ms(a, a.buf.range.in_ms)
 	viewer_set_playing(a, true)
 	a.viewer.playing_clip = true
 }
