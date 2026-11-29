@@ -29,7 +29,7 @@ Rect :: render.Rect
 App_Options :: struct {
 	paths:     config.Paths,
 	services:  bool,
-	// The single-instance id (APP_ID); a test leaves it empty and takes one of its own (TEST_APP_ID).
+	// The single-instance id: APP_ID, or TEST_APP_ID for a test.
 	app_id:    string,
 	// Starts hidden in the tray, or minimized when there is no tray icon (`--minimized`).
 	minimized: bool,

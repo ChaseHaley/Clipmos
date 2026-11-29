@@ -40,7 +40,12 @@ run_menu :: proc(t: ^testing.T, root: string) {
 	defer free(a)
 	data, _ := os.join_path({root, "data"}, context.temp_allocator)
 	videos, _ := os.join_path({root, "videos"}, context.temp_allocator)
-	started := app.app_init(a, .Warp, {paths = config.paths_at(data, videos), silent = true})
+	options := app.App_Options {
+		paths  = config.paths_at(data, videos),
+		silent = true,
+		app_id = app.TEST_APP_ID,
+	}
+	started := app.app_init(a, .Warp, options)
 	defer app.app_destroy(a)
 	if !testing.expect(t, started, "Clipmos did not start") {return}
 	pump(a, 3)
