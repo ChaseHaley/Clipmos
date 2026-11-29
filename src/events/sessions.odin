@@ -23,35 +23,24 @@ DEATHMATCH_MODE :: "deathmatch"
 // listening, or the menu went unseen); without the cap the block would swallow everything recorded after.
 SESSION_IDLE_TAIL_MS :: 5 * 60_000
 
-// The best moment of a round, in ascending priority: a later, higher one replaces an earlier, lower one.
-Round_Best :: enum {
+// The bomb's best moment in a round: a defuse outranks a plant.
+Round_Bomb :: enum {
 	None,
-	Plant,
-	Defuse,
-	K2,
-	K3,
-	K4,
-	K5,
+	Planted,
+	Defused,
 }
 
-// round_best_kind is the event kind a round's best stands for, whose glyph, colour and tag show it; `ok` is
-// false for .None.
-round_best_kind :: proc(best: Round_Best) -> (kind: Kind, ok: bool) {
-	switch best {
+// The event kind a round's best moment stands for, whose glyph, colour and tag show it: its multikill once
+// its kills reach two, else its bomb defuse or plant; `ok` is false when it has neither.
+round_best_kind :: proc(round: Round_Block) -> (kind: Kind, ok: bool) {
+	if round.kills >= 2 {return multikill_kind(round.kills), true}
+	switch round.bomb {
 	case .None:
 		return {}, false
-	case .Plant:
+	case .Planted:
 		return .Bomb_Planted, true
-	case .Defuse:
+	case .Defused:
 		return .Bomb_Defused, true
-	case .K2:
-		return .Multikill_2k, true
-	case .K3:
-		return .Multikill_3k, true
-	case .K4:
-		return .Multikill_4k, true
-	case .K5:
-		return .Multikill_5k, true
 	}
 	return {}, false
 }
@@ -63,7 +52,7 @@ Round_Block :: struct {
 	round_num: int,
 	start_ms:  i64,
 	end_ms:    i64,
-	best:      Round_Best,
+	bomb:      Round_Bomb,
 	// The local player's kills in the round: the sum of its kill events' kills (one per kill chain).
 	kills:     int,
 	// Whether the local player's team won the round, from its round_end label.
@@ -120,8 +109,8 @@ event_visible :: proc(e: Event, oldest_ms, newest_ms: i64, has_buffer: bool) -> 
 // - Other events feed the current block's rounds; events before any block without a map belong to none.
 // - Rounds never form in menu blocks or from deathmatch events: round_start opens round map.round + 1
 //   (the count + 1 when unknown) and ends the previous round; round_end ends the last round
-//   ROUND_END_TAIL_MS later; the round's kill tally (2K to 5K) and bomb plants/defuses raise its best
-//   (Round_Best order).
+//   ROUND_END_TAIL_MS later; kill events add their kills to the round's tally, and bomb plants and defuses
+//   raise its bomb (round_best_kind).
 // Warmup makes no rounds because the detector emits no round phase events during warmup.
 // Everything is allocated with the given allocator; free it with sessions_destroy.
 build_sessions :: proc(
@@ -295,18 +284,10 @@ feed_round :: proc(block: ^Session_Block, e: Event, newest_ms: i64) {
 			round.outcome = .Lost
 		}
 	case .Bomb_Defused:
-		round.best = max(round.best, Round_Best.Defuse)
+		round.bomb = .Defused
 	case .Bomb_Planted:
-		round.best = max(round.best, Round_Best.Plant)
+		round.bomb = max(round.bomb, Round_Bomb.Planted)
 	case:
-		if kind_is_kill(e.kind) {add_kills(round, e.kills)}
+		if kind_is_kill(e.kind) {round.kills += e.kills}
 	}
-}
-
-// Adds count kills to the round and raises its best to the tier its kills reach: 2K at two kills, up to 5K.
-@(private)
-add_kills :: proc(round: ^Round_Block, count: int) {
-	tiers := [6]Round_Best{.None, .None, .K2, .K3, .K4, .K5}
-	round.kills += count
-	round.best = max(round.best, tiers[min(round.kills, 5)])
 }

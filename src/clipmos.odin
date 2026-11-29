@@ -139,7 +139,6 @@ app_init :: proc(a: ^App, driver: render.Driver, options: App_Options) -> bool {
 	montage.montage_load(&a.montage, a.paths.montage_file)
 	history_init(a)
 	a.loaded = true
-	event_filter_load(a)
 
 	// The areas start here, on their zero value, and app_destroy stops them in the reverse order, those that
 	// need no start too.

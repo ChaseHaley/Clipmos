@@ -48,7 +48,6 @@ sessions_delete :: proc(a: ^App, ids: []string) {
 		recorder.service_post(&a.services.recorder_service, recorder.Cmd_Delete_Range{start_ms, end_ms, title})
 	}
 	sessions_unmark_all(a)
-	a.services.sessions_dirty = true
 }
 
 // Whether the session `id` is kept out of the rolling buffer.
@@ -159,65 +158,94 @@ sessions_delete_prompt :: proc(a: ^App, ids: []string) -> string {
 			what,
 		)
 	}
-	duration_buf: [16]u8
 	return fmt.tprintf(
 		`Delete %s and %d buffered segment%s (%s)? (Saved clips are untouched.)`,
 		what,
 		count,
 		count == 1 ? "" : "s",
-		timeline.format_duration(secs, duration_buf[:]),
+		timeline_duration_text(secs),
 	)
 }
 
 // Whether the session `id` is marked for a multi-session delete.
 sessions_is_marked :: proc(a: ^App, id: string) -> bool {
-	return slice.contains(a.buf.marked_sessions[:], id)
+	return slice.contains(a.session_marks[:], id)
+}
+
+// The ids of the marked sessions, in the order they were marked; borrowed until the marks change.
+sessions_marked :: proc(a: ^App) -> []string {
+	return a.session_marks[:]
 }
 
 // Marks or unmarks the session `id`; the marks own their ids.
 sessions_mark :: proc(a: ^App, id: string, mark: bool) {
-	for marked, i in a.buf.marked_sessions {
+	for marked, i in a.session_marks {
 		if marked != id {continue}
 		if !mark {
 			delete(marked)
-			ordered_remove(&a.buf.marked_sessions, i)
+			ordered_remove(&a.session_marks, i)
 		}
 		return
 	}
-	if mark {append(&a.buf.marked_sessions, strings.clone(id))}
+	if mark {append(&a.session_marks, strings.clone(id))}
 }
 
 // Clears the marks; the array keeps its capacity.
 sessions_unmark_all :: proc(a: ^App) {
-	for id in a.buf.marked_sessions {delete(id)}
-	clear(&a.buf.marked_sessions)
+	for id in a.session_marks {delete(id)}
+	clear(&a.session_marks)
+}
+
+// Frees the sessions and their marks.
+sessions_destroy :: proc(a: ^App) {
+	events.sessions_destroy(&a.sessions)
+	sessions_unmark_all(a)
+	delete(a.session_marks)
+	a.session_marks = nil
 }
 
 // Adds a bookmark at `ms` (buffer_action_ms). The bookmark carries the map CS2 reports now.
 sessions_add_bookmark :: proc(a: ^App, ms: i64) {
-	clock_buf: [16]u8
-	clock := timeline.format_clock(ms, clock_buf[:])
+	clock := timeline_clock_text(ms)
 	map_name := a.services.gsi_status.current_map
 	events.store_add_bookmark(&a.event_store, ms, fmt.tprintf("Bookmark @ %s", clock), map_name)
-	a.services.sessions_dirty = true
 	notify(a, .Success, fmt.tprintf("Bookmarked %s", clock))
 }
 
+// The buffered footage's span, from the latest snapshot; zero and `has_buffer` false without footage.
+Buffer_Span :: struct {
+	oldest_ms, newest_ms: i64,
+	has_buffer:           bool,
+}
+
+buffer_span :: proc(a: ^App) -> Buffer_Span {
+	if len(services_segments(a)) == 0 {return {}}
+	snapshot := services_snapshot(a)
+	return {snapshot.buffer.oldest_ms, snapshot.buffer.newest_ms, true}
+}
+
+// What a.sessions is built from besides the clock: the event store's revision and the buffer span.
+Sessions_Inputs :: struct {
+	revision: u64,
+	span:     Buffer_Span,
+}
+
+// Whether the events or the buffer span moved since a.sessions was built.
+sessions_stale :: proc(a: ^App) -> bool {
+	built, ok := a.services.sessions_built.?
+	return !ok || built != Sessions_Inputs{a.event_store.revision, buffer_span(a)}
+}
+
 /*
-Rebuilds a.sessions from the events and the buffer span. The current session follows from the playhead,
-so nothing points into the old list.
+Rebuilds a.sessions from the events and the buffer span; without footage the open session ends at `now`.
+The current session follows from the playhead, so nothing points into the old list.
 */
 sessions_rebuild :: proc(a: ^App, now: i64) {
-	a.services.sessions_dirty = false
-	segments := services_segments(a)
-	has_buffer := len(segments) > 0
-	oldest, newest := i64(0), now
-	if has_buffer {
-		snapshot := services_snapshot(a)
-		oldest, newest = snapshot.buffer.oldest_ms, snapshot.buffer.newest_ms
-	}
+	span := buffer_span(a)
+	a.services.sessions_built = Sessions_Inputs{a.event_store.revision, span}
+	newest := span.newest_ms if span.has_buffer else now
 	events.sessions_destroy(&a.sessions)
-	a.sessions = events.build_sessions(a.event_store.events[:], oldest, newest, has_buffer)
+	a.sessions = events.build_sessions(a.event_store.events[:], span.oldest_ms, newest, span.has_buffer)
 	// A kept session's range follows the session while it is still being played.
 	moved := false
 	for &k in a.kept {

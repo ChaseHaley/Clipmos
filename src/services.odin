@@ -1,6 +1,5 @@
 package main
 
-import "base:runtime"
 import "core:fmt"
 import "core:log"
 import "core:time"
@@ -11,7 +10,6 @@ import "clipmos:games"
 import "clipmos:gsi"
 import "clipmos:montage"
 import "clipmos:recorder"
-import "clipmos:timeline"
 import "cosmos:host"
 
 // Edits to events.json, montage.json and config.json are written once they have been quiet this long, so a
@@ -67,8 +65,8 @@ Services :: struct {
 	// config.json edits that need no service (the Buffer view's volume), written when quiet.
 	config_save:      Debounced,
 	clips_at:         i64,
-	// Set whenever the events or the buffer span change, so services_poll rebuilds a.sessions once.
-	sessions_dirty:   bool,
+	// What a.sessions was last built from; none before the first build.
+	sessions_built:   Maybe(Sessions_Inputs),
 	// Delete-session replies the recorder still owes; each one rescans the buffer when it lands.
 	deletes_pending:  int,
 	install:          Services_Install,
@@ -116,7 +114,6 @@ services_init :: proc(a: ^App) {
 	s.waker = host.waker_platform(&a.desktop)
 	s.recorder_batch = make([dynamic]recorder.Message)
 	s.gsi_batch = make([dynamic]gsi.Message)
-	s.sessions_dirty = true
 	a.sessions = make([dynamic]events.Session_Block)
 	a.clips = make([dynamic]buffer.Clip)
 	if !a.options.services {return}
@@ -170,7 +167,7 @@ services_destroy :: proc(a: ^App) {
 	services_snapshot_drop(a)
 	status: gsi.Message = s.gsi_status
 	gsi.message_destroy(&status)
-	events.sessions_destroy(&a.sessions)
+	sessions_destroy(a)
 	buffer.clips_destroy(&a.clips)
 	s^ = {}
 }
@@ -203,11 +200,11 @@ services_poll :: proc(a: ^App) {
 	}
 	services_install_poll(a)
 
-	if s.sessions_dirty {sessions_rebuild(a, now)}
+	if sessions_stale(a) {sessions_rebuild(a, now)}
 	if now >= s.clips_at {
 		services_refresh_clips(a)
 		// Without footage the open session ends at the wall clock, so it moves with the clips poll.
-		if len(services_segments(a)) == 0 {sessions_rebuild(a, now)}
+		if !buffer_span(a).has_buffer {sessions_rebuild(a, now)}
 	}
 
 	if a.event_store.changed && !s.events_save.pending {debounce_touch(&s.events_save, now)}
@@ -366,59 +363,6 @@ services_segments :: proc(a: ^App) -> []buffer.Segment {
 	return snapshot.buffer.segments[:]
 }
 
-/*
-The events the Events list shows (spec-buffer-ui 5.2): visible against the buffer span (E11) and matching
-the filter chip, oldest first, from every session wherever the playhead is. The slice is allocated with
-`allocator`; its strings borrow from the store.
-*/
-services_scoped_events :: proc(a: ^App, allocator := context.temp_allocator) -> []events.Event {
-	return services_events_between(a, a.buf.hidden_events, min(i64), max(i64), allocator)
-}
-
-// The scoped events in the categories `hidden` leaves showing that lie on the timeline's track, oldest
-// first: the markers (with the filter) and the jump keys (jump_events).
-services_track_events :: proc(
-	a: ^App,
-	hidden: events.Hidden,
-	allocator := context.temp_allocator,
-) -> []events.Event {
-	first, last, ok := timeline.track_span(a.track)
-	if !ok {return nil}
-	return services_events_between(a, hidden, first, last, allocator)
-}
-
-// The scoped events (services_scoped_events) in the categories `hidden` leaves showing between `first_ms`
-// and `last_ms`, oldest first. The Buffer timeline's and the Editor's markers both show these.
-services_events_between :: proc(
-	a: ^App,
-	hidden: events.Hidden,
-	first_ms, last_ms: i64,
-	allocator: runtime.Allocator,
-) -> []events.Event {
-	segments := services_segments(a)
-	has_buffer := len(segments) > 0
-	oldest, newest: i64
-	if has_buffer {
-		snapshot := services_snapshot(a)
-		oldest, newest = snapshot.buffer.oldest_ms, snapshot.buffer.newest_ms
-	}
-	all := a.event_store.events[:]
-	// The store is sorted by time; start at the first event in range.
-	first, past := 0, len(all)
-	for first < past {
-		mid := (first + past) / 2
-		if all[mid].timestamp_ms < first_ms {first = mid + 1} else {past = mid}
-	}
-	scoped := make([dynamic]events.Event, allocator)
-	for e in all[first:] {
-		if e.timestamp_ms > last_ms {break}
-		if !events.filter_match(e.kind, hidden) {continue}
-		if !events.event_visible(e, oldest, newest, has_buffer) {continue}
-		append(&scoped, e)
-	}
-	return scoped[:]
-}
-
 // The wall clock in Unix epoch milliseconds, from the app clock so headless tests can step it. Unlike
 // a.now_ms it is current outside the frame build too.
 services_now_ms :: proc(a: ^App) -> i64 {
@@ -455,13 +399,6 @@ services_install_gsi :: proc(a: ^App, auto: bool) {
 services_recorder_message :: proc(a: ^App, m: ^recorder.Message) {
 	switch &v in m^ {
 	case recorder.Snapshot:
-		old := services_segments(a)
-		changed := len(old) != len(v.buffer.segments)
-		if previous := services_snapshot(a); !changed && len(old) > 0 {
-			changed = previous.buffer.oldest_ms != v.buffer.oldest_ms
-			changed ||= previous.buffer.newest_ms != v.buffer.newest_ms
-		}
-		if changed {a.services.sessions_dirty = true}
 		services_snapshot_drop(a)
 		// The snapshot moves into the services; the message is left empty so its destroy frees nothing.
 		a.services.snapshot = v
@@ -470,17 +407,14 @@ services_recorder_message :: proc(a: ^App, m: ^recorder.Message) {
 		notify(a, .Error if v.failed else .Success, v.text)
 	case recorder.Pruned:
 		events.store_prune_before(&a.event_store, v.oldest_ms)
-		a.services.sessions_dirty = true
 	case recorder.Cleared:
 		// The recorder already posted the "Cleared buffer" toast; reset what pointed into the old buffer (E18).
 		events.store_clear(&a.event_store)
 		clear_range(a)
-		a.services.sessions_dirty = true
 	case recorder.Deleted_Range:
 		// The events and the selection changed when the delete was asked; the recorder has posted the
 		// toast, and the snapshot after its rescan shows the files gone.
 		a.services.deletes_pending = max(a.services.deletes_pending - 1, 0)
-		a.services.sessions_dirty = true
 	}
 }
 
@@ -489,7 +423,6 @@ services_gsi_message :: proc(a: ^App, m: ^gsi.Message) {
 	switch &v in m^ {
 	case events.Event:
 		events.store_add(&a.event_store, v)
-		a.services.sessions_dirty = true
 	case gsi.Status:
 		telemetry_gsi_status(a.services.gsi_status, v)
 		old: gsi.Message = a.services.gsi_status

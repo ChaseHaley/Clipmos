@@ -328,7 +328,6 @@ add_events :: proc(a: ^app.App) {
 	for kind, i in kinds {
 		add(a, 2 + i, base + 20_000 + i64(i) * 300, kind, fmt.tprintf("Dense %d", i))
 	}
-	a.services.sessions_dirty = true
 }
 
 // The biggest marker group laid out last frame.

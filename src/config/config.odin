@@ -10,7 +10,9 @@ import "core:math"
 import "core:os"
 import "core:strconv"
 import "core:strings"
+import "clipmos:events"
 import "clipmos:fsx"
+import "clipmos:games"
 import "clipmos:obs"
 
 // The game watched when the list is left empty.
@@ -75,12 +77,11 @@ Config :: struct {
 	// Whether the Buffer view's dock stays along the bottom in fullscreen instead of hiding until the
 	// pointer comes to it.
 	fullscreen_dock_pinned:        bool,
-	// The event categories the timeline and the Events list hide, by events.CATEGORY_NAMES, kept between
-	// runs. Names this build does not know are ignored.
-	hidden_event_categories:       [dynamic]string,
-	// The event categories H and L pass over, by events.CATEGORY_NAMES, while one they jump to shows in the
-	// event filter (events.jump_hidden). Names this build does not know are ignored.
-	jump_skipped_event_categories: [dynamic]string,
+	// The event categories the timeline and the Events list hide, kept between runs.
+	hidden_event_categories:       events.Hidden,
+	// The event categories H and L pass over while one they jump to shows in the event filter
+	// (events.jump_hidden).
+	jump_skipped_event_categories: events.Hidden,
 	appearance_style:              Appearance_Style,
 	glass_accent:                  Glass_Accent,
 	// The ambient glow's brightness and softness and the glass islands' frost, in percent.
@@ -140,7 +141,10 @@ What a setting holds, and so how config.json stores it:
 - Port: an integer up to 65535 in the file (an unsigned 16-bit number in the prototype); Count: an integer up
   to what an int holds (an unsigned 64-bit number in the prototype). A negative or larger value in the file
   is the wrong type.
-- Flag: a boolean; Names: a list of strings.
+- Flag: a boolean.
+- Names: a list of strings, which the settings form edits as comma-separated text (games.watched_format).
+- Categories: an events.Hidden set, stored as the list of its events.CATEGORY_NAMES in category order;
+  unknown names are ignored.
 - Choice: an enum, stored by name; an unknown name gives the default.
 */
 Setting_Kind :: enum {
@@ -150,6 +154,7 @@ Setting_Kind :: enum {
 	Count,
 	Flag,
 	Names,
+	Categories,
 	Choice,
 }
 
@@ -157,9 +162,10 @@ Setting_Kind :: enum {
 One setting: its config.json key, where it sits in Config, its kind and default, and its limits.
 - The default is `number` for a port, a count or a choice (the member's ordinal), `on` for a flag, and `text`
   for text, a path (a folder under Paths.videos_root when `in_videos`) and names (the one entry; none when
-  empty).
+  empty). Categories default to none.
 - `min` and `max` are a port's or a count's range, which config_clamp keeps it within.
 - `names` are a choice's names in config.json, by member ordinal.
+- `glassy` marks the settings of the Glassy appearance that the settings form's Reset appearance restores.
 */
 Setting_Info :: struct {
 	key:       string,
@@ -171,6 +177,7 @@ Setting_Info :: struct {
 	in_videos: bool,
 	min, max:  int,
 	names:     []string,
+	glassy:    bool,
 }
 
 PORT_MIN :: 1
@@ -329,12 +336,12 @@ SETTINGS := [Setting]Setting_Info {
 	.Hidden_Event_Categories = {
 		key = "hidden_event_categories",
 		offset = offset_of(Config, hidden_event_categories),
-		kind = .Names,
+		kind = .Categories,
 	},
 	.Jump_Skipped_Event_Categories = {
 		key = "jump_skipped_event_categories",
 		offset = offset_of(Config, jump_skipped_event_categories),
-		kind = .Names,
+		kind = .Categories,
 	},
 	.Appearance_Style = {
 		key = "appearance_style",
@@ -349,6 +356,7 @@ SETTINGS := [Setting]Setting_Info {
 		kind = .Choice,
 		number = int(Glass_Accent.Vibrancy),
 		names = {"vibrancy", "aurora"},
+		glassy = true,
 	},
 	.Ambient_Brightness = {
 		key = "ambient_brightness",
@@ -357,6 +365,7 @@ SETTINGS := [Setting]Setting_Info {
 		number = 55,
 		min = 0,
 		max = 100,
+		glassy = true,
 	},
 	.Ambient_Softness = {
 		key = "ambient_softness",
@@ -365,6 +374,7 @@ SETTINGS := [Setting]Setting_Info {
 		number = 100,
 		min = 0,
 		max = 100,
+		glassy = true,
 	},
 	.Glass_Frost = {
 		key = "glass_frost",
@@ -373,6 +383,7 @@ SETTINGS := [Setting]Setting_Info {
 		number = 35,
 		min = 10,
 		max = 100,
+		glassy = true,
 	},
 	.Cursor_Hide_Ms = {
 		key = "cursor_hide_ms",
@@ -414,6 +425,8 @@ config_default :: proc(paths: Paths, allocator := context.allocator) -> Config {
 			list := field(&c, s, [dynamic]string)
 			list^ = make([dynamic]string, allocator)
 			if info.text != "" {append(list, strings.clone(info.text, allocator))}
+		case .Categories:
+			field(&c, s, events.Hidden)^ = {}
 		}
 	}
 	return c
@@ -572,6 +585,8 @@ setting_equal :: proc(a, b: ^Config, s: Setting) -> bool {
 			if name != y[i] {return false}
 		}
 		return true
+	case .Categories:
+		return field(a, s, events.Hidden)^ == field(b, s, events.Hidden)^
 	}
 	return false
 }
@@ -589,12 +604,14 @@ setting_copy :: proc(dst, src: ^Config, s: Setting) {
 		field(dst, s, bool)^ = field(src, s, bool)^
 	case .Names:
 		set_names(dst, s, field(src, s, [dynamic]string)[:])
+	case .Categories:
+		field(dst, s, events.Hidden)^ = field(src, s, events.Hidden)^
 	}
 }
 
 // Replaces the list setting s with copies of names, allocated with c.allocator.
+@(private)
 set_names :: proc(c: ^Config, s: Setting, names: []string) {
-	assert(SETTINGS[s].kind == .Names)
 	list := field(c, s, [dynamic]string)
 	for name in list {delete(name, c.allocator)}
 	clear(list)
@@ -613,21 +630,24 @@ flag :: proc(c: ^Config, s: Setting) -> ^bool {
 	return field(c, s, bool)
 }
 
-// The text, path, port or count setting s as the settings form shows it, allocated with allocator.
+// The text, path, port, count or names setting s as the settings form shows it, allocated with allocator.
 setting_text :: proc(c: ^Config, s: Setting, allocator := context.allocator) -> string {
 	#partial switch SETTINGS[s].kind {
 	case .Text, .Path:
 		return strings.clone(field(c, s, string)^, allocator)
 	case .Port, .Count:
 		return fmt.aprintf("%d", field(c, s, int)^, allocator = allocator)
+	case .Names:
+		return games.watched_format(field(c, s, [dynamic]string)[:], allocator)
 	}
 	panic("setting_text: not a text setting")
 }
 
 /*
-Sets the text, path, port or count setting s from what the settings form shows, `text`. A path is trimmed.
-A port or count is rounded and clamped to its range; an empty or invalid number (not a finite number) takes
-`current`'s value instead (E15).
+Sets the text, path, port, count or names setting s from what the settings form shows, `text`. A path is
+trimmed. A port or count is rounded and clamped to its range; an empty or invalid number (not a finite
+number) takes `current`'s value instead (E15). Names are the comma-separated ones, trimmed, empty ones
+dropped.
 */
 setting_parse :: proc(c: ^Config, s: Setting, text: string, current: ^Config) {
 	info := &SETTINGS[s]
@@ -636,6 +656,8 @@ setting_parse :: proc(c: ^Config, s: Setting, text: string, current: ^Config) {
 		value := field(c, s, string)
 		delete(value^, c.allocator)
 		value^ = strings.clone(strings.trim_space(text) if info.kind == .Path else text, c.allocator)
+	case .Names:
+		set_names(c, s, games.watched_parse(text, context.temp_allocator))
 	case .Port, .Count:
 		value := field(c, s, int)
 		parsed, ok := strconv.parse_f64(strings.trim_space(text))
@@ -701,6 +723,13 @@ decode :: proc(text: string, c: ^Config) -> bool {
 			for name in list {delete(name, c.allocator)}
 			clear(list)
 			for element in array {append(list, strings.clone(element.(json.String), c.allocator))}
+		case .Categories:
+			array := entry.(json.Array) or_return
+			names := make([]string, len(array))
+			for element, i in array {
+				names[i] = strings.trim_space(element.(json.String) or_return)
+			}
+			field(c, s, events.Hidden)^ = events.hidden_from_names(names)
 		case .Choice:
 			name := entry.(json.String) or_return
 			ordinal := info.number
@@ -733,6 +762,9 @@ encode :: proc(c: ^Config, allocator: runtime.Allocator) -> string {
 			strings.write_string(&b, "true" if field(c, s, bool)^ else "false")
 		case .Names:
 			write_string_list(&b, field(c, s, [dynamic]string)[:])
+		case .Categories:
+			names := events.hidden_to_names(field(c, s, events.Hidden)^, context.temp_allocator)
+			write_string_list(&b, names[:])
 		case .Choice:
 			write_json_string(&b, info.names[field(c, s, int)^])
 		}

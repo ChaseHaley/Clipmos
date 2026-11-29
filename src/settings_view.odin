@@ -6,7 +6,6 @@ import "core:os"
 import "core:strings"
 import "clipmos:config"
 import "clipmos:events"
-import "clipmos:games"
 import "clipmos:obs"
 import "clipmos:startup"
 import "cosmos:platform"
@@ -332,7 +331,8 @@ settings_form :: proc(a: ^App, r: Rect, submit: ^bool) {
 		reset_rect := cut_left(&reset_row, button_width(a, "Reset appearance"))
 		if button(a, id_of("settings.appearance_reset"), reset_rect, "Reset appearance") {
 			defaults := config.config_default(a.paths, context.temp_allocator)
-			for setting in ([?]config.Setting{.Ambient_Brightness, .Ambient_Softness, .Glass_Frost, .Glass_Accent}) {
+			for &info, setting in config.SETTINGS {
+				if !info.glassy {continue}
 				config.setting_copy(&s.draft, &defaults, setting)
 				s.edited += {setting}
 			}
@@ -400,17 +400,13 @@ settings_jump_field :: proc(a: ^App, f: ^Settings_Form) {
 	text(a, label_rect, "H and L jump to", .Small, pal.muted)
 	text(a, label_rect, "Else any shown event", .Small, pal.muted, .Right)
 	top := r.y + label_h + dp(a, SETTINGS_LABEL_GAP)
-	skipped := events.hidden_from_names(s.draft.jump_skipped_event_categories[:])
+	skipped := &s.draft.jump_skipped_event_categories
 	for c in events.Category {
 		chip := chips[c]
 		chip.x += r.x
 		chip.y += top
-		if button(a, id_of("settings.jump", int(c)), chip, labels[c], .Chip, selected = c not_in skipped) {
-			skipped ~= {c}
-			names := make([dynamic]string, context.temp_allocator)
-			category_names := events.CATEGORY_NAMES
-			for category in skipped {append(&names, category_names[category])}
-			config.set_names(&s.draft, .Jump_Skipped_Event_Categories, names[:])
+		if button(a, id_of("settings.jump", int(c)), chip, labels[c], .Chip, selected = c not_in skipped^) {
+			skipped^ ~= {c}
 			s.edited += {.Jump_Skipped_Event_Categories}
 			a.dirty = true
 		}
@@ -631,12 +627,7 @@ settings_path_field :: proc(
 // Takes the text of `setting`'s field into the draft.
 settings_edit_text :: proc(a: ^App, setting: config.Setting) {
 	s := &a.settings
-	text := field_text(&s.text[setting])
-	if setting == .Watched_Games {
-		config.set_names(&s.draft, setting, games.watched_parse(text, context.temp_allocator))
-	} else {
-		config.setting_parse(&s.draft, setting, text, &a.config)
-	}
+	config.setting_parse(&s.draft, setting, field_text(&s.text[setting]), &a.config)
 	s.edited += {setting}
 }
 
@@ -644,12 +635,8 @@ settings_edit_text :: proc(a: ^App, setting: config.Setting) {
 @(private = "file")
 settings_show :: proc(s: ^Settings_View, setting: config.Setting) {
 	#partial switch config.SETTINGS[setting].kind {
-	case .Text, .Path, .Port, .Count:
+	case .Text, .Path, .Port, .Count, .Names:
 		field_set(&s.text[setting], config.setting_text(&s.draft, setting, context.temp_allocator))
-	case .Names:
-		if setting == .Watched_Games {
-			field_set(&s.text[setting], games.watched_format(s.draft.watched_games[:], context.temp_allocator))
-		}
 	}
 }
 

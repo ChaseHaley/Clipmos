@@ -77,6 +77,8 @@ App :: struct {
 	event_store:      events.Store,
 	// Rebuilt by sessions_rebuild when the events or the buffer change.
 	sessions:         [dynamic]events.Session_Block,
+	// The sessions marked with Ctrl/Shift+click for deleting several at once, owned ids (sessions.odin).
+	session_marks:    [dynamic]string,
 	// The sessions kept out of the rolling buffer (buffer.Kept, ids owned), saved in kept.json.
 	kept:             [dynamic]buffer.Kept,
 	// Rebuilt every frame from snapshot.buffer.segments and now_ms.
@@ -131,10 +133,6 @@ Sidebar_Tab :: enum {
 // The Buffer view's shared selection: the rails, the viewer and the dock all read and write it.
 Buffer_State :: struct {
 	sidebar_tab:     Sidebar_Tab,
-	// The event categories hidden on the timeline and in the Events list (event_filter.odin).
-	hidden_events:   events.Hidden,
-	// The sessions marked with Ctrl/Shift+click for deleting several at once, owned ids.
-	marked_sessions: [dynamic]string,
 	// The clip range; only timeline.Range's procs write it (buffer_actions.odin).
 	range:           timeline.Range,
 }

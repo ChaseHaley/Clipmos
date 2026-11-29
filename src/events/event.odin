@@ -44,38 +44,40 @@ Tier :: enum {
 Everything fixed about a kind: `name` is its `kind` string in events.json (the prototype's, so its files load
 unchanged); `tag` the short badge text beside it in the list and on its marker ("" for none); `tier` how
 strongly it is styled; `category` the filter group it belongs to, none for session markers, which only
-delimit session blocks.
+delimit session blocks; `kills` the kills it stands for: 1 for a single kill, 2 to 5 for a multikill (an ACE
+stands for five or more), 0 for every other kind.
 */
 Kind_Info :: struct {
 	name:     string,
 	tag:      string,
 	tier:     Tier,
 	category: Maybe(Category),
+	kills:    int,
 }
 
 @(rodata)
 KIND_INFO := [Kind]Kind_Info {
-	.Multikill_5k   = {"multikill_5k", "ACE", .Ace, .Multikills},
-	.Multikill_4k   = {"multikill_4k", "4K", .Multikill, .Multikills},
-	.Multikill_3k   = {"multikill_3k", "3K", .Multikill, .Multikills},
-	.Multikill_2k   = {"multikill_2k", "2K", .Multikill, .Multikills},
-	.Knife_Kill     = {"knife_kill", "KNIFE", .Multikill, .Kills},
-	.Zeus_Kill      = {"zeus_kill", "ZEUS", .Multikill, .Kills},
-	.Blind_Kill     = {"blind_kill", "BLIND", .Multikill, .Kills},
-	.Smoke_Kill     = {"smoke_kill", "SMOKE", .Multikill, .Kills},
-	.Mvp            = {"mvp", "MVP", .Normal, .Highlights},
-	.Low_Hp_Clutch  = {"low_hp_clutch", "LOW HP", .Multikill, .Highlights},
-	.High_Dmg       = {"high_dmg", "300+", .Normal, .Highlights},
-	.Headshot       = {"headshot", "", .Normal, .Kills},
-	.Kill           = {"kill", "", .Normal, .Kills},
-	.Death          = {"death", "", .Normal, .Deaths},
-	.Bomb_Planted   = {"bomb_planted", "", .Normal, .Bomb},
-	.Bomb_Defused   = {"bomb_defused", "", .Normal, .Bomb},
-	.Bomb_Exploded  = {"bomb_exploded", "", .Normal, .Bomb},
-	.Round_Start    = {"round_start", "", .Normal, .Rounds},
-	.Round_End      = {"round_end", "", .Normal, .Rounds},
-	.Bookmark       = {"bookmark", "", .Normal, .Bookmarks},
-	.Session_Change = {"session_change", "", .Normal, nil},
+	.Multikill_5k   = {"multikill_5k", "ACE", .Ace, .Multikills, 5},
+	.Multikill_4k   = {"multikill_4k", "4K", .Multikill, .Multikills, 4},
+	.Multikill_3k   = {"multikill_3k", "3K", .Multikill, .Multikills, 3},
+	.Multikill_2k   = {"multikill_2k", "2K", .Multikill, .Multikills, 2},
+	.Knife_Kill     = {"knife_kill", "KNIFE", .Multikill, .Kills, 1},
+	.Zeus_Kill      = {"zeus_kill", "ZEUS", .Multikill, .Kills, 1},
+	.Blind_Kill     = {"blind_kill", "BLIND", .Multikill, .Kills, 1},
+	.Smoke_Kill     = {"smoke_kill", "SMOKE", .Multikill, .Kills, 1},
+	.Mvp            = {"mvp", "MVP", .Normal, .Highlights, 0},
+	.Low_Hp_Clutch  = {"low_hp_clutch", "LOW HP", .Multikill, .Highlights, 0},
+	.High_Dmg       = {"high_dmg", "300+", .Normal, .Highlights, 0},
+	.Headshot       = {"headshot", "", .Normal, .Kills, 1},
+	.Kill           = {"kill", "", .Normal, .Kills, 1},
+	.Death          = {"death", "", .Normal, .Deaths, 0},
+	.Bomb_Planted   = {"bomb_planted", "", .Normal, .Bomb, 0},
+	.Bomb_Defused   = {"bomb_defused", "", .Normal, .Bomb, 0},
+	.Bomb_Exploded  = {"bomb_exploded", "", .Normal, .Bomb, 0},
+	.Round_Start    = {"round_start", "", .Normal, .Rounds, 0},
+	.Round_End      = {"round_end", "", .Normal, .Rounds, 0},
+	.Bookmark       = {"bookmark", "", .Normal, .Bookmarks, 0},
+	.Session_Change = {"session_change", "", .Normal, nil, 0},
 }
 
 // The `game` value of events the GSI detector emits and of bookmarks.
@@ -140,25 +142,33 @@ kind_category :: proc(k: Kind) -> (c: Category, ok: bool) {
 	return KIND_INFO[k].category.?
 }
 
+// The kills an event of kind k stands for at least (Kind_Info.kills).
+kind_kills :: proc(k: Kind) -> int {
+	return KIND_INFO[k].kills
+}
+
 // Whether k is a kill: a single kill or a multikill. Kills get a tick on the timeline and count toward a
 // round's best.
 kind_is_kill :: proc(k: Kind) -> bool {
-	c, ok := kind_category(k)
-	return ok && (c == .Kills || c == .Multikills)
+	return KIND_INFO[k].kills > 0
+}
+
+// The multikill kind of `count` >= 2 kills: 2K to 4K, or ACE from five on.
+multikill_kind :: proc(count: int) -> Kind {
+	tier := clamp(count, 2, 5)
+	for info, k in KIND_INFO {
+		if info.kills == tier {return k}
+	}
+	unreachable()
 }
 
 // The kind and label of a kill chain of count >= 2 kills; past five the label (temp-allocated) keeps the
 // count.
 multikill :: proc(count: int) -> (kind: Kind, label: string) {
-	switch {
-	case count >= 5:
-		return .Multikill_5k, count == 5 ? "ACE! 5K" : fmt.tprintf("ACE! %dK", count)
-	case count == 4:
-		return .Multikill_4k, "4K Quadra"
-	case count == 3:
-		return .Multikill_3k, "3K Triple"
-	}
-	return .Multikill_2k, "2K Double"
+	labels := [6]string{2 = "2K Double", 3 = "3K Triple", 4 = "4K Quadra", 5 = "ACE! 5K"}
+	kind = multikill_kind(count)
+	label = fmt.tprintf("ACE! %dK", count) if count > 5 else labels[kind_kills(kind)]
+	return
 }
 
 // The groups of events the filter shows or hides, on the timeline and in the Events list alike.

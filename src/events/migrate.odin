@@ -49,18 +49,7 @@ store_migrate_kills :: proc(s: ^Store, window_ms: i64) {
 		if len(chain.members) > 0 && e.timestamp_ms - chain.last_ms > window_ms {
 			old_chain_close(s, &chain, drop)
 		}
-		tier := 0
-		#partial switch e.kind {
-		case .Multikill_5k:
-			tier = 5
-		case .Multikill_4k:
-			tier = 4
-		case .Multikill_3k:
-			tier = 3
-		case .Multikill_2k:
-			tier = 2
-		}
-		added := max(1, tier - max(chain.kills, round_kills))
+		added := max(1, kind_kills(e.kind) - max(chain.kills, round_kills))
 		append(&chain.members, i)
 		chain.kills += added
 		chain.last_ms = e.timestamp_ms
@@ -79,7 +68,7 @@ store_migrate_kills :: proc(s: ^Store, window_ms: i64) {
 		n += 1
 	}
 	resize(&s.events, n)
-	s.changed = true
+	mark_changed(s)
 }
 
 // The old kill events of one chain, as store_migrate_kills gathers them.

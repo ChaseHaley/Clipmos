@@ -231,17 +231,17 @@ run_scenario :: proc(t: ^testing.T, root, media: string, scenario: Scenario) {
 		case .Event_Filter:
 			// Show all turns everything off from all shown, and back on.
 			app.event_filter_toggle_all(a)
-			hidden_all := len(app.services_scoped_events(a)) == 0
+			hidden_all := len(app.scoped_events(a)) == 0
 			testing.expectf(t, hidden_all, "%s: Show all did not hide every event", name)
 			app.event_filter_toggle_all(a)
-			testing.expectf(t, len(app.services_scoped_events(a)) > 0, "%s: Show all did not show them again", name)
+			testing.expectf(t, len(app.scoped_events(a)) > 0, "%s: Show all did not show them again", name)
 			// Rounds hidden from both the timeline and the Events list, with the topbar's Filter popup open.
 			app.event_filter_toggle(a, .Rounds)
 			filter := app.id_of("topbar.filter")
 			app.popup_open(a, filter)
 			pump(a, 3, nil)
 			testing.expectf(t, app.popup_is_open(a, filter), "%s: the filter popup closed", name)
-			for e in app.services_scoped_events(a) {
+			for e in app.scoped_events(a) {
 				testing.expectf(t, e.kind != .Round_Start && e.kind != .Round_End, "%s: a round event shows", name)
 			}
 		case .Frame_Key_Hold:
@@ -500,7 +500,7 @@ filter_restarts :: proc(t: ^testing.T, root: string) {
 		}
 		started := app.app_init(a, .Warp, options)
 		if testing.expectf(t, started, "run %d: Clipmos did not start", i) {
-			hidden := a.buf.hidden_events
+			hidden := app.event_filter_hidden(a)
 			testing.expectf(t, hidden == run.want, "run %d: hidden %v, want %v", i, hidden, run.want)
 			if run.change != nil {run.change(a)}
 		}
@@ -735,7 +735,6 @@ session_zoom :: proc(t: ^testing.T, a: ^app.App, name: string) {
 		activity     = "menu",
 	}
 	events.store_add(&a.event_store, menu)
-	a.services.sessions_dirty = true
 	pump(a, 3, nil)
 	current := app.sessions_current(a)
 	ends := current >= 0 && a.sessions[current].title == "de_dust2" && a.sessions[current].end_ms == base + 8000
@@ -760,7 +759,7 @@ event_jumps :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	// a listed event on the track.
 	times := make([dynamic]i64)
 	defer delete(times)
-	for e in app.services_scoped_events(a) {
+	for e in app.scoped_events(a) {
 		at := e.timestamp_ms
 		if at < first_ms || at > last_ms || slice.contains(times[:], at) {continue}
 		append(&times, at)
@@ -954,7 +953,6 @@ dense_group :: proc(t: ^testing.T, a: ^app.App, name: string, step_ms: i64) -> (
 		}
 		events.store_add(&a.event_store, e)
 	}
-	a.services.sessions_dirty = true
 	app.timeline_fit(a)
 	pump(a, 5, nil)
 	for g in a.timeline.groups {
@@ -1274,8 +1272,7 @@ load_scene :: proc(t: ^testing.T, a: ^app.App, media: string) -> bool {
 		}
 		events.store_add(&a.event_store, e)
 	}
-	// services_poll rebuilds the sessions once they are marked stale, as after a GSI event.
-	a.services.sessions_dirty = true
+	// services_poll rebuilds the sessions after the store changed, as after a GSI event.
 	app.services_poll(a)
 	dust2 := false
 	for session in a.sessions {

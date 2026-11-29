@@ -693,7 +693,7 @@ editor_part_block_draw :: proc(a: ^App, part: montage.Part, block: Rect, covered
 }
 
 // A part's event markers along the bottom of its block (WORK-678): every event in the part's footage that
-// the Buffer timeline would show (services_events_between), at its time on the timeline, laid out as there
+// the Buffer timeline would show (events_between), at its time on the timeline, laid out as there
 // (timeline_marker_layout) and kept clear of the block's trim edges, with a tick on the block's bottom edge
 // for each kill. Hovering a marker names its events; pressing it acts as pressing the block, and a click that
 // did not drag puts the playhead on its first event.
@@ -703,7 +703,7 @@ editor_part_events :: proc(a: ^App, part: montage.Part, index: int, block, lane:
 	shown := render.rect_intersect(block, lane)
 	if shown.width <= 0 {return}
 	footage := editor_shown_part(tl, part)
-	scoped := services_events_between(a, a.buf.hidden_events, footage.start_ms, footage.end_ms,
+	scoped := events_between(a, event_filter_hidden(a), footage.start_ms, footage.end_ms,
 		context.temp_allocator)
 	px := editor_px_per_sec(tl)
 	found := make([dynamic]events.Event, 0, len(scoped), context.temp_allocator)

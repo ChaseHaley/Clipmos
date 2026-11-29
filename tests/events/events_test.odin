@@ -29,18 +29,7 @@ join :: proc(dir, name: string) -> string {
 // kill event stands for its kind's kills: one, or N for an NK multikill.
 @(private = "file")
 ev :: proc(ts: i64, kind: events.Kind, label := "", map_name := "", mode := "", round := -1) -> events.Event {
-	kills := 0
-	if c, ok := events.kind_category(kind); ok && c == .Kills {kills = 1}
-	#partial switch kind {
-	case .Multikill_2k:
-		kills = 2
-	case .Multikill_3k:
-		kills = 3
-	case .Multikill_4k:
-		kills = 4
-	case .Multikill_5k:
-		kills = 5
-	}
+	kills := events.kind_kills(kind)
 	return events.Event {
 		id = fmt.tprintf("id-%d", ts),
 		timestamp_ms = ts,
@@ -216,12 +205,15 @@ prune_clear_and_delete_range :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(store.events), 6)
 
 	store.changed = false
+	revision := store.revision
 	events.store_prune_before(&store, 500)
 	testing.expect(t, !store.changed, "pruning nothing must not mark the store changed")
+	testing.expect_value(t, store.revision, revision)
 
 	// Bookmarks are pruned too; the cutoff itself is kept.
 	events.store_prune_before(&store, 2000)
 	testing.expect(t, store.changed)
+	testing.expect(t, store.revision > revision, "pruning did not move the revision")
 	testing.expect_value(t, len(store.events), 4)
 	testing.expect_value(t, store.events[0].timestamp_ms, 2000)
 	for e in store.events {
@@ -245,8 +237,10 @@ prune_clear_and_delete_range :: proc(t: ^testing.T) {
 	}
 
 	store.changed = false
+	revision = store.revision
 	events.store_clear(&store)
 	testing.expect(t, store.changed)
+	testing.expect(t, store.revision > revision, "clearing did not move the revision")
 	testing.expect_value(t, len(store.events), 0)
 }
 
@@ -308,15 +302,27 @@ hidden_names_round_trip :: proc(t: ^testing.T) {
 	testing.expect_value(t, events.hidden_from_names({"kills", "nonsense"}), events.Hidden{.Kills})
 }
 
-// A round's best shows as the event kind it stands for.
+// A round's best shows as its multikill once it has two kills, else as its bomb defuse or plant.
 @(test)
 round_best_maps_to_kinds :: proc(t: ^testing.T) {
-	_, ok := events.round_best_kind(.None)
-	testing.expect(t, !ok, "a round with no best has a kind")
-	kind, _ := events.round_best_kind(.K5)
-	testing.expect_value(t, kind, events.Kind.Multikill_5k)
-	kind, _ = events.round_best_kind(.Plant)
-	testing.expect_value(t, kind, events.Kind.Bomb_Planted)
+	Case :: struct {
+		kills: int,
+		bomb:  events.Round_Bomb,
+		want:  Maybe(events.Kind),
+	}
+	cases := [?]Case {
+		{0, .None, nil},
+		{1, .Planted, events.Kind.Bomb_Planted},
+		{1, .Defused, events.Kind.Bomb_Defused},
+		{2, .Defused, events.Kind.Multikill_2k},
+		{4, .None, events.Kind.Multikill_4k},
+		{7, .Planted, events.Kind.Multikill_5k},
+	}
+	for c in cases {
+		kind, ok := events.round_best_kind({kills = c.kills, bomb = c.bomb})
+		want, has := c.want.?
+		testing.expectf(t, ok == has && (!ok || kind == want), "%v: %v %v, want %v", c, kind, ok, c.want)
+	}
 }
 
 // H and L go to the shown categories the jump keeps, and to every shown one when it keeps none of them.
@@ -373,11 +379,15 @@ sessions_competitive_match_rounds_and_best_tags :: proc(t: ^testing.T) {
 	if !testing.expect_value(t, len(s.rounds), 3) {
 		return
 	}
-	// A lone kill and a double tally a 3K; the plant before them never blocks it: the highest moment wins.
-	testing.expect_value(t, s.rounds[0], events.Round_Block{1, 2000, 12_000, .K3, 3, .Unknown})
-	testing.expect_value(t, s.rounds[1], events.Round_Block{2, 12_000, 20_000, .K4, 4, .Unknown})
-	// Its round_end says the round was won.
-	testing.expect_value(t, s.rounds[2], events.Round_Block{3, 20_000, 27_000, .Defuse, 0, .Won})
+	// A lone kill and a double tally a 3K, which outranks the plant before them.
+	testing.expect_value(t, s.rounds[0], events.Round_Block{1, 2000, 12_000, .Planted, 3, .Unknown})
+	best, _ := events.round_best_kind(s.rounds[0])
+	testing.expect_value(t, best, events.Kind.Multikill_3k)
+	testing.expect_value(t, s.rounds[1], events.Round_Block{2, 12_000, 20_000, .Defused, 4, .Unknown})
+	// Its round_end says the round was won; its defuse outranks its plant.
+	testing.expect_value(t, s.rounds[2], events.Round_Block{3, 20_000, 27_000, .Defused, 0, .Won})
+	best, _ = events.round_best_kind(s.rounds[2])
+	testing.expect_value(t, best, events.Kind.Bomb_Defused)
 }
 
 @(test)
@@ -392,7 +402,7 @@ sessions_round_numbers_fall_back_to_count :: proc(t: ^testing.T) {
 	sessions := events.build_sessions(input, 0, 9000, false)
 	defer events.sessions_destroy(&sessions)
 	if testing.expect_value(t, len(sessions), 1) && testing.expect_value(t, len(sessions[0].rounds), 2) {
-		testing.expect_value(t, sessions[0].rounds[0], events.Round_Block{1, 2000, 5000, .K5, 5, .Unknown})
+		testing.expect_value(t, sessions[0].rounds[0], events.Round_Block{1, 2000, 5000, .None, 5, .Unknown})
 		testing.expect_value(t, sessions[0].rounds[1], events.Round_Block{2, 5000, 9000, .None, 0, .Unknown})
 	}
 }
@@ -527,7 +537,7 @@ sessions_implicit_block_before_any_marker :: proc(t: ^testing.T) {
 		testing.expect_value(t, s.start_ms, 1000)
 		testing.expect_value(t, s.end_ms, 9000)
 		if testing.expect_value(t, len(s.rounds), 1) {
-			testing.expect_value(t, s.rounds[0], events.Round_Block{4, 2000, 9000, .K2, 2, .Unknown})
+			testing.expect_value(t, s.rounds[0], events.Round_Block{4, 2000, 9000, .None, 2, .Unknown})
 		}
 	}
 	events.sessions_destroy(&sessions)
@@ -692,9 +702,11 @@ migrate_turns_old_round_multikills_into_chains :: proc(t: ^testing.T) {
 	sessions := events.build_sessions(store.events[:], 0, 100_000, false)
 	defer events.sessions_destroy(&sessions)
 	if testing.expect_value(t, len(sessions), 1) && testing.expect_value(t, len(sessions[0].rounds), 2) {
-		testing.expect_value(t, sessions[0].rounds[0].best, events.Round_Best.K4)
+		kind, _ := events.round_best_kind(sessions[0].rounds[0])
+		testing.expect_value(t, kind, events.Kind.Multikill_4k)
 		testing.expect_value(t, sessions[0].rounds[0].kills, 4)
-		testing.expect_value(t, sessions[0].rounds[1].best, events.Round_Best.K3)
+		kind, _ = events.round_best_kind(sessions[0].rounds[1])
+		testing.expect_value(t, kind, events.Kind.Multikill_3k)
 		testing.expect_value(t, sessions[0].rounds[1].kills, 3)
 	}
 
