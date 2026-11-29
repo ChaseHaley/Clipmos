@@ -11,7 +11,6 @@ CARD_RADIUS :: 10
 GLASS_BLUR :: 24
 GLASS_SATURATE :: 0.5
 GLASS_CARD_ALPHA :: 0.07
-GLASS_TRACK :: [4]f32{0, 0, 0, 0.28}
 // The ink wash behind a hovered button, the window controls included.
 HOVER_FILL_ALPHA :: GLASS_CARD_ALPHA * 1.8
 
@@ -105,11 +104,6 @@ glass_cover_uv :: proc(dst: Rect, src: [2]int) -> Rect {
 	du := (u1 - u0) * AMBIENT_CROP
 	dv := (v1 - v0) * AMBIENT_CROP
 	return {u0 + du, v0 + dv, (u1 - u0) - 2 * du, (v1 - v0) - 2 * dv}
-}
-
-// Whether the surfaces are solid (Appearance.opaque).
-glass_is_opaque :: proc(a: ^App) -> bool {
-	return appearance(a).opaque
 }
 
 // Draws a frosted-glass island at `island` over the windowed ambient backdrop (already blurred once by

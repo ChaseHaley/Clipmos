@@ -273,8 +273,7 @@ toast_draw :: proc(a: ^App, toast_area: Rect) {
 		size := dp(a, TOAST_DOT)
 		line := a.ui.styles[.Body].line_height
 		mark := Rect{x, math.round(card.y + dp(a, TOAST_PADDING_Y) + (line - size) / 2), size, size}
-		color := o.toast_kind == .Error ? pal.danger : pal.success
-		fill(a, mark, color, ui.pill_radius(mark))
+		fill(a, mark, dot_color(a, .Danger if o.toast_kind == .Error else .Ok), ui.pill_radius(mark))
 	}
 	layer_push(a, card)
 	body := Rect{x + lead, card.y + dp(a, TOAST_PADDING_Y), content, lines}

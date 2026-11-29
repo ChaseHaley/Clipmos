@@ -556,7 +556,7 @@ editor_clips_lane :: proc(a: ^App, lane: Rect, boxes: []Editor_Box) {
 	e := &a.editor
 	tl := &e.timeline
 	pal := palette(a)
-	fill(a, lane, GLASS_TRACK, ui.RADIUS_CONTROL * a.scale)
+	fill(a, lane, pal.glass_track, ui.RADIUS_CONTROL * a.scale)
 	segments := services_segments(a)
 	radius := ui.RADIUS_CONTROL * a.scale
 	selected: Rect
@@ -769,7 +769,7 @@ editor_clip_audio_lane :: proc(a: ^App, lane: Rect, boxes: []Editor_Box) {
 	pal := palette(a)
 	m := &a.montage
 	radius := ui.RADIUS_CONTROL * a.scale
-	fill(a, lane, GLASS_TRACK, radius)
+	fill(a, lane, pal.glass_track, radius)
 	for part, i in m.parts {
 		bar := editor_block(a, lane, boxes[i].at, boxes[i].length)
 		if !editor_visible(bar, lane) {continue}
@@ -822,7 +822,7 @@ editor_track_lane :: proc(a: ^App, lane: Rect, index: int) {
 	pal := palette(a)
 	track := a.montage.tracks[index]
 	radius := ui.RADIUS_CONTROL * a.scale
-	fill(a, lane, GLASS_TRACK, radius)
+	fill(a, lane, pal.glass_track, radius)
 	tint := pal.info
 	for c in track.clips {
 		block := editor_block(a, lane, c.at_secs, c.length_secs)

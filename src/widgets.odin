@@ -149,6 +149,10 @@ palette :: proc(a: ^App) -> ^Palette {
 	return &a.look.colors
 }
 
+// The groove sunk into a glass island; Palette.glass_track, which the Opaque style replaces.
+@(private = "file")
+GLASS_TRACK :: [4]f32{0, 0, 0, 0.28}
+
 // Maps the theme's roles onto the palette: the rails sit on the pane colour, dialogs on the surface colour;
 // video letterboxing is always black.
 palette_from :: proc(t: ui.Theme, opaque: bool) -> Palette {
@@ -1060,10 +1064,10 @@ segment_pair :: proc(
 		left_r.height,
 	}
 	if hit_l.hovered && selected_right {
-		fill(a, left_r, color_alpha(pal.text, GLASS_CARD_ALPHA), ui.pill_radius(left_r))
+		fill(a, left_r, color_alpha(pal.text, HOVER_FILL_ALPHA), ui.pill_radius(left_r))
 	}
 	if hit_r.hovered && !selected_right {
-		fill(a, right_r, color_alpha(pal.text, GLASS_CARD_ALPHA), ui.pill_radius(right_r))
+		fill(a, right_r, color_alpha(pal.text, HOVER_FILL_ALPHA), ui.pill_radius(right_r))
 	}
 	ink_on := accent_surface(a, indicator, ui.pill_radius(indicator), pal.accent, 0, 0)
 
@@ -1265,7 +1269,6 @@ DOT_SIZE :: 6
 @(private = "file")
 DOT_GAP :: 6
 
-@(private = "file")
 dot_color :: proc(a: ^App, dot: Dot) -> [4]f32 {
 	pal := palette(a)
 	switch dot {

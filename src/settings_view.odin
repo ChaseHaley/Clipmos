@@ -189,7 +189,7 @@ settings_draw :: proc(a: ^App) {
 
 	_ = interact(a, id_of("settings.footer"), footer)
 	// In Opaque mode, draw a distinct raised footer band; in Glassy mode, let the uniform glass panel show.
-	if glass_is_opaque(a) {
+	if appearance(a).opaque {
 		fill(a, footer, pal.surface_raised, radius)
 		fill(a, {footer.x, footer.y, footer.width, min(radius, footer.height)}, pal.surface_raised)
 	}
