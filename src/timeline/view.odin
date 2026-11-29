@@ -115,15 +115,21 @@ view_zoom :: proc(v: ^View, s: Scale, factor: f64, anchor: f64) {
 	if next == v.zoom {
 		return
 	}
+	// Where the anchor sits across the window; an anchor on an edge stays there however the window's start
+	// rounded on the way.
 	at := anchor
-	if math.is_nan(at) || !view_contains(v^, s, at) {
-		at = v.start_secs + view_span(v^, s) / 2
+	share := (at - v.start_secs) / view_span(v^, s)
+	if !(share >= -ANCHOR_SLACK && share <= 1 + ANCHOR_SLACK) {
+		at, share = v.start_secs + view_span(v^, s) / 2, 0.5
 	}
-	v.start_secs = at - (at - v.start_secs) * v.zoom / next
 	v.zoom = next
 	v.fit = next <= lo * 1.0001
+	v.start_secs = at - share * view_span(v^, s)
 	view_clamp(v, s, hold_zoom = true)
 }
+
+@(private = "file")
+ANCHOR_SLACK :: 0.000_000_001
 
 // view_pan scrolls the window by `delta_secs` (positive = later) as the user's own move: the view stops
 // fitting and the follow leaves it alone.
