@@ -90,7 +90,7 @@ run :: proc(t: ^testing.T, root, media: string) {
 		montage.set_speed(&a.montage, id, spec.speed)
 	}
 	app.app_set_mode(a, .Editor)
-	if !testing.expect(t, wait_for(a, app.editor_preview_ready), "the preview showed no frame") {return}
+	if !testing.expect(t, wait_for(a, shows_frame), "the preview showed no frame") {return}
 
 	for b in 0 ..< len(specs) - 1 {
 		next = b + 1
@@ -102,8 +102,8 @@ run :: proc(t: ^testing.T, root, media: string) {
 		app.editor_toggle_play(a)
 		crossed := wait_for(a, taken_over)
 		app.editor_set_playing(a, false)
-		if !testing.expectf(t, crossed, "boundary %d: part %d never took over (active part %d, at %.3f of %.3f)",
-			next, next + 1, app.editor_active_part(a), a.editor.out_secs, boundary) {return}
+		if !testing.expectf(t, crossed, "boundary %d: part %d never took over (at %.3f of %.3f)",
+			next, next + 1, a.editor.out_secs, boundary) {return}
 		testing.expectf(t, a.editor.out_secs >= boundary, "boundary %d: the playhead is at %.3f, before %.3f",
 			next, a.editor.out_secs, boundary)
 	}
@@ -113,7 +113,7 @@ run :: proc(t: ^testing.T, root, media: string) {
 	// The last part plays to the end of the montage and stops there.
 	total := montage.total_out_secs(a.montage)
 	app.editor_seek(a, total - LEAD_SECS, true)
-	if !testing.expect(t, wait_for(a, app.editor_preview_ready), "the last part never showed") {return}
+	if !testing.expect(t, wait_for(a, shows_frame), "the last part never showed") {return}
 	app.editor_toggle_play(a)
 	testing.expect(t, wait_for(a, stopped), "the montage never finished playing")
 	testing.expectf(t, a.editor.out_secs == total, "stopped at %.3f of %.3f", a.editor.out_secs, total)
@@ -204,15 +204,24 @@ levels_applied :: proc(a: ^app.App) -> bool {
 // The volume mpv reports for the player of the audio track with id `id`, or -1 without one.
 @(private = "file")
 audio_volume :: proc(a: ^app.App, id: u64) -> f64 {
-	p := app.editor_audio_player(a, id)
+	p := audio_player(a, id)
 	if p == nil {return -1}
 	return mpv_volume(p)
+}
+
+// The audio-only player playing the audio track with id `id`, or nil while it has none.
+@(private = "file")
+audio_player :: proc(a: ^app.App, id: u64) -> ^mpv.Player {
+	for au in a.editor.player.audio {
+		if au.track_id == id && au.ok {return &au.player}
+	}
+	return nil
 }
 
 // The late track's player state, for failure messages.
 @(private = "file")
 late_state :: proc(a: ^app.App) -> string {
-	p := app.editor_audio_player(a, late)
+	p := audio_player(a, late)
 	if p == nil {return "no player"}
 	return fmt.tprintf("loaded %v, paused %v, busy %v, at %.3f", p.state.loaded, p.state.paused,
 		mpv.player_busy(p), p.state.time_pos)
@@ -221,7 +230,7 @@ late_state :: proc(a: ^app.App) -> string {
 // The late clip waits before its start: loaded, paused and at its start in the file.
 @(private = "file")
 late_preloaded :: proc(a: ^app.App) -> bool {
-	p := app.editor_audio_player(a, late)
+	p := audio_player(a, late)
 	if p == nil || a.editor.out_secs >= LATE_AT {return false}
 	return p.state.loaded && p.state.paused && !mpv.player_busy(p) && abs(p.state.time_pos - LATE_IN) < 0.05
 }
@@ -229,7 +238,7 @@ late_preloaded :: proc(a: ^app.App) -> bool {
 // The late clip plays, well into it, at about the file position the output time maps to.
 @(private = "file")
 late_playing :: proc(a: ^app.App) -> bool {
-	p := app.editor_audio_player(a, late)
+	p := audio_player(a, late)
 	out := a.editor.out_secs
 	if p == nil || out < LATE_AT + 0.2 {return false}
 	want := LATE_IN + (out - LATE_AT)
@@ -239,9 +248,9 @@ late_playing :: proc(a: ^app.App) -> bool {
 // The volume mpv reports for the active video player, or -1 without one.
 @(private = "file")
 active_volume :: proc(a: ^app.App) -> f64 {
-	ep := &a.editor.player
-	if !ep.has_active {return -1}
-	return mpv_volume(&ep.slots[ep.active].player)
+	p := active_player(a)
+	if p == nil {return -1}
+	return mpv_volume(p)
 }
 
 // The volume mpv reports for the player holding the next part, or -1 without one.
@@ -281,20 +290,47 @@ make_music :: proc(t: ^testing.T, path: string) -> bool {
 @(private = "file")
 next: int
 
+// The preview draws a frame of the part under the playhead.
+@(private = "file")
+shows_frame :: proc(a: ^app.App) -> bool {
+	_, _, ok := app.editor_video_image(a)
+	return ok
+}
+
+// The player the preview shows, or nil without one.
+@(private = "file")
+active_player :: proc(a: ^app.App) -> ^mpv.Player {
+	ep := &a.editor.player
+	if !ep.has_active {return nil}
+	return &ep.slots[ep.active].player
+}
+
+// The paused preview shows the settled frame of part `next - 1`, just before its boundary.
 @(private = "file")
 before_boundary :: proc(a: ^app.App) -> bool {
-	return app.editor_preview_ready(a) && app.editor_active_part(a) == next - 1
+	p := active_player(a)
+	if p == nil || !shows_frame(a) || !p.state.loaded || mpv.player_busy(p) {return false}
+	return a.editor.out_secs < montage.out_of_part(a.montage, next)
 }
 
+// Part `next` waits in another player, loaded and decoded at its start, paused and rendered once, so the cut
+// needs no load, seek or first render.
 @(private = "file")
 prerolled :: proc(a: ^app.App) -> bool {
-	return app.editor_prerolled(a, next)
+	ep := &a.editor.player
+	for &s, i in ep.slots {
+		if (ep.has_active && ep.active == i) || !s.held || s.part != next || !s.warm {continue}
+		p := &s.player
+		if p.state.loaded && !mpv.player_busy(p) && p.state.paused && abs(p.state.time_pos) <= 0.03 {return true}
+	}
+	return false
 }
 
-// The next part took over; a slow software-rendered turn may even have played on past it.
+// The playhead follows the playing player, so it reaching the boundary means part `next` took over; a slow
+// software-rendered turn may even have played on past it.
 @(private = "file")
 taken_over :: proc(a: ^app.App) -> bool {
-	return app.editor_active_part(a) >= next
+	return a.editor.out_secs >= montage.out_of_part(a.montage, next)
 }
 
 @(private = "file")

@@ -210,31 +210,6 @@ editor_master_apply :: proc(a: ^App) {
 	}
 }
 
-// Whether the preview shows a frame of the part under the playhead.
-editor_preview_ready :: proc(a: ^App) -> bool {
-	ep := &a.editor.player
-	return ep.has_active && ep.target.has_frame && editor_slot_ready(&ep.slots[ep.active])
-}
-
-// The montage part the preview's active player holds, or -1 when none does.
-editor_active_part :: proc(a: ^App) -> int {
-	ep := &a.editor.player
-	if !ep.has_active || !ep.slots[ep.active].held {return -1}
-	return ep.slots[ep.active].part
-}
-
-// Whether part `part` waits in a player of its own, loaded, at its start, paused and with its renderer set
-// up, ready to take over at its boundary without a seek or a first-render delay.
-editor_prerolled :: proc(a: ^App, part: int) -> bool {
-	ep := &a.editor.player
-	for &s, i in ep.slots {
-		if ep.has_active && ep.active == i {continue}
-		if !s.held || s.part != part || !s.warm || !editor_slot_ready(&s) {continue}
-		if s.player.state.paused && abs(s.player.state.time_pos) <= EDITOR_AT_TOLERANCE {return true}
-	}
-	return false
-}
-
 // Takes the players' events, keeps the players in step with the montage and the buffer, moves the playhead
 // with playback, cuts to the next part's prerolled player at each boundary, prerolls the parts after it,
 // applies the part settings and keeps the audio tracks' players in step.
@@ -828,13 +803,6 @@ editor_audio_hold :: proc(
 	gain := montage.audio_fade_gain(clip, out if play else clip.at_secs)
 	volume = clip.volume * track.volume * gain * 100 * editor_master_gain(a)
 	return clip.source.path, file_secs, volume, play, true
-}
-
-// The audio-only player of the audio track with id `track_id`, or nil while it has none.
-editor_audio_player :: proc(a: ^App, track_id: u64) -> ^mpv.Player {
-	au := editor_audio_find(&a.editor.player, track_id)
-	if au == nil || !au.ok {return nil}
-	return &au.player
 }
 
 @(private = "file")

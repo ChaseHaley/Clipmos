@@ -1180,7 +1180,8 @@ viewer_speed :: proc(a: ^app.App) -> f64 {
 
 @(private = "file")
 editor_shows :: proc(a: ^app.App) -> bool {
-	return app.editor_preview_ready(a)
+	_, _, ok := app.editor_video_image(a)
+	return ok
 }
 
 // Renders one more frame, checks that it is not one flat colour and writes it as a PNG capture.
