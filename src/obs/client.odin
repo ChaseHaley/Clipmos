@@ -27,6 +27,21 @@ Status :: struct {
 	last_error:      string,
 }
 
+// A copy of `status` that owns its strings, allocated with `allocator`; status_destroy frees it.
+status_clone :: proc(status: Status, allocator := context.allocator) -> Status {
+	owned := status
+	owned.record_timecode = strings.clone(status.record_timecode, allocator)
+	owned.last_error = strings.clone(status.last_error, allocator)
+	return owned
+}
+
+// Frees a status_clone copy with `allocator` and leaves it zero.
+status_destroy :: proc(status: ^Status, allocator := context.allocator) {
+	delete(status.record_timecode, allocator)
+	delete(status.last_error, allocator)
+	status^ = {}
+}
+
 // Whether the scene OBS outputs has something to record, as check_program_scene found it.
 Scene_Check :: enum {
 	// Not checked yet, or OBS is not connected.

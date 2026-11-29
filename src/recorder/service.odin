@@ -85,8 +85,8 @@ Command :: union {
 	Cmd_Set_Kept,
 }
 
-// Whether OBS's program scene has a video source; named here because Snapshot's `obs` field hides the
-// package inside the struct.
+// Snapshot's `obs` field hides the obs package inside the struct, so its scene check type is named here.
+@(private)
 Scene_Check :: obs.Scene_Check
 
 // Everything the UI shows about recording, captured at `scanned_ms`. The snapshot owns its strings and
@@ -114,17 +114,11 @@ Pruned :: struct {
 	oldest_ms: i64,
 }
 
-// Clear Buffer finished: the UI clears all events (spec-recording 4.5).
-Cleared :: struct {
-	deleted: int,
-}
+// Clear Buffer finished: the UI resets what pointed into the old buffer (spec-recording 4.5).
+Cleared :: struct {}
 
-// Delete-range finished: the UI removes the events in [start_ms, end_ms] (spec-recording 4.6).
-Deleted_Range :: struct {
-	start_ms, end_ms: i64,
-	deleted:          int,
-	title:            string,
-}
+// A delete-range finished; the UI removed the events when it asked for it (spec-recording 4.6).
+Deleted_Range :: struct {}
 
 /*
 What the service posts to its inbox. Every message is allocated with the allocator that was current
@@ -142,16 +136,13 @@ Message :: union {
 message_destroy :: proc(m: ^Message) {
 	switch &v in m^ {
 	case Snapshot:
-		delete(v.obs.record_timecode)
-		delete(v.obs.last_error)
+		obs.status_destroy(&v.obs)
 		delete(v.detected_game)
 		delete(v.scene_name)
 		buffer.summary_destroy(&v.buffer)
 	case Notice:
 		delete(v.text)
-	case Deleted_Range:
-		delete(v.title)
-	case Pruned, Cleared:
+	case Pruned, Cleared, Deleted_Range:
 	}
 	m^ = nil
 }
@@ -532,21 +523,13 @@ run_command :: proc(s: ^Service, cmd: ^Command) {
 		summary := buffer.scan(s.cfg.buffer_dir, &s.cache, s.client.status.recording, now_ms())
 		defer buffer.summary_destroy(&summary)
 		deleted := buffer.clear(&summary, s.kept[:])
-		post(s, Cleared{deleted = deleted})
+		post(s, Cleared{})
 		notice(s, "Cleared buffer (%d segments deleted)", deleted)
 	case Cmd_Delete_Range:
 		summary := buffer.scan(s.cfg.buffer_dir, &s.cache, s.client.status.recording, now_ms())
 		defer buffer.summary_destroy(&summary)
 		deleted := buffer.delete_range(&summary, c.start_ms, c.end_ms)
-		post(
-			s,
-			Deleted_Range {
-				start_ms = c.start_ms,
-				end_ms = c.end_ms,
-				deleted = deleted,
-				title = strings.clone(c.title, s.allocator),
-			},
-		)
+		post(s, Deleted_Range{})
 		notice(s, `Deleted "%s" (%d segments removed)`, c.title, deleted)
 	case Cmd_Split_Now:
 		if observe_recording(s) {
@@ -600,7 +583,7 @@ scan_processes :: proc(s: ^Service) -> (game_running: bool) {
 maybe_launch_obs :: proc(s: ^Service) {
 	if !s.cfg.auto_launch_obs || s.obs_process_running {return}
 	if s.launched && time.tick_since(s.last_launch) < LAUNCH_COOLDOWN {return}
-	if !obs.websocket_enabled() {return}
+	if !obs.probe(context.temp_allocator).websocket.server_enabled {return}
 	// Any message text the launch allocates is scratch.
 	context.allocator = context.temp_allocator
 	_, _ = obs.launch_obs(s.cfg.obs_exe_path, s.cfg.obs_port, s.cfg.use_clipmos_obs_profile)
@@ -676,9 +659,7 @@ post_snapshot :: proc(s: ^Service, probe := true, prune := false) {
 	now := now_ms()
 	// A lost connection forgets the scene check, so reconnecting to an empty scene warns again.
 	if !obs.client_connected(&s.client) {s.scene_check = .Unknown}
-	status := s.client.status
-	status.record_timecode = strings.clone(status.record_timecode, s.allocator)
-	status.last_error = strings.clone(status.last_error, s.allocator)
+	status := obs.status_clone(s.client.status, s.allocator)
 	summary := buffer.scan(s.cfg.buffer_dir, &s.cache, status.recording, now, s.allocator, probe)
 	if prune {
 		oldest_ms, has := buffer.prune(&summary, s.cfg.rolling_minutes, s.kept[:])
