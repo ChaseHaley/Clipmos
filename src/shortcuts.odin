@@ -16,7 +16,7 @@ shortcuts_frame :: proc(a: ^App) {
 	if a.mode != .Buffer || text_focused(a) || modal_open(a) {
 		// A held frame key or Space stops once the keys go elsewhere.
 		viewer_frame_key(a, 0, 0)
-		_ = viewer_fast_hold(a, &a.viewer.space_hold, false, false)
+		_ = viewer_space_key(a, false, false)
 		return
 	}
 	if key_pressed(a, .Escape) {
@@ -43,7 +43,7 @@ shortcuts_frame :: proc(a: ^App) {
 		}
 	}
 	// Space toggles play on release, or plays at 2x while held.
-	if viewer_fast_hold(a, &a.viewer.space_hold, key_pressed(a, .Space), key_held(a, .Space)) {
+	if viewer_space_key(a, key_pressed(a, .Space), key_held(a, .Space)) {
 		buffer_action_run(a, .Play_Pause)
 	}
 	if key_pressed(a, .Arrow_Left, {.Shift}) {buffer_seek_by(a, -SEEK_FINE_MS)}

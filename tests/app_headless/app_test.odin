@@ -126,7 +126,7 @@ run_scenario :: proc(t: ^testing.T, root, media: string, scenario: Scenario) {
 	videos, _ := os.join_path({dir, "videos"}, context.temp_allocator)
 	a := new(app.App)
 	defer free(a)
-	started := app.app_init(a, .Warp, {paths = config.paths_at(data, videos), services = false})
+	started := app.app_init(a, .Warp, {paths = config.paths_at(data, videos), services = false, silent = true})
 	defer app.app_destroy(a)
 	if !testing.expectf(t, started, "%s: Clipmos did not start", name) {return}
 	pump(a, 3, nil)
@@ -485,7 +485,7 @@ filter_restarts :: proc(t: ^testing.T, root: string) {
 	}
 	for run, i in runs {
 		a := new(app.App)
-		started := app.app_init(a, .Warp, {paths = config.paths_at(data, videos), services = false})
+		started := app.app_init(a, .Warp, {paths = config.paths_at(data, videos), services = false, silent = true})
 		if testing.expectf(t, started, "run %d: Clipmos did not start", i) {
 			hidden := a.buf.hidden_events
 			testing.expectf(t, hidden == run.want, "run %d: hidden %v, want %v", i, hidden, run.want)
@@ -847,13 +847,13 @@ frame_key_hold :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	}
 	space(a, true)
 	// mpv reports the new speed a poll or two after it is set.
-	fast :: proc(a: ^app.App) -> bool {return app.viewer_fast_playing(a) && a.viewer.player.state.speed == 2}
+	fast :: proc(a: ^app.App) -> bool {return app.viewer_fast_playing(a) && viewer_speed(a) == 2}
 	if !testing.expectf(t, pump(a, 100, fast), "%s: holding Space did not play at 2x", name) {return}
 	testing.expectf(t, app.viewer_playing(a), "%s: holding Space is not playing", name)
 	space(a, false)
 	pump(a, 20, nil)
 	testing.expectf(t, !app.viewer_playing(a), "%s: releasing Space did not pause again", name)
-	testing.expect_value(t, a.viewer.player.state.speed, 1)
+	testing.expect_value(t, viewer_speed(a), 1)
 	space(a, true)
 	pump(a, 2, nil)
 	space(a, false)
@@ -1067,7 +1067,7 @@ timeline_thumbnail :: proc(t: ^testing.T, a: ^app.App, name: string) {
 		app.app_event(a, input.Mouse_Move_Event{window = a.window, x = i32(x), y = i32(y)})
 		exact :: proc(a: ^app.App) -> bool {
 			th := &a.thumbnail
-			return th.hovered && th.exact && th.pictured && !th.pending && th.sought_ms == th.hover_ms
+			return th.hovered && th.exact && th.pictured && !th.player.state.loading && th.sought_ms == th.hover_ms
 		}
 		if !testing.expectf(t, pump(a, 600, exact), "%s: no exact thumbnail at %.1f", name, share) {return}
 		th := &a.thumbnail
@@ -1076,7 +1076,7 @@ timeline_thumbnail :: proc(t: ^testing.T, a: ^app.App, name: string) {
 		arrived :: proc(a: ^app.App) -> bool {return a.thumbnail.player.picture.serial > thumbnail_serial}
 		if !testing.expectf(t, pump(a, 200, arrived), "%s: no picture at %.1f", name, share) {return}
 		testing.expectf(t, th.hover_ms == want, "%s: hovered %d, want %d", name, th.hover_ms, want)
-		secs, _ := app.viewer_parts_secs(th.parts[:], want)
+		secs, _ := app.buffer_parts_secs(th.parts[:], want)
 		got := th.player.state.time_pos
 		testing.expectf(t, abs(got - secs) <= 0.034, "%s: the thumbnail is at %.3f s, want %.3f s", name, got, secs)
 		picture := th.player.picture
@@ -1167,7 +1167,15 @@ pump :: proc(a: ^app.App, frames: int, done: proc(a: ^app.App) -> bool) -> bool 
 
 @(private = "file")
 viewer_shows :: proc(a: ^app.App) -> bool {
-	return a.viewer.frame_ready && !a.viewer.pending
+	return a.viewer.target.has_frame && !a.viewer.player.state.loading
+}
+
+// The speed mpv plays the viewer at now.
+@(private = "file")
+viewer_speed :: proc(a: ^app.App) -> f64 {
+	speed: f64
+	_ = mpv.lib.get_property(a.viewer.player.handle, "speed", .Double, &speed)
+	return speed
 }
 
 @(private = "file")

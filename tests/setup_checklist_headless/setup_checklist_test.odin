@@ -154,7 +154,7 @@ run :: proc(t: ^testing.T, root: string) {
 	videos, _ := os.join_path({root, "videos"}, context.temp_allocator)
 	a := new(app.App)
 	defer free(a)
-	started := app.app_init(a, .Warp, {paths = config.paths_at(data, videos), services = false})
+	started := app.app_init(a, .Warp, {paths = config.paths_at(data, videos), services = false, silent = true})
 	defer app.app_destroy(a)
 	if !testing.expect(t, started, "Clipmos did not start") {return}
 	platform.opened_clear()

@@ -12,6 +12,7 @@ import "clipmos:buffer"
 import "clipmos:config"
 import "clipmos:montage"
 import "clipmos:recorder"
+import "clipmos:mpv"
 import app "../../src"
 
 // The Editor preview cuts between montage parts of long-GOP footage (a keyframe every 250 frames, as OBS
@@ -66,7 +67,7 @@ run :: proc(t: ^testing.T, root, media: string) {
 	videos, _ := os.join_path({root, "videos"}, context.temp_allocator)
 	a := new(app.App)
 	defer free(a)
-	started := app.app_init(a, .Warp, {paths = config.paths_at(data, videos), services = false})
+	started := app.app_init(a, .Warp, {paths = config.paths_at(data, videos), services = false, silent = true})
 	defer app.app_destroy(a)
 	if !testing.expect(t, started, "Clipmos did not start") {return}
 	cache: buffer.Probe_Cache
@@ -87,8 +88,7 @@ run :: proc(t: ^testing.T, root, media: string) {
 		id := montage.add_part(&a.montage, start, start + PART_MS, "part")
 		montage.set_speed(&a.montage, id, spec.speed)
 	}
-	a.mode = .Editor
-	app.editor_enter(a)
+	app.app_set_mode(a, .Editor)
 	if !testing.expect(t, wait_for(a, app.editor_preview_ready), "the preview showed no frame") {return}
 
 	for b in 0 ..< len(specs) - 1 {
@@ -205,7 +205,7 @@ levels_applied :: proc(a: ^app.App) -> bool {
 audio_volume :: proc(a: ^app.App, id: u64) -> f64 {
 	p := app.editor_audio_player(a, id)
 	if p == nil {return -1}
-	return p.state.volume
+	return mpv_volume(p)
 }
 
 // The late track's player state, for failure messages.
@@ -213,8 +213,8 @@ audio_volume :: proc(a: ^app.App, id: u64) -> f64 {
 late_state :: proc(a: ^app.App) -> string {
 	p := app.editor_audio_player(a, late)
 	if p == nil {return "no player"}
-	return fmt.tprintf("loaded %v, paused %v, seeking %v, at %.3f", p.state.loaded, p.state.paused,
-		p.state.seeking, p.state.time_pos)
+	return fmt.tprintf("loaded %v, paused %v, busy %v, at %.3f", p.state.loaded, p.state.paused,
+		mpv.player_busy(p), p.state.time_pos)
 }
 
 // The late clip waits before its start: loaded, paused and at its start in the file.
@@ -222,7 +222,7 @@ late_state :: proc(a: ^app.App) -> string {
 late_preloaded :: proc(a: ^app.App) -> bool {
 	p := app.editor_audio_player(a, late)
 	if p == nil || a.editor.out_secs >= LATE_AT {return false}
-	return p.state.loaded && p.state.paused && !p.state.seeking && abs(p.state.time_pos - LATE_IN) < 0.05
+	return p.state.loaded && p.state.paused && !mpv.player_busy(p) && abs(p.state.time_pos - LATE_IN) < 0.05
 }
 
 // The late clip plays, well into it, at about the file position the output time maps to.
@@ -232,7 +232,7 @@ late_playing :: proc(a: ^app.App) -> bool {
 	out := a.editor.out_secs
 	if p == nil || out < LATE_AT + 0.2 {return false}
 	want := LATE_IN + (out - LATE_AT)
-	return p.state.loaded && !p.state.paused && !p.state.seeking && abs(p.state.time_pos - want) < 0.25
+	return p.state.loaded && !p.state.paused && !mpv.player_busy(p) && abs(p.state.time_pos - want) < 0.25
 }
 
 // The volume mpv reports for the active video player, or -1 without one.
@@ -240,15 +240,15 @@ late_playing :: proc(a: ^app.App) -> bool {
 active_volume :: proc(a: ^app.App) -> f64 {
 	ep := &a.editor.player
 	if !ep.has_active {return -1}
-	return ep.slots[ep.active].player.state.volume
+	return mpv_volume(&ep.slots[ep.active].player)
 }
 
 // The volume mpv reports for the player holding the next part, or -1 without one.
 @(private = "file")
 prerolled_volume :: proc(a: ^app.App) -> f64 {
 	ep := &a.editor.player
-	for s, i in ep.slots {
-		if s.held && s.part == next && !(ep.has_active && ep.active == i) {return s.player.state.volume}
+	for &s, i in ep.slots {
+		if s.held && s.part == next && !(ep.has_active && ep.active == i) {return mpv_volume(&s.player)}
 	}
 	return -1
 }
@@ -373,4 +373,12 @@ set_times :: proc(t: ^testing.T, path: string, created_ms, modified_ms: i64) -> 
 file_time :: proc(ms: i64) -> w.FILETIME {
 	ticks := u64(ms + 11_644_473_600_000) * 10_000
 	return {dwLowDateTime = w.DWORD(ticks & 0xFFFF_FFFF), dwHighDateTime = w.DWORD(ticks >> 32)}
+}
+
+// The volume mpv plays `p` at now.
+@(private = "file")
+mpv_volume :: proc(p: ^mpv.Player) -> f64 {
+	volume: f64
+	if mpv.Mpv_Error(mpv.lib.get_property(p.handle, "volume", .Double, &volume)) != .Success {return -1}
+	return volume
 }

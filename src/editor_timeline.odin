@@ -221,7 +221,7 @@ editor_timeline_reset :: proc(a: ^App) {
 	tl.drag = {}
 	tl.rename = 0
 	clear(&tl.slots)
-	a.editor.player.scrubbing = false
+	editor_set_scrubbing(a, false)
 }
 
 // The multi-track timeline: the ruler over the lanes; the Clips track, whose parts follow each other without
@@ -1354,13 +1354,13 @@ editor_drag_update :: proc(a: ^App, rows: []Editor_Row, area: Rect) {
 	case .Scrub:
 		at := clamp(t, 0, montage.total_out_secs(m^))
 		if !held {
-			e.player.scrubbing = false
+			editor_set_scrubbing(a, false)
 			editor_seek(a, at, true)
 			d^ = {}
 			return
 		}
 		if travelled > 0 {
-			e.player.scrubbing = true
+			editor_set_scrubbing(a, true)
 			editor_seek(a, at, false)
 		}
 	case .Part_Press, .Audio_Press:
@@ -1475,7 +1475,7 @@ editor_part_trim_update :: proc(a: ^App, t: f64, held: bool) {
 	m := &a.montage
 	index, ok := montage.find_part(m^, d.id)
 	if !ok {
-		e.player.scrubbing = false
+		editor_set_scrubbing(a, false)
 		d^ = {}
 		return
 	}
@@ -1497,13 +1497,13 @@ editor_part_trim_update :: proc(a: ^App, t: f64, held: bool) {
 	}
 	if held {
 		shown := clamp(f64(d.pending_ms - d.start_ms) / 1000 / speed, 0, max(d.out_len - EDITOR_FRAME_SECS, 0))
-		e.player.scrubbing = true
+		editor_set_scrubbing(a, true)
 		editor_seek(a, d.out_start + shown, false)
 		return
 	}
 	current := part.start_ms if d.edge == .Start else part.end_ms
 	_ = editor_trim_part(a, d.id, d.edge, d.pending_ms - current)
-	e.player.scrubbing = false
+	editor_set_scrubbing(a, false)
 	start := montage.out_of_part(m^, index)
 	land := start
 	if d.edge == .End {land = max(start, start + montage.part_out_secs(m.parts[index]) - EDITOR_FRAME_SECS)}

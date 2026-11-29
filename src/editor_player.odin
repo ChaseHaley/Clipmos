@@ -5,22 +5,13 @@ import "core:log"
 import "core:math"
 import "core:strings"
 import "cosmos:host"
-import "cosmos:platform"
 import "cosmos:render"
 import "clipmos:montage"
 import "clipmos:mpv"
 
-// The texture the Editor preview's video players render into; the Buffer viewer uses other target keys.
-EDITOR_VIDEO_KEY :: render.IMAGE_KEY_TARGET | 0x20
-// A scratch texture each player renders into once while it waits, off screen: a player's first render sets
-// up its renderer, which takes a few hundred milliseconds and must not happen at a cut.
-EDITOR_WARM_KEY :: render.IMAGE_KEY_TARGET | 0x21
 // An audio track's player is re-seeked when it drifts further than this from where the output time maps to in
 // its clip's file.
 EDITOR_AUDIO_DRIFT :: 0.15
-// A seek or a load that mpv has not confirmed after this long is taken as done, so the playhead never sticks.
-EDITOR_SEEK_TIMEOUT_MS :: 1500
-EDITOR_LOAD_TIMEOUT_MS :: 2000
 // An audio track's player is not re-seeked again sooner than this, so a slow seek does not pile up more
 // seeks.
 EDITOR_AUDIO_SEEK_GAP_MS :: 250
@@ -30,7 +21,7 @@ EDITOR_AUDIO_LEAD_SECS :: 1.5
 // An audio track's player gets a new volume only when it moves further than this, so a fade does not send
 // one every frame.
 EDITOR_AUDIO_VOLUME_STEP :: 0.5
-// The loudest volume the preview sends a player, mpv's volume-max: the Clip Audio volume at its maximum
+// The loudest volume the preview's players play at, mpv's volume-max: the Clip Audio volume at its maximum
 // times a part's, or an audio clip's gain times its track's volume, reaches three times full scale.
 EDITOR_VOLUME_MAX :: 300
 // Playing from within this many seconds of the end starts again from the beginning (spec-montage 4.3).
@@ -48,24 +39,11 @@ EDITOR_AT_TOLERANCE :: 0.03
 // which holds the picture for a moment.
 EDITOR_HANDOVER_SECS :: 0.035
 
-// One stretch of a part's edit list: `length` seconds starting `part_offset` source seconds into the part, at
-// `edl_start` on the timeline the part's player plays. A part has one per buffer segment it spans.
-Editor_Range :: struct {
-	edl_start, part_offset, length: f64,
-}
-
-// The per-part settings last sent to a video player, so they are only sent again when they change.
-Editor_Applied :: struct {
-	valid:         bool,
-	speed, volume: f64,
-	muted:         bool,
-}
-
-// A part's playable source this poll: its edit list (empty when its footage was pruned) and its ranges, both
-// in the temp allocator.
+// A part's playable footage this poll: its edit list (no parts and no URL when its footage was pruned), in
+// the temp allocator.
 Editor_Source :: struct {
-	url:    string,
-	ranges: [dynamic]Editor_Range,
+	url:   string,
+	parts: []Buffer_Part,
 }
 
 // One video player of the preview and the part it holds. Every part plays in a player of its own, from an
@@ -73,25 +51,20 @@ Editor_Source :: struct {
 // current one plays: the cut is then a swap of players, never a seek that decodes from the previous keyframe
 // (OBS writes one only every few seconds, which stalled a single player at every part boundary).
 Editor_Slot :: struct {
-	player:        mpv.Player,
-	ok:            bool,
-	// The montage part it holds, when held; url (owned) and ranges are that part's edit list.
-	held:          bool,
-	part:          int,
-	url:           string,
-	ranges:        [dynamic]Editor_Range,
-	// A load under way, and where in the edit list to go once it is loaded.
-	awaiting_load: bool,
-	load_ms:       i64,
-	load_at:       f64,
-	seek_pending:  bool,
-	seek_to:       f64,
-	seek_ms:       i64,
+	player: mpv.Player,
+	ok:     bool,
+	// The montage part it holds, when held; url and parts (owned) are that part's edit list.
+	held:   bool,
+	part:   int,
+	url:    string,
+	parts:  [dynamic]Buffer_Part,
+	// Where in the edit list the player was last sent, by its load or its last seek; it is there once mpv
+	// is no longer busy.
+	at:     f64,
 	// The player is to start playing as soon as its load or seek is done.
-	resume:        bool,
-	applied:       Editor_Applied,
+	resume: bool,
 	// The player has rendered once, so its renderer is set up.
-	warm:          bool,
+	warm:   bool,
 }
 
 // The Editor preview: a ring of video players, one showing the part under the playhead and the others
@@ -104,14 +77,12 @@ Editor_Player :: struct {
 	active:                 int,
 	has_active:             bool,
 	video_ok, video_failed: bool,
-	// The texture the active player renders into, the size it was made at, and the preview box size drawn
-	// last.
-	target:                 rawptr,
-	target_size, slot_size: [2]int,
-	has_frame:              bool,
-	// The scratch texture players warm up in (EDITOR_WARM_KEY) and its size.
-	warm_target:            rawptr,
-	warm_size:              [2]int,
+	// The texture the active player renders into, and the preview box size drawn last.
+	target:                 Video_Target,
+	slot_size:              [2]int,
+	// A scratch texture each player renders into once while it waits, off screen: a player's first render
+	// sets up its renderer, which takes a few hundred milliseconds and must not happen at a cut.
+	warm:                   Video_Target,
 	// The parts the slots were matched against last poll, to notice edits.
 	parts_hash:             u64,
 	// Whether the user wants playback running; it survives loads, seeks and cuts.
@@ -132,27 +103,18 @@ Editor_Audio :: struct {
 	track_id: u64,
 	player:   mpv.Player,
 	ok:       bool,
-	// The loaded file (owned), whether mpv has yet to load it and since when, the last seek, and the pause
-	// state and volume last sent.
+	// The loaded file (owned) and when it was last re-seeked.
 	url:      string,
-	loading:  bool,
-	load_ms:  i64,
 	seek_ms:  i64,
-	paused:   bool,
-	volume:   f64,
 }
 
 editor_player_destroy :: proc(a: ^App) {
 	ep := &a.editor.player
-	for &s in ep.slots {
-		if s.ok {mpv.player_destroy(&s.player)}
-		delete(s.url)
-		delete(s.ranges)
-	}
+	for &s in ep.slots {editor_slot_free(&s)}
 	for au in ep.audio {editor_audio_free(au)}
 	delete(ep.audio)
-	if ep.target != nil && a.device != nil {render.image_target_release(a.device, EDITOR_VIDEO_KEY)}
-	if ep.warm_target != nil && a.device != nil {render.image_target_release(a.device, EDITOR_WARM_KEY)}
+	video_target_release(a, &ep.target)
+	video_target_release(a, &ep.warm)
 	ep^ = {}
 }
 
@@ -161,23 +123,27 @@ editor_player_destroy :: proc(a: ^App) {
 // and stay.
 editor_device_lost :: proc(a: ^App) {
 	ep := &a.editor.player
-	for &s in ep.slots {
-		if s.ok {mpv.player_destroy(&s.player)}
-		delete(s.url)
-		delete(s.ranges)
-		s = {}
-	}
+	for &s in ep.slots {editor_slot_free(&s)}
 	ep.has_active, ep.video_ok, ep.video_failed = false, false, false
-	ep.target, ep.target_size, ep.has_frame = nil, {}, false
-	ep.warm_target, ep.warm_size = nil, {}
+	video_target_lost(&ep.target)
+	video_target_lost(&ep.warm)
 	ep.parts_hash = 0
+}
+
+@(private = "file")
+editor_slot_free :: proc(s: ^Editor_Slot) {
+	if s.ok {mpv.player_destroy(&s.player)}
+	delete(s.url)
+	buffer_parts_free(&s.parts)
+	delete(s.parts)
+	s^ = {}
 }
 
 editor_wants_frames :: proc(a: ^App) -> bool {
 	ep := &a.editor.player
 	busy := ep.want_play || ep.scrubbing || ep.step_ms != 0
-	for s in ep.slots {
-		if s.awaiting_load || s.seek_pending {busy = true}
+	for &s in ep.slots {
+		if s.ok && mpv.player_busy(&s.player) {busy = true}
 	}
 	return a.mode == .Editor && busy
 }
@@ -186,41 +152,43 @@ editor_playing :: proc(a: ^App) -> bool {
 	return a.editor.player.want_play
 }
 
+// A playhead drag starts or ends: while it lasts, playback does not move the playhead.
+editor_set_scrubbing :: proc(a: ^App, scrubbing: bool) {
+	a.editor.player.scrubbing = scrubbing
+}
+
 // How many percent one wheel notch or Arrow Up/Down moves the master volume.
 EDITOR_MASTER_STEP :: 5
 
-// The Editor's master volume, 0-100: a monitoring level for the preview only. It scales what the video
-// players and the audio tracks' players play, never the montage's own volumes or the export.
+// The Editor's master volume: a monitoring level for the preview only. It scales what the video players and
+// the audio tracks' players play, never the montage's own volumes or the export.
+@(private = "file")
+editor_master_setting :: proc(a: ^App) -> Volume {
+	return {&a.config.editor_volume, &a.config.editor_muted}
+}
+
 editor_master_volume :: proc(a: ^App) -> int {
-	return clamp(a.config.editor_volume, 0, 100)
+	return volume_level(editor_master_setting(a))
 }
 
 editor_master_muted :: proc(a: ^App) -> bool {
 	return a.config.editor_muted
 }
 
-// The factor the preview's volumes are multiplied by: 0 when muted.
-editor_master_gain :: proc(a: ^App) -> f64 {
-	if a.config.editor_muted {return 0}
-	return f64(editor_master_volume(a)) / 100
-}
-
 // Sets the master volume (clamped to 0-100); a level above 0 also unmutes. The players get it at once and the
 // config is saved shortly after the last change.
 editor_set_master_volume :: proc(a: ^App, volume: int) {
-	level := clamp(volume, 0, 100)
-	if level == a.config.editor_volume && !(level > 0 && a.config.editor_muted) {return}
-	a.config.editor_volume = level
-	if level > 0 {a.config.editor_muted = false}
-	editor_master_apply(a)
-	services_config_changed(a)
+	if volume_set_level(editor_master_setting(a), volume) {
+		editor_master_apply(a)
+		services_config_changed(a)
+	}
 }
 
 editor_set_master_muted :: proc(a: ^App, muted: bool) {
-	if a.config.editor_muted == muted {return}
-	a.config.editor_muted = muted
-	editor_master_apply(a)
-	services_config_changed(a)
+	if volume_set_muted(editor_master_setting(a), muted) {
+		editor_master_apply(a)
+		services_config_changed(a)
+	}
 }
 
 editor_toggle_master_mute :: proc(a: ^App) {
@@ -237,7 +205,7 @@ editor_master_apply :: proc(a: ^App) {
 		track, found := montage.find_track(a.montage, au.track_id)
 		if !found {continue}
 		if _, _, volume, _, held := editor_audio_hold(a, a.montage.tracks[track]); held {
-			editor_audio_set_volume(au, volume)
+			mpv.player_set_volume(&au.player, volume)
 		}
 	}
 }
@@ -245,7 +213,7 @@ editor_master_apply :: proc(a: ^App) {
 // Whether the preview shows a frame of the part under the playhead.
 editor_preview_ready :: proc(a: ^App) -> bool {
 	ep := &a.editor.player
-	return ep.has_active && ep.has_frame && editor_slot_ready(&ep.slots[ep.active])
+	return ep.has_active && ep.target.has_frame && editor_slot_ready(&ep.slots[ep.active])
 }
 
 // The montage part the preview's active player holds, or -1 when none does.
@@ -269,10 +237,8 @@ editor_prerolled :: proc(a: ^App, part: int) -> bool {
 
 // Takes the players' events, keeps the players in step with the montage and the buffer, moves the playhead
 // with playback, cuts to the next part's prerolled player at each boundary, prerolls the parts after it,
-// applies the part settings and keeps the audio tracks' players in step. Also runs the library's own polling.
+// applies the part settings and keeps the audio tracks' players in step.
 editor_poll :: proc(a: ^App) {
-	library_poll(a)
-	editor_sync(a)
 	ep := &a.editor.player
 	for &s in ep.slots {
 		if s.ok {mpv.player_poll(&s.player)}
@@ -292,7 +258,7 @@ editor_poll :: proc(a: ^App) {
 		sources := editor_part_sources(a)
 		editor_player_sync_source(a, sources)
 		for &s in ep.slots {
-			if s.ok && s.held {editor_slot_track(a, &s)}
+			if s.ok && s.held {editor_slot_track(&s)}
 		}
 		editor_player_track(a, sources)
 		editor_preroll(a, sources)
@@ -302,25 +268,17 @@ editor_poll :: proc(a: ^App) {
 }
 
 // Renders the active player's current frame into the preview texture, between frames on the immediate
-// context. A player still loading or seeking renders nothing, so the last frame stays up until the new one is
-// decoded.
+// context. Until a newly loaded part has its first frame it renders nothing, so the last frame stays up.
 editor_render :: proc(a: ^App) {
 	ep := &a.editor.player
 	if a.mode != .Editor || !ep.video_ok || !ep.has_active || a.device == nil {return}
-	w, h := ep.slot_size.x, ep.slot_size.y
-	if w < 1 || h < 1 {return}
-	if ep.target == nil || ep.target_size != ep.slot_size {
-		texture, err := render.image_target(a.device, EDITOR_VIDEO_KEY, w, h)
-		if err != .None {
-			log.errorf("making the Editor preview texture failed: %v", err)
-			ep.target = nil
-			return
-		}
-		ep.target, ep.target_size, ep.has_frame = texture, ep.slot_size, false
-	}
+	if ep.slot_size.x < 1 || ep.slot_size.y < 1 {return}
+	if !video_target_ensure(a, &ep.target, ep.slot_size, "Editor preview") {return}
 	s := &ep.slots[ep.active]
-	if s.awaiting_load || !s.player.state.restarted {return}
-	if mpv.player_render(&s.player, ep.target, w, h) {ep.has_frame = true}
+	if !s.player.state.loaded || !s.player.state.first_frame {return}
+	if mpv.player_render(&s.player, ep.target.texture, ep.slot_size.x, ep.slot_size.y) {
+		ep.target.has_frame = true
+	}
 	editor_warm(a)
 }
 
@@ -329,19 +287,10 @@ editor_render :: proc(a: ^App) {
 @(private = "file")
 editor_warm :: proc(a: ^App) {
 	ep := &a.editor.player
-	w, h := ep.slot_size.x, ep.slot_size.y
 	for &s, i in ep.slots {
 		if s.warm || i == ep.active || !editor_slot_ready(&s) {continue}
-		if ep.warm_target == nil || ep.warm_size != ep.slot_size {
-			texture, err := render.image_target(a.device, EDITOR_WARM_KEY, w, h)
-			if err != .None {
-				log.errorf("making the Editor warm-up texture failed: %v", err)
-				ep.warm_target = nil
-				return
-			}
-			ep.warm_target, ep.warm_size = texture, ep.slot_size
-		}
-		_ = mpv.player_render(&s.player, ep.warm_target, w, h)
+		if !video_target_ensure(a, &ep.warm, ep.slot_size, "Editor warm-up") {return}
+		_ = mpv.player_render(&s.player, ep.warm.texture, ep.slot_size.x, ep.slot_size.y)
 		s.warm = true
 		return
 	}
@@ -383,10 +332,12 @@ editor_set_playing :: proc(a: ^App, playing: bool) {
 	ep.want_play = false
 	for &s in ep.slots {
 		if !s.ok {continue}
-		editor_pause_async(&s.player, true)
+		mpv.player_set_pause(&s.player, true)
 		s.resume = false
 	}
-	for au in ep.audio {editor_audio_pause(au, true)}
+	for au in ep.audio {
+		if au.ok {mpv.player_set_pause(&au.player, true)}
+	}
 }
 
 // Moves the playhead to output time `out_secs` and shows the frame there (keyframe seeks follow a drag; exact
@@ -413,8 +364,8 @@ editor_seek :: proc(a: ^App, out_secs: f64, exact: bool) {
 		editor_activate(a, sources, next, 0, exact, true)
 		return
 	}
-	offset := f64(source_ms - a.montage.parts[index].start_ms) / 1000
-	editor_activate(a, sources, index, editor_part_local(sources[index].ranges[:], offset), exact, ep.want_play)
+	local, _ := buffer_parts_secs(sources[index].parts, source_ms)
+	editor_activate(a, sources, index, local, exact, ep.want_play)
 }
 
 // Pauses and steps the video one frame forward or back; the playhead, the part settings and the audio follow
@@ -427,10 +378,10 @@ editor_step_frame :: proc(a: ^App, forward: bool) {
 	ep.scrubbing = false
 	ep.step_ms = a.now_ms
 	s := &ep.slots[ep.active]
-	if s.awaiting_load {return}
+	if s.player.state.loading {return}
 	sources := editor_part_sources(a)
 	frame := 1.0 / 60
-	if forward && (s.player.state.eof || editor_slot_end(s) - s.player.state.time_pos < frame) {
+	if forward && (s.player.state.eof || buffer_parts_total(s.parts[:]) - s.player.state.time_pos < frame) {
 		next := editor_next_covered(sources, s.part)
 		if next < 0 {return}
 		e.out_secs = editor_part_start_out(a, sources, next)
@@ -440,16 +391,23 @@ editor_step_frame :: proc(a: ^App, forward: bool) {
 	if !forward && s.player.state.time_pos < frame / 2 {
 		previous := editor_previous_covered(sources, s.part)
 		if previous < 0 {return}
-		ranges := sources[previous].ranges[:]
-		last := ranges[len(ranges) - 1]
-		at := max(last.edl_start + last.length - frame, 0)
-		part := a.montage.parts[previous]
-		e.out_secs = montage.out_of_part(a.montage, previous) +
-			(last.part_offset + at - last.edl_start) / montage.part_speed(part)
+		parts := sources[previous].parts
+		at := max(buffer_parts_total(parts) - frame, 0)
+		e.out_secs = editor_part_out(a, previous, parts, at)
 		editor_activate(a, sources, previous, at, true, false)
 		return
 	}
-	mpv.player_command(&s.player, "frame-step" if forward else "frame-back-step")
+	mpv.player_step(&s.player, forward)
+}
+
+// What the preview shows: the active player's picture, with its image key and size, while the part under
+// the playhead still has footage.
+editor_video_image :: proc(a: ^App) -> (key: u64, size: [2]int, ok: bool) {
+	ep := &a.editor.player
+	if !ep.video_ok || !ep.target.has_frame {return}
+	index, _ := montage.locate_out(a.montage, a.editor.out_secs)
+	if index < 0 || !montage.part_covered(a.montage.parts[index], services_segments(a)) {return}
+	return ep.target.key, ep.target.size, true
 }
 
 // Draws the strict 16:9 preview inside `slot`: the video, the part badge and the pruned-footage notice.
@@ -457,42 +415,49 @@ editor_preview_draw :: proc(a: ^App, slot: Rect) {
 	e := &a.editor
 	ep := &e.player
 	pal := palette(a)
-	box := render.rect_fit(slot, 16.0 / 9.0)
+	box := video_box(slot)
 	ep.slot_size = {int(box.width), int(box.height)}
 	radius := dp(a, ISLAND_RADIUS)
 	glow(a, box, pal.scrim, radius, dp(a, 16))
 	fill(a, box, pal.video_bg, radius)
 	// A click on the picture plays or pauses, as on a video site.
 	if interact(a, id_of("editor.preview"), box, .Hand).clicked {editor_toggle_play(a)}
-	index, _ := montage.locate_out(a.montage, e.out_secs)
-	covered := index >= 0 && montage.part_covered(a.montage.parts[index], services_segments(a))
-	if ep.video_ok && ep.has_frame && covered {
+	if key, _, shown := editor_video_image(a); shown {
 		layer_push(a, box)
 		_ = render.push_layer(&a.list, box, radius)
-		_ = render.push_image(&a.list, {rect = box, uv = {0, 0, 1, 1}, key = EDITOR_VIDEO_KEY})
+		_ = render.push_image(&a.list, {rect = box, uv = {0, 0, 1, 1}, key = key})
 		layer_pop(a)
 	}
 	stroke(a, box, pal.border, radius, 1)
 	layer_push(a, box)
 	defer layer_pop(a)
+	index, _ := montage.locate_out(a.montage, e.out_secs)
 	if ep.video_failed {
 		text(a, box, "Preview unavailable", .Body, pal.muted, .Center)
-	} else if index >= 0 && !covered {
+	} else if index >= 0 && !montage.part_covered(a.montage.parts[index], services_segments(a)) {
 		text(a, box, "Footage pruned", .Strong, pal.warning, .Center)
 	}
 }
 
-// Makes the video players on first use: software decoding on WARP or a device without video support, and no
-// sound on the headless platform. Without the first player there is no preview; a ring short of players
-// still plays, prerolling fewer parts.
+// The options of the preview's players, which play up to EDITOR_VOLUME_MAX.
+@(private = "file")
+editor_player_options :: proc(a: ^App, kind: mpv.Player_Kind) -> mpv.Player_Options {
+	options := playback_options(a, kind)
+	options.volume_max = EDITOR_VOLUME_MAX
+	return options
+}
+
+// Makes the video players on first use. Without the first player there is no preview; a ring short of
+// players still plays, prerolling fewer parts.
 @(private = "file")
 editor_player_ensure :: proc(a: ^App) {
 	ep := &a.editor.player
 	if ep.video_ok || ep.video_failed || a.device == nil {return}
+	ep.target.key, ep.warm.key = EDITOR_VIDEO_KEY, EDITOR_WARM_KEY
 	native, _ := render.device_native_handles(a.device)
+	options := editor_player_options(a, .Render)
 	for &s, i in ep.slots {
-		err := mpv.player_create(&s.player, native, host.waker_platform(&a.desktop), editor_player_options(a))
-		if err != .None {
+		if err := mpv.player_create(&s.player, native, host.waker_platform(&a.desktop), options); err != .None {
 			log.errorf("making Editor preview player %d failed: %v", i + 1, err)
 			if i == 0 {
 				ep.video_failed = true
@@ -501,60 +466,40 @@ editor_player_ensure :: proc(a: ^App) {
 			continue
 		}
 		s.ok = true
-		editor_pause_async(&s.player, true)
+		mpv.player_set_pause(&s.player, true)
 	}
 	ep.video_ok = true
 }
 
-@(private = "file")
-editor_player_options :: proc(a: ^App) -> mpv.Player_Options {
-	options := mpv.Player_Options {
-		shader_cache_dir = a.paths.shader_cache_dir,
-	}
-	video_decode := a.device != nil && .Video in a.device_options && render.device_driver(a.device) != .Warp
-	options.hwdec = "d3d11va" if video_decode else "no"
-	when platform.HEADLESS {options.ao = "null"}
-	return options
-}
-
-// Every part's edit list and ranges this poll, indexed like Montage.parts, in the temp allocator.
+// Every part's edit list this poll, indexed like Montage.parts, in the temp allocator.
 @(private = "file")
 editor_part_sources :: proc(a: ^App) -> []Editor_Source {
 	m := a.montage
 	segments := services_segments(a)
-	sources := make([]Editor_Source, len(m.parts), context.temp_allocator)
-	edl := make([][dynamic]mpv.Edl_Part, len(m.parts), context.temp_allocator)
-	for i in 0 ..< len(m.parts) {
-		sources[i].ranges = make([dynamic]Editor_Range, context.temp_allocator)
-		edl[i] = make([dynamic]mpv.Edl_Part, context.temp_allocator)
-	}
+	parts := make([][dynamic]Buffer_Part, len(m.parts), context.temp_allocator)
+	for &list in parts {list = make([dynamic]Buffer_Part, context.temp_allocator)}
 	for piece in montage.source_ranges(m, segments, context.temp_allocator) {
-		part := m.parts[piece.part]
-		// The piece's start inside the part comes from its segment's start time, so gaps between segments
-		// inside a part keep the output mapping exact.
-		from_ms := part.start_ms
+		// The piece's start comes from its segment's start time, so gaps between segments inside a part keep
+		// the output mapping exact.
+		start_ms := m.parts[piece.part].start_ms
 		for segment in segments {
 			if segment.path == piece.path {
-				from_ms = segment.start_ms + i64(math.round(piece.start_secs * 1000))
+				start_ms = segment.start_ms + i64(math.round(piece.start_secs * 1000))
 				break
 			}
 		}
-		source := &sources[piece.part]
-		edl_start: f64
-		if n := len(source.ranges); n > 0 {edl_start = source.ranges[n - 1].edl_start + source.ranges[n - 1].length}
-		append(
-			&source.ranges,
-			Editor_Range {
-				edl_start = edl_start,
-				part_offset = max(f64(from_ms - part.start_ms) / 1000, 0),
-				length = piece.length_secs,
-			},
-		)
-		piece_edl := mpv.Edl_Part{path = piece.path, start = piece.start_secs, length = piece.length_secs}
-		append(&edl[piece.part], piece_edl)
+		part := Buffer_Part {
+			path      = piece.path,
+			start_ms  = start_ms,
+			file_secs = piece.start_secs,
+			length    = piece.length_secs,
+		}
+		append(&parts[piece.part], part)
 	}
+	sources := make([]Editor_Source, len(m.parts), context.temp_allocator)
 	for &source, i in sources {
-		if len(edl[i]) > 0 {source.url = mpv.edl_url(edl[i][:], context.temp_allocator)}
+		source.parts = parts[i][:]
+		if len(source.parts) > 0 {source.url = buffer_edl_url(source.parts)}
 	}
 	return sources
 }
@@ -576,7 +521,7 @@ editor_player_sync_source :: proc(a: ^App, sources: []Editor_Source) {
 		grown := s.part < len(sources) && sources[s.part].url != ""
 		if active && grown && !parts_changed && ep.want_play && !s.player.state.eof {continue}
 		s.held, s.resume = false, false
-		editor_pause_async(&s.player, true)
+		mpv.player_set_pause(&s.player, true)
 		if active {ep.has_active = false}
 	}
 	if parts_changed || !ep.has_active {editor_show_playhead(a, sources)}
@@ -591,23 +536,11 @@ editor_show_playhead :: proc(a: ^App, sources: []Editor_Source) {
 	editor_seek(a, a.editor.out_secs, true)
 }
 
-// Finishes a slot's load and seek, and starts it once it is ready when it is to resume.
+// Starts a slot that is to resume once its load or seek is done.
 @(private = "file")
-editor_slot_track :: proc(a: ^App, s: ^Editor_Slot) {
-	st := &s.player.state
-	if s.awaiting_load {
-		if !st.loaded {return}
-		if st.path != s.url && a.now_ms - s.load_ms < EDITOR_LOAD_TIMEOUT_MS {return}
-		s.awaiting_load = false
-		if s.load_at > 0.0005 {editor_slot_seek(a, s, s.load_at, true)}
-	}
-	if s.seek_pending {
-		done := !st.seeking && abs(st.time_pos - s.seek_to) < 0.3
-		if !done && a.now_ms - s.seek_ms < EDITOR_SEEK_TIMEOUT_MS {return}
-		s.seek_pending = false
-	}
-	if s.resume && st.restarted {
-		editor_pause_async(&s.player, false)
+editor_slot_track :: proc(s: ^Editor_Slot) {
+	if s.resume && s.player.state.loaded && !mpv.player_busy(&s.player) {
+		mpv.player_set_pause(&s.player, false)
 		s.resume = false
 	}
 }
@@ -626,14 +559,14 @@ editor_player_track :: proc(a: ^App, sources: []Editor_Source) {
 		// A frame step is under way: follow where it lands until it settles.
 		if a.now_ms - ep.step_ms > EDITOR_STEP_SETTLE_MS {
 			ep.step_ms = 0
-		} else if ready && !st.seeking {
+		} else if ready {
 			e.out_secs = editor_slot_out(a, s, st.time_pos)
 		}
 		return
 	}
 	if !ep.want_play || ep.scrubbing || !ready || s.resume || s.part >= len(a.montage.parts) {return}
 	e.out_secs = editor_slot_out(a, s, st.time_pos)
-	if !st.eof && editor_slot_end(s) - st.time_pos > EDITOR_HANDOVER_SECS {return}
+	if !st.eof && buffer_parts_total(s.parts[:]) - st.time_pos > EDITOR_HANDOVER_SECS {return}
 	next := editor_next_covered(sources, s.part)
 	if next < 0 {
 		editor_set_playing(a, false)
@@ -664,15 +597,13 @@ editor_preroll :: proc(a: ^App, sources: []Editor_Source) {
 		for &s, i in ep.slots {
 			if !s.ok || !s.held || s.part != part || i == ep.active {continue}
 			held = true
-			if s.awaiting_load {break}
-			at := s.seek_to if s.seek_pending else s.player.state.time_pos
-			if abs(at) > EDITOR_AT_TOLERANCE {editor_slot_seek(a, &s, 0, true)}
+			if abs(editor_slot_at(&s)) > EDITOR_AT_TOLERANCE {editor_slot_seek(&s, 0, true)}
 			break
 		}
 		if held {continue}
 		victim := editor_slot_victim(a, window[:count])
 		if victim < 0 {return}
-		editor_slot_load(a, &ep.slots[victim], part, sources[part], 0)
+		editor_slot_load(&ep.slots[victim], part, sources[part], 0)
 	}
 }
 
@@ -692,32 +623,23 @@ editor_activate :: proc(a: ^App, sources: []Editor_Source, part: int, local: f64
 	if index < 0 {
 		index = editor_slot_victim(a, []int{part})
 		if index < 0 {return}
-		editor_slot_load(a, &ep.slots[index], part, sources[part], local)
-	} else {
-		s := &ep.slots[index]
-		at := s.player.state.time_pos
-		if s.awaiting_load {
-			at = s.load_at
-		} else if s.seek_pending {
-			at = s.seek_to
-		}
-		if abs(at - local) > EDITOR_AT_TOLERANCE {editor_slot_seek(a, s, local, exact)}
+		editor_slot_load(&ep.slots[index], part, sources[part], local)
+	} else if s := &ep.slots[index]; abs(editor_slot_at(s) - local) > EDITOR_AT_TOLERANCE {
+		editor_slot_seek(s, local, exact)
 	}
 	if ep.has_active && ep.active != index {
 		old := &ep.slots[ep.active]
-		editor_pause_async(&old.player, true)
+		mpv.player_set_pause(&old.player, true)
 		old.resume = false
-		// The new player has not drawn into the preview texture yet, so its next render must draw even
-		// without a new frame due.
-		ep.slots[index].player.target = nil
+		mpv.player_retarget(&ep.slots[index].player)
 	}
 	ep.active, ep.has_active = index, true
 	s := &ep.slots[index]
 	if play && editor_slot_ready(s) {
-		editor_pause_async(&s.player, false)
+		mpv.player_set_pause(&s.player, false)
 		s.resume = false
 	} else {
-		editor_pause_async(&s.player, true)
+		mpv.player_set_pause(&s.player, true)
 		s.resume = play
 	}
 }
@@ -745,81 +667,55 @@ editor_slot_victim :: proc(a: ^App, keep: []int) -> int {
 }
 
 @(private = "file")
-editor_slot_load :: proc(a: ^App, s: ^Editor_Slot, part: int, source: Editor_Source, at: f64) {
+editor_slot_load :: proc(s: ^Editor_Slot, part: int, source: Editor_Source, at: f64) {
 	delete(s.url)
 	s.url = strings.clone(source.url)
-	clear(&s.ranges)
-	append(&s.ranges, ..source.ranges[:])
-	s.held, s.part = true, part
-	s.applied, s.seek_pending, s.resume = {}, false, false
-	// Loading happens paused, so the part shows its first frame at once and plays only when it takes over.
-	editor_pause_async(&s.player, true)
-	mpv.player_load(&s.player, s.url)
-	s.awaiting_load, s.load_ms, s.load_at = true, a.now_ms, at
+	buffer_parts_take(&s.parts, source.parts)
+	s.held, s.part, s.at, s.resume = true, part, at, false
+	// Loading happens paused, so the part shows its frame at once and plays only when it takes over.
+	mpv.player_set_pause(&s.player, true)
+	mpv.player_load(&s.player, s.url, at)
 }
 
 @(private = "file")
-editor_slot_seek :: proc(a: ^App, s: ^Editor_Slot, at: f64, exact: bool) {
-	if s.awaiting_load {
-		s.load_at = at
-		return
-	}
+editor_slot_seek :: proc(s: ^Editor_Slot, at: f64, exact: bool) {
 	mpv.player_seek(&s.player, at, exact)
-	s.seek_pending, s.seek_to, s.seek_ms = true, at, a.now_ms
+	s.at = at
 }
 
-// Pauses or resumes a video player without waiting for mpv's core: a playing player's core is busy decoding,
-// and setting the property synchronously blocked the UI thread for tens of milliseconds at every cut.
+// Where in its edit list the slot's player is, or is headed while a load or seek is on its way.
 @(private = "file")
-editor_pause_async :: proc(p: ^mpv.Player, paused: bool) {
-	mpv.player_command(p, "set", "pause", "yes" if paused else "no")
+editor_slot_at :: proc(s: ^Editor_Slot) -> f64 {
+	if mpv.player_busy(&s.player) {return s.at}
+	return s.player.state.time_pos
 }
 
-// Whether the slot shows the decoded frame at its position: loaded, not seeking.
+// Whether the slot shows the decoded frame at its position: loaded, nothing on its way.
 @(private = "file")
 editor_slot_ready :: proc(s: ^Editor_Slot) -> bool {
-	return s.ok && s.held && !s.awaiting_load && !s.seek_pending && s.player.state.restarted
-}
-
-// The length of the slot's edit list.
-@(private = "file")
-editor_slot_end :: proc(s: ^Editor_Slot) -> f64 {
-	if len(s.ranges) == 0 {return 0}
-	last := s.ranges[len(s.ranges) - 1]
-	return last.edl_start + last.length
+	return s.ok && s.held && s.player.state.loaded && !mpv.player_busy(&s.player)
 }
 
 // Maps a position in a slot's edit list onto output time.
 @(private = "file")
 editor_slot_out :: proc(a: ^App, s: ^Editor_Slot, t: f64) -> f64 {
 	if s.part >= len(a.montage.parts) {return a.editor.out_secs}
-	part := a.montage.parts[s.part]
-	for r, i in s.ranges {
-		if t >= r.edl_start + r.length && i < len(s.ranges) - 1 {continue}
-		offset := r.part_offset + clamp(t - r.edl_start, 0, r.length)
-		return montage.out_of_part(a.montage, s.part) + offset / montage.part_speed(part)
-	}
-	return montage.out_of_part(a.montage, s.part)
+	return editor_part_out(a, s.part, s.parts[:], t)
+}
+
+// Maps `t` seconds into the edit list `parts` of montage part `part` onto output time.
+@(private = "file")
+editor_part_out :: proc(a: ^App, part: int, parts: []Buffer_Part, t: f64) -> f64 {
+	start := montage.out_of_part(a.montage, part)
+	if len(parts) == 0 {return start}
+	p := a.montage.parts[part]
+	return start + f64(buffer_parts_ms(parts, t) - p.start_ms) / 1000 / montage.part_speed(p)
 }
 
 // The output time at which a covered part's footage starts.
 @(private = "file")
 editor_part_start_out :: proc(a: ^App, sources: []Editor_Source, part: int) -> f64 {
-	start := montage.out_of_part(a.montage, part)
-	if len(sources[part].ranges) == 0 {return start}
-	return start + sources[part].ranges[0].part_offset / montage.part_speed(a.montage.parts[part])
-}
-
-// Maps `offset` source seconds into a part onto its edit list; an offset in a gap between its segments maps
-// to the start of the footage after the gap.
-@(private = "file")
-editor_part_local :: proc(ranges: []Editor_Range, offset: f64) -> f64 {
-	for r in ranges {
-		if offset < r.part_offset + r.length {return r.edl_start + max(offset - r.part_offset, 0)}
-	}
-	if len(ranges) == 0 {return 0}
-	last := ranges[len(ranges) - 1]
-	return last.edl_start + last.length
+	return editor_part_out(a, part, sources[part].parts, 0)
 }
 
 @(private = "file")
@@ -839,33 +735,23 @@ editor_previous_covered :: proc(sources: []Editor_Source, part: int) -> int {
 }
 
 // Sends every held player the speed, mute flag and volume of its part (the Clip Audio volume times the part's
-// and the master volume; muted with the part or the Clip Audio track) when they differ from what it last got,
-// so a prerolled part already plays at its own settings when it takes over. Like pausing, the settings go
-// without waiting for mpv's core, which is busy while a player loads or plays.
+// and the master volume; muted with the part or the Clip Audio track), so a prerolled part already plays at
+// its own settings when it takes over. The players send only what changed.
 @(private = "file")
 editor_player_apply :: proc(a: ^App) {
 	ep := &a.editor.player
 	for &s in ep.slots {
 		if !s.ok || !s.held || s.part >= len(a.montage.parts) {continue}
 		part := a.montage.parts[s.part]
-		want := Editor_Applied {
-			valid  = true,
-			speed  = montage.part_speed(part),
-			volume = clamp(a.montage.clip_volume * part.volume * 100 * editor_master_gain(a), 0, EDITOR_VOLUME_MAX),
-			muted  = part.muted || a.montage.clip_muted,
-		}
-		if s.applied == want {continue}
-		if !s.applied.valid || s.applied.speed != want.speed {
-			mpv.player_command(&s.player, "set", "speed", fmt.tprintf("%.4f", want.speed))
-		}
-		if !s.applied.valid || s.applied.volume != want.volume {
-			mpv.player_command(&s.player, "set", "volume", fmt.tprintf("%.2f", want.volume))
-		}
-		if !s.applied.valid || s.applied.muted != want.muted {
-			mpv.player_command(&s.player, "set", "mute", "yes" if want.muted else "no")
-		}
-		s.applied = want
+		mpv.player_set_speed(&s.player, montage.part_speed(part))
+		mpv.player_set_volume(&s.player, a.montage.clip_volume * part.volume * 100 * editor_master_gain(a))
+		mpv.player_set_mute(&s.player, part.muted || a.montage.clip_muted)
 	}
+}
+
+// The factor the preview's volumes are multiplied by: 0 when muted.
+editor_master_gain :: proc(a: ^App) -> f64 {
+	return volume_gain(editor_master_setting(a))
 }
 
 // Whether the active player is really playing: wanted, loaded, not seeking, not waiting to resume.
@@ -895,46 +781,27 @@ editor_audio_sync :: proc(a: ^App) {
 		au := editor_audio_find(ep, track.id)
 		path, file_secs, volume, play, held := editor_audio_hold(a, track)
 		if !held {
-			if au != nil {editor_audio_pause(au, true)}
+			if au != nil && au.ok {mpv.player_set_pause(&au.player, true)}
 			continue
 		}
 		if au == nil {au = editor_audio_make(a, track.id)}
 		if !au.ok {continue}
+		p := &au.player
 		if au.url != path {
 			delete(au.url)
 			au.url = strings.clone(path)
-			mpv.player_load(&au.player, au.url)
-			au.loading, au.load_ms, au.seek_ms, au.volume = true, a.now_ms, 0, -1
+			mpv.player_load(p, au.url, file_secs)
+			au.seek_ms = 0
 		}
-		if abs(au.volume - volume) > EDITOR_AUDIO_VOLUME_STEP {editor_audio_set_volume(au, volume)}
-		editor_audio_pause(au, !(play && running))
-		st := &au.player.state
-		// A load mpv has not confirmed is taken as done after EDITOR_LOAD_TIMEOUT_MS, as the video players'
-		// are.
-		if au.loading {
-			if !st.loaded {continue}
-			if !editor_same_path(st.path, au.url) && a.now_ms - au.load_ms < EDITOR_LOAD_TIMEOUT_MS {continue}
-			au.loading = false
-		}
-		if st.seeking {continue}
-		if abs(st.time_pos - file_secs) > EDITOR_AUDIO_DRIFT && a.now_ms - au.seek_ms >= EDITOR_AUDIO_SEEK_GAP_MS {
-			mpv.player_seek(&au.player, file_secs, true)
+		if abs(p.sent.volume - volume) > EDITOR_AUDIO_VOLUME_STEP {mpv.player_set_volume(p, volume)}
+		mpv.player_set_pause(p, !(play && running))
+		if !p.state.loaded || mpv.player_busy(p) {continue}
+		drifted := abs(p.state.time_pos - file_secs) > EDITOR_AUDIO_DRIFT
+		if drifted && a.now_ms - au.seek_ms >= EDITOR_AUDIO_SEEK_GAP_MS {
+			mpv.player_seek(p, file_secs, true)
 			au.seek_ms = a.now_ms
 		}
 	}
-}
-
-// Whether two Windows paths name the same file as mpv reports it, which turns forward slashes back.
-@(private = "file")
-editor_same_path :: proc(a, b: string) -> bool {
-	if len(a) != len(b) {return false}
-	for i in 0 ..< len(a) {
-		x, y := a[i], b[i]
-		if x == '/' {x = '\\'}
-		if y == '/' {y = '\\'}
-		if x != y {return false}
-	}
-	return true
 }
 
 // What an audio track's player is to hold at the playhead: the file of the clip under it, at the position the
@@ -965,7 +832,7 @@ editor_audio_hold :: proc(
 		return
 	}
 	gain := montage.audio_fade_gain(clip, out if play else clip.at_secs)
-	volume = clamp(clip.volume * track.volume * gain * 100 * editor_master_gain(a), 0, EDITOR_VOLUME_MAX)
+	volume = clip.volume * track.volume * gain * 100 * editor_master_gain(a)
 	return clip.source.path, file_secs, volume, play, true
 }
 
@@ -976,7 +843,6 @@ editor_audio_player :: proc(a: ^App, track_id: u64) -> ^mpv.Player {
 	return &au.player
 }
 
-// The entry of the audio track with id `track_id`, or nil while it has none.
 @(private = "file")
 editor_audio_find :: proc(ep: ^Editor_Player, track_id: u64) -> ^Editor_Audio {
 	for au in ep.audio {
@@ -985,47 +851,28 @@ editor_audio_find :: proc(ep: ^Editor_Player, track_id: u64) -> ^Editor_Audio {
 	return nil
 }
 
-// Adds the entry of the audio track with id `track_id` and makes its player, paused, with no device and no
-// sound on the headless platform. When the player cannot be made, the entry stays without one.
+// Adds the entry of the audio track with id `track_id` and makes its player, paused. When the player cannot
+// be made, the entry stays without one.
 @(private = "file")
 editor_audio_make :: proc(a: ^App, track_id: u64) -> ^Editor_Audio {
 	au := new(Editor_Audio)
 	au.track_id = track_id
 	append(&a.editor.player.audio, au)
-	options: mpv.Player_Options
-	when platform.HEADLESS {options.ao = "null"}
+	options := editor_player_options(a, .Audio)
 	if err := mpv.player_create(&au.player, nil, host.waker_platform(&a.desktop), options); err != .None {
 		log.errorf("making the player of audio track %d failed: %v", track_id, err)
 		return au
 	}
 	au.ok = true
 	mpv.player_set_pause(&au.player, true)
-	au.paused = true
 	return au
 }
 
-// Destroys an entry's player and frees the entry.
 @(private = "file")
 editor_audio_free :: proc(au: ^Editor_Audio) {
 	if au.ok {mpv.player_destroy(&au.player)}
 	delete(au.url)
 	free(au)
-}
-
-// Pauses or resumes an audio track's player, when that changes what it last got.
-@(private = "file")
-editor_audio_pause :: proc(au: ^Editor_Audio, paused: bool) {
-	if !au.ok || au.paused == paused {return}
-	mpv.player_set_pause(&au.player, paused)
-	au.paused = paused
-}
-
-// Sends an audio track's player its volume without waiting for mpv's core, past player_set_volume's limit
-// up to EDITOR_VOLUME_MAX.
-@(private = "file")
-editor_audio_set_volume :: proc(au: ^Editor_Audio, volume: f64) {
-	mpv.player_command(&au.player, "set", "volume", fmt.tprintf("%.2f", volume))
-	au.volume = volume
 }
 
 // A hash of everything about the parts that the players and the output mapping depend on, in order.

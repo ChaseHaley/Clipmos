@@ -384,8 +384,9 @@ app_tick :: proc(a: ^App, wait_frames := false) {
 	for learned in waveform_poll(a) {montage_learn_file_secs(a, learned.path, learned.secs)}
 	viewer_poll(a)
 	thumbnail_poll(a)
-	editor_poll(a)
 	library_poll(a)
+	editor_sync(a)
+	editor_poll(a)
 	history_poll(a)
 	tray_sync(a, now)
 	_, settle_error := host.surface_settle(&a.surface, a.device, platform.window_sizing(&a.desktop, a.window))
@@ -458,7 +459,8 @@ app_surface_ready :: proc(a: ^App) -> bool {
 }
 
 // Makes the graphics device and everything on it again after the GPU was reset or removed. The players let
-// go of the old device first and remake their targets lazily. Without a device nothing can draw, so Clipmos
+// go of the old device first and remake their targets lazily; the thumbnail's player has no device, and its
+// picture is uploaded again once the new device lacks it. Without a device nothing can draw, so Clipmos
 // stops.
 app_recover :: proc(a: ^App) {
 	log.warn("the graphics device was lost; recreating it")
@@ -664,7 +666,8 @@ app_build_windowed :: proc(a: ^App, full: Rect) -> (toast_area: Rect) {
 		glass_island(a, l.right_lists)
 		right_rail_montage(a, l.right_montage)
 		right_rail_lists(a, l.right_lists)
-		event_ribbon_draw(a, a.viewer.box, a.viewer.box.y + a.viewer.box.height)
+		box := viewer_box(a)
+		event_ribbon_draw(a, box, box.y + box.height)
 		return event_ribbon_toast_area(a, l.video)
 	case .Editor:
 		return editor_draw(a, l.body)
