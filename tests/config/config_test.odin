@@ -4,6 +4,7 @@ import "core:os"
 import "core:strings"
 import "core:testing"
 import "clipmos:config"
+import "clipmos:events"
 import "clipmos:obs"
 
 // Every test works in a temporary folder of its own: its data folder and videos root sit inside it, so no
@@ -197,8 +198,8 @@ test_save_load_round_trip :: proc(t: ^testing.T) {
 	c.frame_hold_speed_pct = 50
 	c.auto_clip_bounds = false
 	c.fullscreen_dock_pinned = true
-	append(&c.hidden_event_categories, strings.clone("deaths"), strings.clone("rounds"))
-	append(&c.jump_skipped_event_categories, strings.clone("deaths"), strings.clone("bomb"))
+	c.hidden_event_categories = {.Deaths, .Rounds}
+	c.jump_skipped_event_categories = {.Deaths, .Bomb}
 	c.appearance_style = .Opaque
 	c.glass_accent = .Aurora
 	c.ambient_brightness = 10
@@ -452,6 +453,29 @@ test_watched_games_trimmed_and_fallback :: proc(t: ^testing.T) {
 	}
 }
 
+// Category names are trimmed and unknown ones ignored; a name that is not a string rejects the file.
+@(test)
+test_event_categories_load :: proc(t: ^testing.T) {
+	f, ok := fixture_make(t)
+	if !ok {
+		return
+	}
+	defer fixture_destroy(&f)
+	text := `{"hidden_event_categories": [" bomb ", "nonsense", "kills"], "jump_skipped_event_categories": [1]}`
+	if !write_config_file(t, f, text) {
+		return
+	}
+	c := config.config_load(f.paths)
+	defer config.config_destroy(&c)
+	testing.expect_value(t, c.hidden_event_categories, events.Hidden{})
+	if !write_config_file(t, f, `{"hidden_event_categories": [" bomb ", "nonsense", "kills"]}`) {
+		return
+	}
+	loaded := config.config_load(f.paths)
+	defer config.config_destroy(&loaded)
+	testing.expect_value(t, loaded.hidden_event_categories, events.Hidden{.Kills, .Bomb})
+}
+
 @(test)
 test_clamp_watched_games_in_memory :: proc(t: ^testing.T) {
 	p := config.paths_at(`C:\data`, `C:\videos`)
@@ -531,8 +555,8 @@ test_clone_is_deep :: proc(t: ^testing.T) {
 	testing.expect(t, raw_data(copied.watched_games[0]) != raw_data(c.watched_games[0]), "a game is shared")
 }
 
-// A typed number is rounded and clamped, an empty or invalid one keeps the current value (E15), and a path
-// is trimmed.
+// A typed number is rounded and clamped, an empty or invalid one keeps the current value (E15), a path is
+// trimmed, and names are edited as comma-separated text.
 @(test)
 test_setting_parse :: proc(t: ^testing.T) {
 	p := config.paths_at(`C:\data`, `C:\videos`)
@@ -560,6 +584,10 @@ test_setting_parse :: proc(t: ^testing.T) {
 	testing.expect_value(t, c.buffer_dir, `D:\rec`)
 	config.setting_parse(&c, .Obs_Password, " secret ", &current)
 	testing.expect_value(t, c.obs_password, " secret ")
+	config.setting_parse(&c, .Watched_Games, " cs2.exe,, valorant.exe ,", &current)
+	games := config.setting_text(&c, .Watched_Games)
+	defer delete(games)
+	testing.expect_value(t, games, "cs2.exe, valorant.exe")
 }
 
 @(test)
@@ -573,6 +601,7 @@ test_saved_json_layout :: proc(t: ^testing.T) {
 	c := config.config_default(f.paths)
 	defer config.config_destroy(&c)
 	append(&c.watched_games, strings.clone("valorant.exe"))
+	c.hidden_event_categories = {.Rounds, .Kills}
 	message, saved := config.config_save(c, f.paths)
 	if !testing.expectf(t, saved, "save failed: %s", message) {
 		return
@@ -617,7 +646,10 @@ test_saved_json_layout :: proc(t: ^testing.T) {
 			`  "frame_hold_speed_pct": 25,`, "\n",
 			`  "auto_clip_bounds": true,`, "\n",
 			`  "fullscreen_dock_pinned": false,`, "\n",
-			`  "hidden_event_categories": [],`, "\n",
+			`  "hidden_event_categories": [`, "\n",
+			`    "kills",`, "\n",
+			`    "rounds"`, "\n",
+			`  ],`, "\n",
 			`  "jump_skipped_event_categories": [],`, "\n",
 			`  "appearance_style": "glassy",`, "\n",
 			`  "glass_accent": "vibrancy",`, "\n",

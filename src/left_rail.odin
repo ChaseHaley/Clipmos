@@ -60,11 +60,8 @@ left_rail_init :: proc(a: ^App) {
 	a.left_rail.current_session = -1
 }
 
-// Frees the session marks, which a.buf owns, and the sessions a question asks to delete.
+// Frees the sessions a question asks to delete.
 left_rail_destroy :: proc(a: ^App) {
-	sessions_unmark_all(a)
-	delete(a.buf.marked_sessions)
-	a.buf.marked_sessions = nil
 	left_rail_delete_ids_free(&a.left_rail)
 }
 
@@ -110,7 +107,7 @@ left_rail_head :: proc(a: ^App, head: Rect) {
 	_ = cut_right(&inner, dp(a, 2))
 	clear_r := rect_square(cut_right(&inner, icon), icon)
 	caption := "Sessions"
-	if n := len(a.buf.marked_sessions); n > 0 {caption = fmt.tprintf("Sessions · %d marked", n)}
+	if n := len(sessions_marked(a)); n > 0 {caption = fmt.tprintf("Sessions · %d marked", n)}
 	text(a, inner, caption, .Caption, pal.muted)
 
 	can_clear := len(services_segments(a)) > 0 || len(a.event_store.events) > 0
@@ -161,7 +158,7 @@ left_rail_body :: proc(a: ^App, body: Rect) {
 	current := sessions_current(a)
 	reveal := current != a.left_rail.current_session
 	a.left_rail.current_session = current
-	marking := len(a.buf.marked_sessions) > 0
+	marking := len(sessions_marked(a)) > 0
 	for &session, i in a.sessions {
 		y += gap
 		card := Rect{x, y, w, card_h}
@@ -215,8 +212,8 @@ left_rail_body :: proc(a: ^App, body: Rect) {
 		// The trash of a marked card deletes every marked session; any other deletes just its own.
 		ids := []string{session.id}
 		delete_tip := fmt.tprintf(`Delete session "%s"`, session.title)
-		if sessions_is_marked(a, session.id) && len(a.buf.marked_sessions) > 1 {
-			ids = a.buf.marked_sessions[:]
+		if sessions_is_marked(a, session.id) && len(sessions_marked(a)) > 1 {
+			ids = sessions_marked(a)
 			delete_tip = fmt.tprintf("Delete the %d marked sessions", len(ids))
 		}
 		if icon_button(a, id_of("left_rail.session_delete", i), trash, .Trash, delete_tip) {
@@ -256,7 +253,7 @@ left_rail_session_click :: proc(a: ^App, i: int) {
 			sessions_mark(a, a.sessions[k].id, true)
 		}
 	case .Control in a.ui.modifiers:
-		if len(a.buf.marked_sessions) == 0 {
+		if len(sessions_marked(a)) == 0 {
 			if current := sessions_current(a); current >= 0 {
 				sessions_mark(a, a.sessions[current].id, true)
 			}

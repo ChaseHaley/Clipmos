@@ -64,8 +64,8 @@ shortcuts_frame :: proc(a: ^App) {
 // categories neither hidden nor skipped by the jump in Settings, while one the jump keeps shows
 // (events.jump_hidden). Frame scratch.
 jump_events :: proc(a: ^App) -> []events.Event {
-	skipped := events.hidden_from_names(a.config.jump_skipped_event_categories[:])
-	return services_track_events(a, events.jump_hidden(a.buf.hidden_events, skipped))
+	hidden := events.jump_hidden(event_filter_hidden(a), a.config.jump_skipped_event_categories)
+	return track_events(a, hidden)
 }
 
 // Seeks before the next (`dir` 1) or previous (-1) jump event, counted from viewer_event_anchor_ms, so

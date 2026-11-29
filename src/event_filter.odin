@@ -1,12 +1,13 @@
 package main
 
-// The event filter: the categories hidden in a.buf.hidden_events, shared by the timeline markers, the
-// Editor's Clips track and the Events list. The right rail's chips and the topbar's Filter popup show and
-// change the same set, which config.json keeps between runs.
+// The event filter: the categories hidden in the config, shared by the timeline markers, the Editor's
+// Clips track and the Events list, and the event queries that apply it. The right rail's chips and the
+// topbar's Filter popup show and change the same set, which config.json keeps between runs.
 
+import "base:runtime"
 import "core:fmt"
-import "core:strings"
 import "clipmos:events"
+import "clipmos:timeline"
 
 // What each category is called on the chips and in the popup.
 EVENT_CATEGORY_LABELS :: [events.Category]string {
@@ -19,30 +20,22 @@ EVENT_CATEGORY_LABELS :: [events.Category]string {
 	.Bookmarks  = "Bookmarks",
 }
 
-// event_filter_load takes the hidden categories from the config, at start.
-event_filter_load :: proc(a: ^App) {
-	a.buf.hidden_events = events.hidden_from_names(a.config.hidden_event_categories[:])
+// The categories the filter hides.
+event_filter_hidden :: proc(a: ^App) -> events.Hidden {
+	return a.config.hidden_event_categories
 }
 
 // event_filter_set hides exactly `hidden` and saves it in the config shortly after.
 event_filter_set :: proc(a: ^App, hidden: events.Hidden) {
-	if hidden == a.buf.hidden_events {
+	if hidden == a.config.hidden_event_categories {
 		return
 	}
-	a.buf.hidden_events = hidden
-	names := &a.config.hidden_event_categories
-	for name in names {
-		delete(name, names.allocator)
-	}
-	clear(names)
-	for name in events.hidden_to_names(hidden, context.temp_allocator) {
-		append(names, strings.clone(name, names.allocator))
-	}
+	a.config.hidden_event_categories = hidden
 	services_config_changed(a)
 }
 
 event_filter_shows_all :: proc(a: ^App) -> bool {
-	return a.buf.hidden_events == {}
+	return event_filter_hidden(a) == {}
 }
 
 // event_filter_toggle_all hides every category when all show, and otherwise shows them all.
@@ -51,7 +44,7 @@ event_filter_toggle_all :: proc(a: ^App) {
 }
 
 event_filter_toggle :: proc(a: ^App, c: events.Category) {
-	event_filter_set(a, a.buf.hidden_events ~ {c})
+	event_filter_set(a, event_filter_hidden(a) ~ {c})
 }
 
 // event_filter_chip_click is a category chip's click: with everything shown it shows only `c`, as the
@@ -70,7 +63,7 @@ event_filter_button :: proc(a: ^App, r: Rect) {
 	tip := "Filter events"
 	if !event_filter_shows_all(a) {
 		n := len(events.Category)
-		tip = fmt.tprintf("Filter events (%d of %d types shown)", n - card(a.buf.hidden_events), n)
+		tip = fmt.tprintf("Filter events (%d of %d types shown)", n - card(event_filter_hidden(a)), n)
 	}
 	id := id_of(EVENT_FILTER_BUTTON)
 	selected := popup_is_open(a, id) || !event_filter_shows_all(a)
@@ -99,9 +92,52 @@ event_filter_popup_draw :: proc(a: ^App) {
 		event_filter_toggle_all(a)
 	}
 	for c in events.Category {
-		shown := c not_in a.buf.hidden_events
+		shown := c not_in event_filter_hidden(a)
 		if menu_check_row(a, id_of("event_filter.item", int(c)), &rows, labels[c], shown, true) {
 			event_filter_toggle(a, c)
 		}
 	}
+}
+
+/*
+The events the Events list shows (spec-buffer-ui 5.2): visible against the buffer span (E11) and matching
+the filter, oldest first, from every session wherever the playhead is. The slice is allocated with
+`allocator`; its strings borrow from the store.
+*/
+scoped_events :: proc(a: ^App, allocator := context.temp_allocator) -> []events.Event {
+	return events_between(a, event_filter_hidden(a), min(i64), max(i64), allocator)
+}
+
+// The scoped events in the categories `hidden` leaves showing that lie on the timeline's track, oldest
+// first: the markers (with the filter) and the jump keys (jump_events).
+track_events :: proc(a: ^App, hidden: events.Hidden, allocator := context.temp_allocator) -> []events.Event {
+	first, last, ok := timeline.track_span(a.track)
+	if !ok {return nil}
+	return events_between(a, hidden, first, last, allocator)
+}
+
+// The scoped events (scoped_events) in the categories `hidden` leaves showing between `first_ms` and
+// `last_ms`, oldest first. The Buffer timeline's and the Editor's markers both show these.
+events_between :: proc(
+	a: ^App,
+	hidden: events.Hidden,
+	first_ms, last_ms: i64,
+	allocator: runtime.Allocator,
+) -> []events.Event {
+	span := buffer_span(a)
+	all := a.event_store.events[:]
+	// The store is sorted by time; start at the first event in range.
+	first, past := 0, len(all)
+	for first < past {
+		mid := (first + past) / 2
+		if all[mid].timestamp_ms < first_ms {first = mid + 1} else {past = mid}
+	}
+	scoped := make([dynamic]events.Event, allocator)
+	for e in all[first:] {
+		if e.timestamp_ms > last_ms {break}
+		if !events.filter_match(e.kind, hidden) {continue}
+		if !events.event_visible(e, span.oldest_ms, span.newest_ms, span.has_buffer) {continue}
+		append(&scoped, e)
+	}
+	return scoped[:]
 }

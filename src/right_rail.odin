@@ -177,7 +177,7 @@ right_rail_lists :: proc(a: ^App, r: Rect) {
 	}
 	footer := cut_bottom(&area, 2 * dp(a, RAIL_FOOTER_PAD_Y) + dp(a, RAIL_FOOTER_CONTROL))
 
-	scoped := services_scoped_events(a)
+	scoped := scoped_events(a)
 	switch a.buf.sidebar_tab {
 	case .Events:
 		right_rail_events(a, area, scoped)
@@ -218,7 +218,7 @@ right_rail_lists :: proc(a: ^App, r: Rect) {
 		labels := EVENT_CATEGORY_LABELS
 		for c in events.Category {
 			// With everything shown only All is lit; after that the shown categories are.
-			selected := !event_filter_shows_all(a) && c not_in a.buf.hidden_events
+			selected := !event_filter_shows_all(a) && c not_in event_filter_hidden(a)
 			chip := filter_rects[int(c) + 1]
 			if button(a, id_of("right_rail.filter_chip", int(c) + 1), chip, labels[c], .Chip, selected = selected) {
 				event_filter_chip_click(a, c)

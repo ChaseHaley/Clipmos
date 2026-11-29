@@ -527,7 +527,7 @@ TIMELINE_MARKER_ROW :: 0.56
 @(private = "file")
 timeline_draw_markers :: proc(a: ^App, clip: Rect, track: Rect, modal: bool) {
 	tl := &a.timeline
-	scoped := services_track_events(a, a.buf.hidden_events)
+	scoped := track_events(a, event_filter_hidden(a))
 	members := make([dynamic]Timeline_Member, 0, len(scoped), context.temp_allocator)
 	ids := make([dynamic]string, 0, len(scoped), context.temp_allocator)
 	for e in scoped {

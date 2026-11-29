@@ -205,12 +205,15 @@ prune_clear_and_delete_range :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(store.events), 6)
 
 	store.changed = false
+	revision := store.revision
 	events.store_prune_before(&store, 500)
 	testing.expect(t, !store.changed, "pruning nothing must not mark the store changed")
+	testing.expect_value(t, store.revision, revision)
 
 	// Bookmarks are pruned too; the cutoff itself is kept.
 	events.store_prune_before(&store, 2000)
 	testing.expect(t, store.changed)
+	testing.expect(t, store.revision > revision, "pruning did not move the revision")
 	testing.expect_value(t, len(store.events), 4)
 	testing.expect_value(t, store.events[0].timestamp_ms, 2000)
 	for e in store.events {
@@ -234,8 +237,10 @@ prune_clear_and_delete_range :: proc(t: ^testing.T) {
 	}
 
 	store.changed = false
+	revision = store.revision
 	events.store_clear(&store)
 	testing.expect(t, store.changed)
+	testing.expect(t, store.revision > revision, "clearing did not move the revision")
 	testing.expect_value(t, len(store.events), 0)
 }
 

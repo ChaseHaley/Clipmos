@@ -136,7 +136,6 @@ run :: proc(t: ^testing.T, root: string, mode: Delete_Mode) {
 		}
 		events.store_add(&a.event_store, e)
 	}
-	a.services.sessions_dirty = true
 	app.services_refresh(a)
 	have_buffer :: proc(a: ^app.App) -> bool {
 		return app.services_snapshot(a) != nil && len(app.services_snapshot(a).buffer.segments) == SEGMENTS && len(a.sessions) == 3
@@ -183,7 +182,7 @@ delete_sessions :: proc(t: ^testing.T, a: ^app.App, titles: []string) -> bool {
 	}
 	if !testing.expectf(t, len(ids) == len(titles), "sessions %v were not all derived", titles) {return false}
 	app.sessions_delete(a, ids[:])
-	answered :: proc(a: ^app.App) -> bool {return a.services.deletes_pending == 0 && !a.services.sessions_dirty}
+	answered :: proc(a: ^app.App) -> bool {return a.services.deletes_pending == 0 && !app.sessions_stale(a)}
 	if !testing.expectf(t, pump(a, 4000, answered), "the recorder never answered deleting %v", titles) {
 		return false
 	}

@@ -16,6 +16,8 @@ Store :: struct {
 	events:    [dynamic]Event,
 	// Set by every change, cleared by a successful store_save; the UI saves (debounced) while it is set.
 	changed:   bool,
+	// Bumped by every change and never cleared, so what is derived from the events can tell it is stale.
+	revision:  u64,
 	// events.json; set by store_load, owned by the store.
 	path:      string,
 	// The kept sessions' [start_ms, end_ms) spans (store_set_kept): their events survive pruning, Clear
@@ -106,7 +108,7 @@ store_save :: proc(s: ^Store) -> bool {
 // caller keeps owning e.
 store_add :: proc(s: ^Store, e: Event) {
 	allocator := store_allocator(s)
-	s.changed = true
+	mark_changed(s)
 	for &old, i in s.events {
 		if old.id != e.id {continue}
 		in_place := old.timestamp_ms == e.timestamp_ms
@@ -137,7 +139,7 @@ store_add_bookmark :: proc(s: ^Store, timestamp_ms: i64, label: string, map_name
 	}
 	insert_sorted(s, e)
 	enforce_cap(s)
-	s.changed = true
+	mark_changed(s)
 }
 
 // Removes every event before ms (bookmarks too) outside the kept spans; called with the oldest rolling
@@ -151,7 +153,7 @@ store_prune_before :: proc(s: ^Store, ms: i64) {
 // the file is rewritten.
 store_clear :: proc(s: ^Store) {
 	remove_where(s, .Unkept, 0, 0)
-	s.changed = true
+	mark_changed(s)
 }
 
 // Removes every event with start_ms <= timestamp_ms < end_ms; called by Delete Session with the block's
@@ -222,6 +224,12 @@ store_allocator :: proc(s: ^Store) -> runtime.Allocator {
 		s.allocator = context.allocator
 	}
 	return s.allocator
+}
+
+@(private)
+mark_changed :: proc(s: ^Store) {
+	s.changed = true
+	s.revision += 1
 }
 
 // Inserts e, whose strings the store now owns, after every event with a timestamp <= e's.
@@ -301,7 +309,7 @@ remove_where :: proc(s: ^Store, removal: Removal, start_ms, end_ms: i64) {
 	}
 	if n != len(s.events) {
 		resize(&s.events, n)
-		s.changed = true
+		mark_changed(s)
 	}
 }
 

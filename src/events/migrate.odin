@@ -68,7 +68,7 @@ store_migrate_kills :: proc(s: ^Store, window_ms: i64) {
 		n += 1
 	}
 	resize(&s.events, n)
-	s.changed = true
+	mark_changed(s)
 }
 
 // The old kill events of one chain, as store_migrate_kills gathers them.
