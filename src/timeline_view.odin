@@ -227,15 +227,15 @@ event_color :: proc(a: ^App, k: events.Kind) -> [4]f32 {
 	case .Multikill_4k:
 		return pal.danger
 	case .Multikill_3k:
-		return timeline_mix(pal.event_accent, pal.danger, 0.5)
+		return color_mix(pal.event_accent, pal.danger, 0.5)
 	case .Multikill_2k:
 		return pal.event_accent
 	case .Knife_Kill, .Zeus_Kill, .Blind_Kill, .Smoke_Kill, .Low_Hp_Clutch, .High_Dmg:
-		return timeline_mix(pal.info, pal.event_accent, 0.5)
+		return color_mix(pal.info, pal.event_accent, 0.5)
 	case .Headshot, .Kill:
 		return pal.info
 	case .Bomb_Planted, .Bomb_Exploded:
-		return timeline_mix(pal.warning, pal.danger, 0.5)
+		return color_mix(pal.warning, pal.danger, 0.5)
 	case .Bomb_Defused:
 		return pal.success
 	case .Round_Start, .Round_End, .Death, .Session_Change:
@@ -847,7 +847,7 @@ timeline_draw_marker :: proc(a: ^App, m: Timeline_Marker) {
 	if m.tier == .Ace {
 		glow(a, m.rect, color, radius, dp(a, 6))
 	}
-	fill(a, m.rect, timeline_mix(pal.surface_raised, color, 0.28), radius)
+	fill(a, m.rect, color_mix(pal.surface_raised, color, 0.28), radius)
 	edge := color
 	edge.a = 0.85
 	stroke(a, m.rect, edge, radius, 1)
@@ -866,7 +866,7 @@ timeline_draw_marker :: proc(a: ^App, m: Timeline_Marker) {
 		badge_w := timeline_badge_width(a) - dp(a, 2)
 		badge_r := Rect{m.rect.x + m.rect.width - pad / 2 - badge_w, m.rect.y + dp(a, 3), badge_w, 0}
 		badge_r.height = m.rect.height - dp(a, 6)
-		fill(a, badge_r, timeline_mix(pal.surface, color, 0.15), ui.pill_radius(badge_r))
+		fill(a, badge_r, color_mix(pal.surface, color, 0.15), ui.pill_radius(badge_r))
 		count := fmt.tprintf("+%d", m.more) if m.more < 99 else "+99"
 		text(a, badge_r, count, .Tiny, pal.text, .Center)
 		body.width = badge_r.x - body.x
@@ -908,7 +908,7 @@ timeline_draw_playhead :: proc(a: ^App, clip: Rect, track: Rect) {
 // share it.
 playhead_draw :: proc(a: ^App, x, top, bottom: f32) {
 	pal := palette(a)
-	fill(a, {math.round(x) - 0.5, top, 1, bottom - top}, rail_alpha(pal.text, PLAYHEAD_LINE_ALPHA))
+	fill(a, {math.round(x) - 0.5, top, 1, bottom - top}, color_alpha(pal.text, PLAYHEAD_LINE_ALPHA))
 	tab_w, tab_h := dp(a, PLAYHEAD_TAB_W), dp(a, PLAYHEAD_TAB_H)
 	for y in ([2]f32{top, bottom - tab_h}) {
 		tab := Rect{math.round(x - tab_w / 2), y, tab_w, tab_h}
@@ -950,7 +950,7 @@ timeline_draw_handles :: proc(a: ^App, clip: Rect, track: Rect, modal: bool) {
 		grip_h := dp(a, 20) * (1.25 if active else 1)
 		grip_y := math.round(track.y + (track.height - grip_h) / 2)
 		grip := Rect{math.round(x - dp(a, 2)), grip_y, dp(a, 4), grip_h}
-		color := timeline_mix(pal.accent, pal.text, 0.3) if active else pal.accent
+		color := color_mix(pal.accent, pal.text, 0.3) if active else pal.accent
 		accent_bar(a, grip, color, ui.pill_radius(grip))
 	}
 }
@@ -1060,9 +1060,4 @@ timeline_scrollbar :: proc(a: ^App, bar: Rect, modal: bool) {
 timeline_scale_rect :: proc(r: Rect, factor: f32) -> Rect {
 	w, h := r.width * factor, r.height * factor
 	return {r.x - (w - r.width) / 2, r.y - (h - r.height) / 2, w, h}
-}
-
-// timeline_mix blends two colours, `t` = 0 giving `x`.
-timeline_mix :: proc(x, y: [4]f32, t: f32) -> [4]f32 {
-	return x + (y - x) * t
 }

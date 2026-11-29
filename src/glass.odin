@@ -65,7 +65,7 @@ glass_backdrop :: proc(a: ^App, full: Rect) {
 	}
 	veil := clamp(1 - brightness, 0, 1)
 	if veil > 0 {
-		fill(a, full, rail_alpha(p.window, veil))
+		fill(a, full, color_alpha(p.window, veil))
 	}
 	_ = render.push_layer(&a.list, full)
 }
@@ -123,7 +123,7 @@ glass_island :: proc(a: ^App, island: Rect, radius: f32 = -1) {
 	p := palette(a)
 	_, _, frost := glass_levels(a)
 	rad := dp(a, ISLAND_RADIUS) if radius < 0 else radius
-	fill(a, island, rail_alpha(p.surface, frost), rad)
+	fill(a, island, color_alpha(p.surface, frost), rad)
 	stroke(a, island, p.border, rad)
 }
 
@@ -137,7 +137,7 @@ glass_overlay :: proc(a: ^App, island: Rect, radius: f32 = -1) {
 	if frost < 1 {
 		_ = render.push_backdrop_blur(&a.list, island, dp(a, GLASS_BLUR), rad, GLASS_SATURATE)
 	}
-	fill(a, island, rail_alpha(p.surface, frost), rad)
+	fill(a, island, color_alpha(p.surface, frost), rad)
 	stroke(a, island, p.border, rad)
 	if frost < 1 {
 		_ = render.push_layer(&a.list, a.ui.clips[a.ui.clip_depth])

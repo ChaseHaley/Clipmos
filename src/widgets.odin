@@ -4,6 +4,7 @@
 // them in (the last registered is on top), so overlays drawn after content take the pointer from it.
 package main
 
+import "core:fmt"
 import "core:math"
 import "core:strings"
 import "core:time"
@@ -99,11 +100,36 @@ rect_contains :: proc(r: Rect, p: [2]f32) -> bool {
 	return render.rect_contains(r, p.x, p.y)
 }
 
-// The overlap of two rects; empty when they do not meet.
-rect_intersect :: proc(a, b: Rect) -> Rect {
-	x0, y0 := max(a.x, b.x), max(a.y, b.y)
-	x1, y1 := min(a.x + a.width, b.x + b.width), min(a.y + a.height, b.y + b.height)
-	return {x0, y0, max(0, x1 - x0), max(0, y1 - y0)}
+// `r` cut to `clip`; ok is false when nothing of `r` is inside it.
+rect_clip :: proc(r, clip: Rect) -> (visible: Rect, ok: bool) {
+	visible = render.rect_intersect(r, clip)
+	return visible, visible.width > 0 && visible.height > 0
+}
+
+rect_square :: proc(r: Rect, size: f32) -> Rect {
+	return {r.x + (r.width - size) / 2, r.y + (r.height - size) / 2, size, size}
+}
+
+color_alpha :: proc(c: [4]f32, k: f32) -> [4]f32 {
+	return {c.r, c.g, c.b, c.a * k}
+}
+
+// `t` = 0 gives `x`, 1 gives `y`.
+color_mix :: proc(x, y: [4]f32, t: f32) -> [4]f32 {
+	return x + (y - x) * t
+}
+
+// A byte count as the prototype showed it: whole KB below 1 MB, one decimal in MB, two in GB.
+format_bytes :: proc(bytes: i64, allocator := context.temp_allocator) -> string {
+	kib :: 1024.0
+	value := f64(bytes)
+	switch {
+	case value < kib * kib:
+		return fmt.aprintf("%.0f KB", value / kib, allocator = allocator)
+	case value < kib * kib * kib:
+		return fmt.aprintf("%.1f MB", value / (kib * kib), allocator = allocator)
+	}
+	return fmt.aprintf("%.2f GB", value / (kib * kib * kib), allocator = allocator)
 }
 
 // The semantic colours the views draw with, taken from the family theme's roles and the accent style
@@ -173,7 +199,7 @@ glow :: proc(a: ^App, r: Rect, color: [4]f32, radius, spread: f32) {
 // Starts a new layer clipped to `clip` within the enclosing clip; it draws over every earlier layer.
 layer_push :: proc(a: ^App, clip: Rect) {
 	u := &a.ui
-	inner := rect_intersect(clip, u.clips[u.clip_depth])
+	inner := render.rect_intersect(clip, u.clips[u.clip_depth])
 	scope, _ := render.clip_push(&a.list, inner)
 	if u.clip_depth + 1 < len(u.clips) {
 		u.clip_depth += 1
@@ -548,7 +574,7 @@ ui_blocked :: proc(a: ^App) -> bool {
 
 @(private = "file")
 ui_clip :: proc(a: ^App, r: Rect) -> Rect {
-	return rect_intersect(r, a.ui.clips[a.ui.clip_depth])
+	return render.rect_intersect(r, a.ui.clips[a.ui.clip_depth])
 }
 
 // Whether the point `p` reaches control `id`, whose visible rect is `r`: the control the last frame put on
@@ -715,10 +741,10 @@ segment_pair :: proc(
 		left_r.height,
 	}
 	if hit_l.hovered && selected_right && live {
-		fill(a, left_r, rail_alpha(pal.text, GLASS_CARD_ALPHA), ui.pill_radius(left_r))
+		fill(a, left_r, color_alpha(pal.text, GLASS_CARD_ALPHA), ui.pill_radius(left_r))
 	}
 	if hit_r.hovered && !selected_right && live {
-		fill(a, right_r, rail_alpha(pal.text, GLASS_CARD_ALPHA), ui.pill_radius(right_r))
+		fill(a, right_r, color_alpha(pal.text, GLASS_CARD_ALPHA), ui.pill_radius(right_r))
 	}
 	ink_on := accent_surface(a, indicator, ui.pill_radius(indicator), pal.accent, 0, 0)
 
@@ -808,7 +834,7 @@ button_surface :: proc(
 ) {
 	t := a.theme
 	// Every button hovers as the window controls do: a flat wash of ink, without lift, seat or rim light.
-	t.hover = rail_alpha(t.text, HOVER_FILL_ALPHA)
+	t.hover = color_alpha(t.text, HOVER_FILL_ALPHA)
 	pointer := a.ui.pointer
 	switch kind {
 	case .Normal, .Ghost:
@@ -920,7 +946,6 @@ PILL_DOT :: 6
 @(private = "file")
 PILL_GLYPH :: 12
 
-@(private = "file")
 dot_color :: proc(a: ^App, dot: Dot) -> [4]f32 {
 	switch dot {
 	case .None:
@@ -947,7 +972,7 @@ pill_width :: proc(a: ^App, label: string, dot: Dot = .None, glyph: Glyph = .Non
 // An inert status pill: a rounded capsule with an optional status dot or glyph and a label.
 pill :: proc(a: ^App, r: Rect, label: string, dot: Dot = .None, tooltip := "", glyph: Glyph = .None) {
 	if tooltip != "" {tooltip_set(a, id_of("pill", int(r.x) * 65536 + int(r.y)), r, tooltip)}
-	bg := a.colors.surface_raised if glass_is_opaque(a) else rail_alpha(a.colors.text, GLASS_CARD_ALPHA)
+	bg := a.colors.surface_raised if glass_is_opaque(a) else color_alpha(a.colors.text, GLASS_CARD_ALPHA)
 	fill(a, r, bg, ui.pill_radius(r))
 	stroke(a, r, a.colors.border, ui.pill_radius(r), 1)
 	x := r.x + BUTTON_PADDING * a.scale

@@ -519,7 +519,7 @@ editor_exported_secs :: proc(a: ^App) -> f64 {
 editor_inspector_draw :: proc(a: ^App, r: Rect) {
 	pal := palette(a)
 	raised := pal.surface_raised
-	pal.surface_raised = rail_alpha(pal.text, GLASS_CARD_ALPHA)
+	pal.surface_raised = color_alpha(pal.text, GLASS_CARD_ALPHA)
 	defer pal.surface_raised = raised
 	glass_island(a, r)
 	inner := rect_inset(r, dp(a, 12), dp(a, 10))

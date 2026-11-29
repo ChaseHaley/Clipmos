@@ -124,7 +124,7 @@ right_rail_queue :: proc(a: ^App, body: Rect) {
 		}
 		card := Rect{x, y, w, card_h}
 		y += card_h
-		if _, visible := rail_clip(card, body); !visible {
+		if _, visible := rect_clip(card, body); !visible {
 			continue
 		}
 		fill(a, card, pal.surface_raised, radius)
@@ -354,7 +354,7 @@ right_rail_clips :: proc(a: ^App, body: Rect) {
 		clip := a.clips[i]
 		clock_buf: [16]u8
 		clock := timeline.format_clock(clip.created_ms, clock_buf[:])
-		sub := fmt.tprintf("%s · %s", rail_format_bytes(clip.size), clock)
+		sub := fmt.tprintf("%s · %s", format_bytes(clip.size), clock)
 		if right_rail_row(a, id_of(clip.path), row, body, .Film, pal.accent, false, false, clip.filename, sub) {
 			viewer_preview_clip(a, clip)
 		}
@@ -378,7 +378,7 @@ right_rail_row :: proc(
 	pal := palette(a)
 	radius := dp(a, CARD_RADIUS)
 	interaction: Interaction
-	if visible, ok := rail_clip(row, clip); ok {
+	if visible, ok := rect_clip(row, clip); ok {
 		interaction = interact(a, id, visible)
 	}
 	if interaction.hovered {
@@ -391,18 +391,18 @@ right_rail_row :: proc(
 	// even where the raised surface is translucent (on fullscreen's glass); the ace glyph goes on a layer
 	// above so nothing drawn for the badge can cover it.
 	if glows {
-		glow(a, badge_r, rail_alpha(color, 0.35), radius, dp(a, 3))
+		glow(a, badge_r, color_alpha(color, 0.35), radius, dp(a, 3))
 		fill(a, badge_r, pal.surface, radius)
 	}
 	if badge {
 		fill(a, badge_r, pal.surface_raised, radius)
-		fill(a, badge_r, rail_alpha(color, 0.18), radius)
+		fill(a, badge_r, color_alpha(color, 0.18), radius)
 	}
 	if glows {
-		stroke(a, badge_r, rail_alpha(color, 0.85), radius)
+		stroke(a, badge_r, color_alpha(color, 0.85), radius)
 		layer_push(a, clip)
 	}
-	glyph_draw(a, glyph, rail_square(badge_r, dp(a, RIGHT_RAIL_BADGE_GLYPH)), color)
+	glyph_draw(a, glyph, rect_square(badge_r, dp(a, RIGHT_RAIL_BADGE_GLYPH)), color)
 	if glows {
 		layer_pop(a)
 	}

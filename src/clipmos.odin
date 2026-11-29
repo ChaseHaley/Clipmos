@@ -635,7 +635,7 @@ app_build_windowed :: proc(a: ^App, full: Rect) {
 	case .Buffer:
 		{
 			raised := p.surface_raised
-			p.surface_raised = rail_alpha(p.text, GLASS_CARD_ALPHA)
+			p.surface_raised = color_alpha(p.text, GLASS_CARD_ALPHA)
 			defer p.surface_raised = raised
 			glass_island(a, l.left)
 			left_rail_content(a, l.left)
@@ -651,7 +651,7 @@ app_build_windowed :: proc(a: ^App, full: Rect) {
 		}
 		{
 			raised := p.surface_raised
-			p.surface_raised = rail_alpha(p.text, GLASS_CARD_ALPHA)
+			p.surface_raised = color_alpha(p.text, GLASS_CARD_ALPHA)
 			defer p.surface_raised = raised
 			glass_island(a, l.right_montage)
 			glass_island(a, l.right_lists)

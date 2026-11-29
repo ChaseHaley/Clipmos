@@ -99,9 +99,9 @@ left_rail_head :: proc(a: ^App, head: Rect) {
 	line_h(a, head.x, head.x + head.width, head.y + head.height - 1, pal.border)
 	inner := rect_inset(head, dp(a, RAIL_HEAD_INSET), 0)
 	icon := dp(a, RAIL_ICON)
-	refresh := rail_square(cut_right(&inner, icon), icon)
+	refresh := rect_square(cut_right(&inner, icon), icon)
 	_ = cut_right(&inner, dp(a, 2))
-	clear_r := rail_square(cut_right(&inner, icon), icon)
+	clear_r := rect_square(cut_right(&inner, icon), icon)
 	caption := "Sessions"
 	if n := len(a.buf.marked_sessions); n > 0 {caption = fmt.tprintf("Sessions · %d marked", n)}
 	text(a, inner, caption, .Caption, pal.muted)
@@ -163,7 +163,7 @@ left_rail_body :: proc(a: ^App, body: Rect) {
 			scroll.offset += card.y - (body.y + (body.height - card.height) / 2)
 			a.dirty = true
 		}
-		if _, visible := rail_clip(card, body); !visible {
+		if _, visible := rect_clip(card, body); !visible {
 			continue
 		}
 		icon := dp(a, LEFT_RAIL_CARD_ICON)
@@ -288,7 +288,7 @@ left_rail_card_height :: proc(a: ^App) -> f32 {
 left_rail_card :: proc(a: ^App, id: Id, r: Rect, clip: Rect, card: Left_Rail_Card) -> (clicked: bool) {
 	pal := palette(a)
 	interaction: Interaction
-	if visible, ok := rail_clip(r, clip); ok {
+	if visible, ok := rect_clip(r, clip); ok {
 		interaction = interact(a, id, visible)
 		if len(card.tooltip) > 0 {
 			tooltip_set(a, id, visible, card.tooltip)
@@ -306,18 +306,18 @@ left_rail_card :: proc(a: ^App, id: Id, r: Rect, clip: Rect, card: Left_Rail_Car
 	if card.selected || (interaction.hovered && !excluded) {
 		outline = pal.accent
 	}
-	fill(a, r, pal.selection if card.selected else rail_alpha(pal.surface_raised, emphasis), radius)
-	accent_outline(a, r, rail_alpha(outline, emphasis), radius)
+	fill(a, r, pal.selection if card.selected else color_alpha(pal.surface_raised, emphasis), radius)
+	accent_outline(a, r, color_alpha(outline, emphasis), radius)
 	pad_x := dp(a, RAIL_CARD_PAD_X)
 	pad_y := dp(a, RAIL_CARD_PAD_Y)
 	title_r := Rect{r.x + pad_x, r.y + pad_y, r.width - 2 * pad_x - card.title_inset, dp(a, RAIL_LINE_BODY)}
 	if card.current {
-		left_rail_play_mark(a, &title_r, rail_alpha(pal.text, emphasis))
+		left_rail_play_mark(a, &title_r, color_alpha(pal.text, emphasis))
 	}
-	text(a, title_r, card.title, .Strong, rail_alpha(card.title_color, emphasis))
+	text(a, title_r, card.title, .Strong, color_alpha(card.title_color, emphasis))
 	sub_y := title_r.y + title_r.height + dp(a, LEFT_RAIL_TITLE_GAP)
 	sub_r := Rect{r.x + pad_x, sub_y, r.width - 2 * pad_x, dp(a, RAIL_LINE_SMALL)}
-	text(a, sub_r, card.sub, .Small, rail_alpha(pal.muted, emphasis))
+	text(a, sub_r, card.sub, .Small, color_alpha(pal.muted, emphasis))
 	return
 }
 
@@ -340,7 +340,7 @@ left_rail_rounds :: proc(a: ^App, session: ^events.Session_Block, area: Rect, cl
 		column := f32(i % 2)
 		row := f32(i / 2)
 		tile := Rect{area.x + column * (column_w + gap), area.y + row * (tile_h + gap), column_w, tile_h}
-		visible, ok := rail_clip(tile, clip)
+		visible, ok := rect_clip(tile, clip)
 		if !ok {
 			continue
 		}
@@ -393,13 +393,13 @@ left_rail_rounds :: proc(a: ^App, session: ^events.Session_Block, area: Rect, cl
 		case .Unknown:
 		}
 		if round.outcome != .Unknown {
-			fill(a, tile, rail_alpha(outcome_color, 0.16), radius)
-			outcome_color = rail_alpha(outcome_color, 0.6)
+			fill(a, tile, color_alpha(outcome_color, 0.16), radius)
+			outcome_color = color_alpha(outcome_color, 0.6)
 		}
 		if tier > 0 {
-			fill(a, tile, rail_alpha(tag_color, fill_alpha[tier]), radius)
+			fill(a, tile, color_alpha(tag_color, fill_alpha[tier]), radius)
 		}
-		outline := rail_alpha(tag_color, edge_alpha[tier]) if tier > 0 else outcome_color
+		outline := color_alpha(tag_color, edge_alpha[tier]) if tier > 0 else outcome_color
 		accent_outline(a, tile, pal.accent if interaction.hovered else outline, radius)
 		inner := rect_inset(tile, pad_x, pad_y)
 		if has_playhead && round.start_ms <= playhead && playhead < round.end_ms {
@@ -420,7 +420,7 @@ left_rail_rounds :: proc(a: ^App, session: ^events.Session_Block, area: Rect, cl
 			_ = cut_right(&inner, dp(a, 3))
 		}
 		if tag_glyph != .None {
-			glyph_draw(a, tag_glyph, rail_square(cut_right(&inner, glyph_size), glyph_size), tag_color)
+			glyph_draw(a, tag_glyph, rect_square(cut_right(&inner, glyph_size), glyph_size), tag_color)
 		}
 	}
 	rows := (len(session.rounds) + 1) / 2
@@ -440,41 +440,3 @@ left_rail_play_mark :: proc(a: ^App, r: ^Rect, color: [4]f32) {
 	_ = cut_left(r, dp(a, LEFT_RAIL_PLAY_MARK_GAP))
 }
 
-// Returns c with its alpha scaled by k.
-@(private)
-rail_alpha :: proc(c: [4]f32, k: f32) -> [4]f32 {
-	return {c[0], c[1], c[2], c[3] * k}
-}
-
-// Intersects r with clip; ok is false when nothing of r is inside clip.
-@(private)
-rail_clip :: proc(r, clip: Rect) -> (visible: Rect, ok: bool) {
-	x0 := max(r.x, clip.x)
-	y0 := max(r.y, clip.y)
-	x1 := min(r.x + r.width, clip.x + clip.width)
-	y1 := min(r.y + r.height, clip.y + clip.height)
-	if x1 <= x0 || y1 <= y0 {
-		return {}, false
-	}
-	return {x0, y0, x1 - x0, y1 - y0}, true
-}
-
-// A size x size square centred in r.
-@(private)
-rail_square :: proc(r: Rect, size: f32) -> Rect {
-	return {r.x + (r.width - size) / 2, r.y + (r.height - size) / 2, size, size}
-}
-
-// Formats a byte count like the prototype: whole KB below 1 MB, one decimal in MB, two in GB.
-@(private)
-rail_format_bytes :: proc(bytes: i64, allocator := context.temp_allocator) -> string {
-	kib :: 1024.0
-	value := f64(bytes)
-	switch {
-	case value < kib * kib:
-		return fmt.aprintf("%.0f KB", value / kib, allocator = allocator)
-	case value < kib * kib * kib:
-		return fmt.aprintf("%.1f MB", value / (kib * kib), allocator = allocator)
-	}
-	return fmt.aprintf("%.2f GB", value / (kib * kib * kib), allocator = allocator)
-}

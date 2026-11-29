@@ -239,7 +239,7 @@ fullscreen_islands :: proc(a: ^App, panel: Fullscreen_Panel, r: Rect) {
 	case .Left:
 		p := palette(a)
 		raised := p.surface_raised
-		p.surface_raised = rail_alpha(p.text, GLASS_CARD_ALPHA)
+		p.surface_raised = color_alpha(p.text, GLASS_CARD_ALPHA)
 		defer p.surface_raised = raised
 		scroll := &a.rails.left_scroll
 		content := scroll.content
@@ -251,7 +251,7 @@ fullscreen_islands :: proc(a: ^App, panel: Fullscreen_Panel, r: Rect) {
 	case .Right:
 		p := palette(a)
 		raised := p.surface_raised
-		p.surface_raised = rail_alpha(p.text, GLASS_CARD_ALPHA)
+		p.surface_raised = color_alpha(p.text, GLASS_CARD_ALPHA)
 		defer p.surface_raised = raised
 		scroll := &a.rails.montage_scroll
 		content := scroll.content

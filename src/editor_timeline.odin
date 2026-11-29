@@ -308,7 +308,7 @@ editor_timeline_draw :: proc(a: ^App, r: Rect) {
 	if end_x < area.x + area.width {
 		past := Rect{max(end_x, area.x), area.y, area.x + area.width - max(end_x, area.x), area.height}
 		fill(a, past, {0, 0, 0, 0.22})
-		line_v(a, math.round(end_x), area.y, area.y + area.height, rail_alpha(pal.text, 0.25))
+		line_v(a, math.round(end_x), area.y, area.y + area.height, color_alpha(pal.text, 0.25))
 	}
 	editor_drag_overlay(a, rows, area)
 	layer_pop(a)
@@ -765,7 +765,7 @@ editor_part_block_draw :: proc(a: ^App, part: montage.Part, block: Rect, covered
 @(private = "file")
 editor_part_events :: proc(a: ^App, part: montage.Part, index: int, block, lane: Rect, box: Editor_Box) {
 	tl := &a.editor.timeline
-	shown := rect_intersect(block, lane)
+	shown := render.rect_intersect(block, lane)
 	if shown.width <= 0 {return}
 	start_ms, end_ms := part.start_ms, part.end_ms
 	if tl.drag.kind == .Part_Trim && tl.drag.id == part.id {
@@ -899,14 +899,14 @@ editor_clip_audio_lane :: proc(a: ^App, lane: Rect, boxes: []Editor_Box) {
 		silent := part.muted || m.clip_muted
 		lifted := tl.drag.kind == .Part_Move && part.id == tl.drag.id
 		if lifted {glow(a, bar, {0, 0, 0, 0.45}, radius, dp(a, 8))}
-		fill(a, bar, rail_alpha(pal.text, 0.06 if silent else 0.1), radius)
-		if part.id == e.selected {stroke(a, bar, rail_alpha(pal.accent, 0.8), radius)}
+		fill(a, bar, color_alpha(pal.text, 0.06 if silent else 0.1), radius)
+		if part.id == e.selected {stroke(a, bar, color_alpha(pal.accent, 0.8), radius)}
 		editor_part_input(a, part, i, bar, boxes[i], 1)
 
 		// The waveform, scaled by the part's gain and the Clip Audio volume.
 		gain := m.clip_volume * part.volume
 		speed := montage.part_speed(part)
-		shown := rect_intersect(bar, lane)
+		shown := render.rect_intersect(bar, lane)
 		from := boxes[i].at + f64(shown.x - bar.x) / tl.px_per_sec
 		to := boxes[i].at + f64(shown.x + shown.width - bar.x) / tl.px_per_sec
 		columns := editor_wave_columns(a, shown.width)
@@ -920,7 +920,7 @@ editor_clip_audio_lane :: proc(a: ^App, lane: Rect, boxes: []Editor_Box) {
 			src1 := start + (to - boxes[i].at) * speed * 1000
 			waveform_footage_columns(a, src0, src1, tl.wave[:columns])
 			for &v in tl.wave[:columns] {if v > 0 {v *= f32(gain)}}
-			color := rail_alpha(pal.text, 0.25) if silent else rail_alpha(pal.accent, 0.75)
+			color := color_alpha(pal.text, 0.25) if silent else color_alpha(pal.accent, 0.75)
 			editor_wave_draw(a, rect_inset(shown, 0, dp(a, 3)), tl.wave[:columns], color)
 		}
 		editor_gain_line(a, bar, part.id, part.volume, 0, 0, .Part_Gain)
@@ -971,11 +971,11 @@ editor_track_lane :: proc(a: ^App, lane: Rect, index: int) {
 		}
 		selected := c.id == e.selected
 		quiet := track.muted
-		fill(a, block, rail_alpha(tint, 0.12 if quiet else (0.3 if selected else 0.22)), radius)
-		stroke(a, block, rail_alpha(tint, 0.45), radius)
+		fill(a, block, color_alpha(tint, 0.12 if quiet else (0.3 if selected else 0.22)), radius)
+		stroke(a, block, color_alpha(tint, 0.45), radius)
 
 		// The waveform under the fade envelope, scaled by the clip's gain and the track's volume.
-		shown := rect_intersect(block, lane)
+		shown := render.rect_intersect(block, lane)
 		columns := editor_wave_columns(a, shown.width)
 		if columns > 0 {
 			from := c.at_secs + f64(shown.x - block.x) / tl.px_per_sec
@@ -988,7 +988,7 @@ editor_track_lane :: proc(a: ^App, lane: Rect, index: int) {
 				t := from + (f64(k) + 0.5) * step
 				v *= f32(c.volume * track.volume * montage.audio_fade_gain(c, t))
 			}
-			color := rail_alpha(pal.text, 0.3) if quiet else rail_alpha(tint, 0.9)
+			color := color_alpha(pal.text, 0.3) if quiet else color_alpha(tint, 0.9)
 			editor_wave_draw(a, rect_inset(shown, 0, dp(a, 3)), tl.wave[:columns], color)
 		}
 
@@ -1043,7 +1043,7 @@ editor_fade_handles :: proc(a: ^App, block: Rect, c: montage.Audio_Clip, track: 
 		if !(shown || it.hovered || active) {continue}
 		tip := "Fade in" if kind == .Fade_In else "Fade out"
 		if tl.drag.kind == .None {tooltip_set(a, id_of("editor.fade", int(c.id) * 2 + i), hit, tip)}
-		fill(a, handle, pal.text if it.hovered || active else rail_alpha(pal.text, 0.8), ui.pill_radius(handle))
+		fill(a, handle, pal.text if it.hovered || active else color_alpha(pal.text, 0.8), ui.pill_radius(handle))
 		stroke(a, handle, {0, 0, 0, 0.5}, ui.pill_radius(handle))
 	}
 }
@@ -1099,7 +1099,7 @@ editor_gain_line :: proc(
 	if tl.drag.kind == .None {
 		tooltip_set(a, line_id, zone, fmt.tprintf("Volume %d%%", int(math.round(gain * 100))))
 	}
-	color := pal.text if it.hovered || active else rail_alpha(pal.text, 0.55)
+	color := pal.text if it.hovered || active else color_alpha(pal.text, 0.55)
 	width := max(1, dp(a, 2) if it.hovered || active else dp(a, 1))
 	bottom := block.y + block.height - 1
 	if fade_in > 0 {_ = render.push_segment(&a.list, {block.x, bottom}, {x0, y}, width, color)}
@@ -1129,7 +1129,7 @@ editor_gain_at :: proc(share: f64) -> f64 {
 @(private = "file")
 editor_add_lane :: proc(a: ^App, lane: Rect) {
 	pal := palette(a)
-	stroke(a, lane, rail_alpha(pal.text, 0.08), ui.RADIUS_CONTROL * a.scale)
+	stroke(a, lane, color_alpha(pal.text, 0.08), ui.RADIUS_CONTROL * a.scale)
 }
 
 // How many waveform columns `width` pixels hold.
@@ -1741,7 +1741,7 @@ editor_drag_overlay :: proc(a: ^App, rows: []Editor_Row, area: Rect) {
 		ghost_label = item.filename
 	}
 	if ghost.width > 0 {
-		fill(a, ghost, rail_alpha(pal.info, 0.25), radius)
+		fill(a, ghost, color_alpha(pal.info, 0.25), radius)
 		stroke(a, ghost, pal.info, radius)
 		layer_push(a, ghost)
 		text(a, rect_inset(ghost, dp(a, 6), 0), ghost_label, .Tiny, pal.text)

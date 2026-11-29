@@ -262,7 +262,7 @@ topbar_draw :: proc(a: ^App, r: Rect) {
 		if status.bind_error != "" {tooltip_set(a, id_of("topbar.gsi"), gsi_r, status.bind_error)}
 		dot_y := math.round(gsi_r.y + (gsi_r.height - gsi_dot_size) / 2)
 		dot_r := Rect{math.round(gsi_r.x + gsi_pad), dot_y, gsi_dot_size, gsi_dot_size}
-		fill(a, dot_r, topbar_dot_color(a, gsi_dot), ui.pill_radius(dot_r))
+		fill(a, dot_r, dot_color(a, gsi_dot), ui.pill_radius(dot_r))
 		label_x := dot_r.x + gsi_dot_size + gsi_gap
 		label_r := Rect{label_x, gsi_r.y, max(0, gsi_r.x + gsi_r.width - label_x), gsi_r.height}
 		text(a, label_r, gsi_label, .Small, pal.muted)
@@ -303,7 +303,7 @@ topbar_window_controls :: proc(a: ^App, pill: Rect, y, h, pad, btn_w, btn_gap: f
 			if b.action == .Close {
 				fill(a, r, pal.danger, ui.pill_radius(r))
 			} else {
-				fill(a, r, rail_alpha(pal.text, HOVER_FILL_ALPHA), ui.pill_radius(r))
+				fill(a, r, color_alpha(pal.text, HOVER_FILL_ALPHA), ui.pill_radius(r))
 			}
 		}
 		ink := pal.accent_text if (b.action == .Close && hit.hovered) else (pal.text if hit.hovered else pal.muted)
@@ -335,7 +335,7 @@ topbar_caption_glyph :: proc(
 			s := dp(a, 7.5)
 			back := Rect{cx - s / 2 + dp(a, 1.5), cy - s / 2 - dp(a, 1.5), s, s}
 			front := Rect{cx - s / 2 - dp(a, 1), cy - s / 2 + dp(a, 1), s, s}
-			stroke(a, back, rail_alpha(ink, 0.7), dp(a, 1.5), t)
+			stroke(a, back, color_alpha(ink, 0.7), dp(a, 1.5), t)
 			stroke(a, front, ink, dp(a, 1.5), t)
 		} else {
 			s := dp(a, 8.5)
@@ -427,22 +427,6 @@ topbar_menu_draw :: proc(a: ^App) {
 	}
 }
 
-@(private = "file")
-topbar_dot_color :: proc(a: ^App, dot: Dot) -> [4]f32 {
-	switch dot {
-	case .None:
-	case .Ok:
-		return a.colors.success
-	case .Warning:
-		return a.colors.warning
-	case .Danger:
-		return a.colors.danger
-	case .Muted:
-		return a.colors.faint
-	}
-	return {}
-}
-
 // Draws a status dot and label centred inside `face`.
 @(private = "file")
 topbar_dot_label :: proc(a: ^App, face: Rect, label: string, dot: Dot, ink: [4]f32) {
@@ -452,7 +436,7 @@ topbar_dot_label :: proc(a: ^App, face: Rect, label: string, dot: Dot, ink: [4]f
 	total := dot_size + gap + label_w
 	x := face.x + max(dp(a, 8), (face.width - total) / 2)
 	mark := Rect{math.round(x), math.round(face.y + (face.height - dot_size) / 2), dot_size, dot_size}
-	fill(a, mark, topbar_dot_color(a, dot), ui.pill_radius(mark))
+	fill(a, mark, dot_color(a, dot), ui.pill_radius(mark))
 	text_x := math.round(x + dot_size + gap)
 	text(a, {text_x, face.y, max(0, face.x + face.width - text_x), face.height}, label, .Small, ink)
 }

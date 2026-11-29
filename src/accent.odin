@@ -52,15 +52,15 @@ accent_update :: proc(a: ^App) {
 	switch style {
 	case .Aurora:
 		from, to := accent_aurora(t.accent, t.info)
-		t.accent = accent_mix(from, to, 0.5)
-		t.selection = accent_alpha(t.accent, 0.16)
-		t.text_selection = accent_alpha(t.accent, 0.35)
+		t.accent = color_mix(from, to, 0.5)
+		t.selection = color_alpha(t.accent, 0.16)
+		t.text_selection = color_alpha(t.accent, 0.35)
 	case .Vibrancy:
 		t.accent, t.accent_text = t.text, t.window
-		t.selection = accent_alpha(t.text, 0.10)
-		t.text_selection = accent_alpha(t.text, 0.22)
+		t.selection = color_alpha(t.text, 0.10)
+		t.text_selection = color_alpha(t.text, 0.22)
 	}
-	t.focus = accent_alpha(t.accent, 0.5)
+	t.focus = color_alpha(t.accent, 0.5)
 	t.text_selection_text = nil
 	a.theme = t
 	a.colors = palette_from(t)
@@ -70,20 +70,12 @@ accent_update :: proc(a: ^App) {
 // Aurora's ends, drawn from the theme's accent: toward the palette's pink, and toward its info blue.
 @(private = "file")
 accent_aurora :: proc(accent, info: [4]f32) -> (from, to: [4]f32) {
-	return accent_mix(accent, AURORA_PINK, 0.55), accent_mix(accent, info, 0.8)
+	return color_mix(accent, AURORA_PINK, 0.55), color_mix(accent, info, 0.8)
 }
 
 // The family theme's palette pink (palette.5), where Aurora starts.
 @(private = "file")
 AURORA_PINK :: [4]f32{0.878, 0.608, 0.941, 1}
-
-@(private = "file")
-accent_alpha :: proc(c: [4]f32, k: f32) -> [4]f32 {return {c.r, c.g, c.b, c.a * k}}
-
-@(private = "file")
-accent_mix :: proc(p, q: [4]f32, t: f32) -> [4]f32 {
-	return {math.lerp(p.r, q.r, t), math.lerp(p.g, q.g, t), math.lerp(p.b, q.b, t), math.lerp(p.a, q.a, t)}
-}
 
 // Paints an accent surface over `r`: a filled button, a selected segment or a segmented pair's sliding pill.
 // `color` is the accent, or another colour such as Danger's, which tints the style's surface. `hover` and
@@ -110,19 +102,19 @@ accent_surface :: proc(
 	switch a.accent {
 	case .Aurora:
 		if tinted {
-			fill(a, r, accent_alpha(color, fade), radius)
+			fill(a, r, color_alpha(color, fade), radius)
 		} else {
 			from, to := accent_aurora(pal.event_accent, pal.info)
-			accent_gradient(a, r, radius, accent_alpha(from, fade), accent_alpha(to, fade), false)
+			accent_gradient(a, r, radius, color_alpha(from, fade), color_alpha(to, fade), false)
 		}
 		ink = pal.accent_text
 	case .Vibrancy:
-		body := accent_alpha({1, 1, 1, 1}, 0.09 + 0.05 * hover + (0.05 if hero else 0))
-		if tinted {body = accent_alpha(color, 0.30 + 0.08 * hover)}
+		body := color_alpha({1, 1, 1, 1}, 0.09 + 0.05 * hover + (0.05 if hero else 0))
+		if tinted {body = color_alpha(color, 0.30 + 0.08 * hover)}
 		if enabled {
 			accent_frosted(a, r, radius, body)
 		} else {
-			fill(a, r, accent_alpha(body, 0.5), radius)
+			fill(a, r, color_alpha(body, 0.5), radius)
 		}
 		ink = pal.text
 	}
@@ -131,7 +123,7 @@ accent_surface :: proc(
 		return
 	}
 	if hover > 0 && a.accent == .Aurora {fill(a, r, {1, 1, 1, 0.12 * hover}, radius)}
-	if press > 0 {fill(a, r, accent_alpha(a.theme.pressed, press), radius)}
+	if press > 0 {fill(a, r, color_alpha(a.theme.pressed, press), radius)}
 	return
 }
 
@@ -143,7 +135,7 @@ accent_bar :: proc(a: ^App, r: Rect, color: [4]f32, radius: f32 = 0) {
 		return
 	}
 	from, to := accent_aurora(pal.event_accent, pal.info)
-	accent_gradient(a, r, radius, accent_alpha(from, color.a), accent_alpha(to, color.a), r.height > r.width)
+	accent_gradient(a, r, radius, color_alpha(from, color.a), color_alpha(to, color.a), r.height > r.width)
 }
 
 // Outlines `r` in `color`; Aurora runs its gradient across an accent outline from left to right, in slices.
@@ -159,7 +151,7 @@ accent_outline :: proc(a: ^App, r: Rect, color: [4]f32, radius: f32 = 0, width: 
 		x0 := math.round(r.x + r.width * f32(i) / f32(n))
 		x1 := math.round(r.x + r.width * f32(i + 1) / f32(n))
 		layer_push(a, {x0, r.y - 1, x1 - x0, r.height + 2})
-		stroke(a, r, accent_alpha(accent_mix(from, to, (f32(i) + 0.5) / f32(n)), color.a), radius, width)
+		stroke(a, r, color_alpha(color_mix(from, to, (f32(i) + 0.5) / f32(n)), color.a), radius, width)
 		layer_pop(a)
 	}
 }
@@ -196,7 +188,7 @@ accent_gradient :: proc(a: ^App, r: Rect, radius: f32, from, to: [4]f32, vertica
 		p0 := math.floor(start + extent * f32(i) / f32(n))
 		p1 := math.floor(start + extent * f32(i + 1) / f32(n))
 		if i == n - 1 {p1 = math.ceil(start + extent)}
-		c := accent_mix(from, to, (f32(i) + 0.5) / f32(n))
+		c := color_mix(from, to, (f32(i) + 0.5) / f32(n))
 		strip := vertical ? Rect{r.x, p0, r.width, p1 - p0} : Rect{p0, r.y, p1 - p0, r.height}
 		fill(a, strip, c)
 	}

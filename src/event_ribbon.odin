@@ -149,8 +149,8 @@ event_ribbon_draw :: proc(a: ^App, video: Rect, bottom_y: f32) {
 		part := Rect{x, y, p.width, height}
 		color := event_color(a, p.stop.kind)
 		if p.current {
-			fill(a, part, rail_alpha(color, 0.22), ui.pill_radius(part))
-			stroke(a, part, rail_alpha(color, 0.85), ui.pill_radius(part), 1)
+			fill(a, part, color_alpha(color, 0.22), ui.pill_radius(part))
+			stroke(a, part, color_alpha(color, 0.85), ui.pill_radius(part), 1)
 		}
 		icon_r := Rect{part.x + pad, math.round(y + (height - icon) / 2), icon, icon}
 		glyph_draw(a, event_glyph(p.stop.kind), icon_r, color if p.current else pal.muted)

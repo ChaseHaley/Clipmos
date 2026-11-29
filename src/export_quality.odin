@@ -122,7 +122,7 @@ export_quality_popup_draw :: proc(a: ^App) {
 			fill(a, row, pal.selection, ui.pill_radius(row))
 		}
 		ink := pal.text if allowed else pal.muted
-		hint_ink := pal.muted if allowed else rail_alpha(pal.muted, 0.6)
+		hint_ink := pal.muted if allowed else color_alpha(pal.muted, 0.6)
 		content := rect_inset(row, inset, 0)
 		text(a, cut_left(&content, name_w + gap), export_quality_label(c), .Body, ink)
 		text(a, cut_right(&content, size_w), export_quality_size(q.sizes[c]), .Small, ink, .Right)
@@ -205,5 +205,5 @@ export_quality_hint :: proc(c: export.Compression) -> string {
 @(private = "file")
 export_quality_size :: proc(bytes: i64) -> string {
 	if bytes <= 0 {return ""}
-	return fmt.tprintf("~%s", rail_format_bytes(bytes))
+	return fmt.tprintf("~%s", format_bytes(bytes))
 }
