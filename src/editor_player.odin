@@ -702,8 +702,7 @@ editor_slot_out :: proc(a: ^App, s: ^Editor_Slot, t: f64) -> f64 {
 editor_part_out :: proc(a: ^App, part: int, parts: []Buffer_Part, t: f64) -> f64 {
 	start := montage.out_of_part(a.montage, part)
 	if len(parts) == 0 {return start}
-	p := a.montage.parts[part]
-	return start + f64(buffer_parts_ms(parts, t) - p.start_ms) / 1000 / montage.part_speed(p)
+	return start + montage.part_offset_at(a.montage.parts[part], f64(buffer_parts_ms(parts, t)))
 }
 
 // The output time at which a covered part's footage starts.

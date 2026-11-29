@@ -8,7 +8,41 @@ part_out_secs :: proc(p: Part) -> f64 {
 	if p.end_ms <= p.start_ms {
 		return 0
 	}
-	return f64(p.end_ms - p.start_ms) / 1000 / part_speed(p)
+	return part_offset_at(p, f64(p.end_ms))
+}
+
+// Returns the output seconds from the part's start to source time `source_ms` played at the part's speed;
+// part_source_at is its inverse. Neither is clamped to the part.
+part_offset_at :: proc(p: Part, source_ms: f64) -> f64 {
+	return (source_ms - f64(p.start_ms)) / 1000 / part_speed(p)
+}
+
+// Returns the source time, in milliseconds, `offset_secs` of output into the part.
+part_source_at :: proc(p: Part, offset_secs: f64) -> f64 {
+	return f64(p.start_ms) + offset_secs * part_speed(p) * 1000
+}
+
+// Returns the montage's edit points in output seconds, unordered: its start and end, the starts of its
+// first `parts` parts and both edges of every audio clip but the one with id `skip`.
+edit_points :: proc(
+	m: Montage,
+	skip: u64 = 0,
+	parts := max(int),
+	allocator := context.allocator,
+) -> [dynamic]f64 {
+	points := make([dynamic]f64, 0, len(m.parts) + 2, allocator)
+	append(&points, 0, total_out_secs(m))
+	at: f64
+	for part in m.parts[:clamp(parts, 0, len(m.parts))] {
+		append(&points, at)
+		at += part_out_secs(part)
+	}
+	for track in m.tracks {
+		for c in track.clips {
+			if c.id != skip {append(&points, c.at_secs, audio_clip_end(c))}
+		}
+	}
+	return points
 }
 
 // Returns the output length of the whole montage.
@@ -38,7 +72,7 @@ locate_out :: proc(m: Montage, out_sec: f64) -> (index: int, source_ms: i64) {
 	for part, i in m.parts {
 		length := part_out_secs(part)
 		if t <= start + length || i == len(m.parts) - 1 {
-			ms := f64(part.start_ms) + (t - start) * part_speed(part) * 1000
+			ms := part_source_at(part, t - start)
 			return i, clamp(i64(math.round(ms)), part.start_ms, part.end_ms)
 		}
 		start += length
