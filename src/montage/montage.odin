@@ -125,6 +125,12 @@ part_speed :: proc(p: Part) -> f64 {
 	return clamp(p.speed, SPEED_MIN, SPEED_MAX)
 }
 
+// The gain preview and export give p's own audio: its volume times the Clip Audio volume, both kept within
+// their limits by every setter.
+part_gain :: proc(m: Montage, p: Part) -> f64 {
+	return m.clip_volume * p.volume
+}
+
 find_part :: proc(m: Montage, id: u64) -> (index: int, ok: bool) {
 	for part, i in m.parts {
 		if part.id == id {

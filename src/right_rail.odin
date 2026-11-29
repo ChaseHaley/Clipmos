@@ -127,7 +127,7 @@ right_rail_queue :: proc(a: ^App, body: Rect) {
 		down := cut_right(&row, row_h)
 		up := cut_right(&row, row_h)
 		_ = cut_right(&row, dp(a, 4))
-		out_secs := max(0.1, f64(part.end_ms - part.start_ms) / 1000) / montage.part_speed(part)
+		out_secs := montage.part_out_secs(part)
 		secs := fmt.tprintf("%.1fs", out_secs)
 		secs_r := cut_right(&row, text_width(a, secs, .Small))
 		_ = cut_right(&row, dp(a, RAIL_GAP))

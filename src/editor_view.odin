@@ -308,8 +308,9 @@ editor_transport_draw :: proc(a: ^App, r: Rect) {
 	total := montage.total_out_secs(a.montage)
 	clock := fmt.tprintf("%s / %s", editor_fmt_secs(e.out_secs), editor_fmt_secs(total))
 	clock_w := text_width(a, clock, .Mono) + gap
-	exporting := jobs_busy(a) && !e.library.yt_running
-	export_label := "Copying..." if a.jobs.target == .Copy else "Rendering..."
+	job := jobs_status(a)
+	exporting := job.kind == .Export_Montage
+	export_label := "Copying..." if job.target == .Copy else "Rendering..."
 	if !exporting {
 		export_label = fmt.tprintf("Export (%s)", editor_fmt_secs(editor_exported_secs(a)))
 	}
@@ -333,7 +334,7 @@ editor_transport_draw :: proc(a: ^App, r: Rect) {
 		_ = cut_right(&row, gap)
 	}
 	export_rect := cut_right(&row, export_w)
-	busy := jobs_busy(a)
+	busy := job.busy
 	export_open := export_quality_showing(a, .Editor, .Save)
 	if button(a, id_of("editor.export"), export_rect, export_label, .Primary, .Download, !busy, export_open) {
 		export_quality_toggle(a, .Editor, .Save)
@@ -350,13 +351,13 @@ editor_transport_draw :: proc(a: ^App, r: Rect) {
 		bar := Rect{export_rect.x, export_rect.y + export_rect.height - dp(a, 3), export_rect.width, dp(a, 3)}
 		layer_push(a, export_rect)
 		fill(a, bar, pal.surface)
-		bar.width *= f32(clamp(a.jobs.fraction, 0, 1))
+		bar.width *= f32(clamp(job.fraction, 0, 1))
 		accent_bar(a, bar, pal.accent)
 		layer_pop(a)
-		if a.jobs.stage != "" {
-			stage_w := min(text_width(a, a.jobs.stage, .Small), dp(a, 220))
+		if job.stage != "" {
+			stage_w := min(text_width(a, job.stage, .Small), dp(a, 220))
 			_ = cut_right(&row, gap)
-			text(a, cut_right(&row, stage_w), a.jobs.stage, .Small, pal.muted, .Right)
+			text(a, cut_right(&row, stage_w), job.stage, .Small, pal.muted, .Right)
 		}
 	}
 	_ = cut_right(&row, gap)

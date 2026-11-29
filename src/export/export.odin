@@ -1,42 +1,38 @@
 #+build windows
 /*
-Clip and montage export: cuts ranges of the rolling buffer's segments into new files in the clips
-folder with ffmpeg. A clip, and a montage whose parts all play at 1x with untouched audio, is
-stream-copied (lossless, cut at keyframes); any other montage re-encodes every part from the source
-segments with accurate seeking, then joins the parts and mixes its positioned audio clips under them.
-A copy for sharing (export_share) goes the same way into the folder it is given, re-encoded at the
-bitrate that fits when it has to stay under a size. A clip or montage saved or copied at Smaller or
-Compact re-encodes every part at that compression's lower quality and picture size, for a smaller file;
-at Discord it is the best picture that fits DISCORD_BYTES, the source's when it fits and else two libx264
-passes at the bitrate that fills it. estimate_size says how big an export is expected to be.
+Clip and montage export: cuts ranges of the rolling buffer's segments into a new file with ffmpeg. A clip
+is a one-part montage at 1x with its own sound. A montage whose parts all play at 1x with untouched audio
+is stream-copied (lossless, cut at keyframes); any other re-encodes every part from the source segments
+with accurate seeking, then joins the parts and mixes its positioned audio clips under them. Smaller and
+Compact re-encode every part at that compression's lower quality and picture size. An export that has to
+stay under a size (a copy for sharing, or Discord) goes the same way when it is expected to fit, else it
+is re-encoded at the average bitrate that fits; `plan` says what an export is expected to come to.
 
-Exports run on the app's jobs thread: progress is reported through a Progress_Proc and a cancel
-flag stops the running ffmpeg. A failed or cancelled export deletes its partial output, and the
-montage scratch folder (%TEMP%\clipmos_montage_<uuid>) is always removed. The segment OBS is still
-writing (is_active) is never read; the app splits the recording first.
+Exports run on the app's jobs thread: progress is reported through a Progress_Proc and a cancel flag
+stops the running ffmpeg. A failed or cancelled export deletes its partial output, and its scratch folder
+(%TEMP%\clipmos_montage_<uuid>) is always removed. The segment OBS is still writing (is_active) is never
+read; the app splits the recording first.
 */
 package export
 
 import "base:runtime"
-import "core:crypto"
-import "core:encoding/uuid"
-import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:time"
 import "clipmos:buffer"
+import "clipmos:process"
 
-// One montage part: a range of absolute time played at `speed`, with its audio muted or not.
+// One montage part: a range of absolute time played at `speed`, with its own audio at gain `volume` or
+// muted. Speed and gain are the montage's resolved values (montage.part_speed and part_gain).
 Part :: struct {
 	start_ms, end_ms: i64,
 	speed:            f64,
 	muted:            bool,
-	// Gain of the part's own audio: the Clip Audio volume times the part's; clamped to [0, 4].
 	volume:           f64,
 }
 
 // One audio clip laid under the montage: `length_secs` of the file at `path` from `in_secs`, starting
-// `at_secs` into the exported montage, at `volume` (clamped to [0, 4]) with linear fades in and out.
+// `at_secs` into the exported montage, at gain `volume`, with linear fades in and out.
 Audio_Clip :: struct {
 	path:                          string,
 	at_secs, in_secs, length_secs: f64,
@@ -44,162 +40,177 @@ Audio_Clip :: struct {
 	fade_in_secs, fade_out_secs:   f64,
 }
 
-// A lossless clip of [start_ms, end_ms) from `segments` (the buffer scan, ascending).
-Clip_Request :: struct {
-	segments:         []buffer.Segment,
-	start_ms, end_ms: i64,
-	title, clips_dir: string,
+/*
+What to export: `parts` of `segments` (the buffer scan, ascending) with `audio` mixed under them (an audio
+clip whose file is missing is left out), into a new file in `dir` named after `title`, or after `fallback`
+("clip" or "montage") when the title gives none.
+*/
+Request :: struct {
+	segments: []buffer.Segment,
+	parts:    []Part,
+	audio:    []Audio_Clip,
+	title:    string,
+	fallback: string,
+	dir:      string,
 }
 
-// A montage of `parts` from `segments` (the buffer scan, ascending) with `audio` mixed under it; an audio
-// clip whose file is missing is left out.
-Montage_Request :: struct {
-	segments:         []buffer.Segment,
-	parts:            []Part,
-	title, clips_dir: string,
-	audio:            []Audio_Clip,
+// How an export comes out: at `compression`, and at most `limit_bytes` big (0 for any size).
+Output :: struct {
+	compression: Compression,
+	limit_bytes: i64,
 }
 
-// A finished export: the new file in the clips folder.
+// A finished export: the new file.
 Saved :: struct {
 	filename, path: string,
 	created_ms:     i64,
 	size:           i64,
 }
 
-// Reports overall progress in [0, 1] and the current stage's text; called on the export's thread.
-Progress_Proc :: #type proc(fraction: f64, stage: string, user: rawptr)
+// Why an export did not save a file.
+Failure :: enum {
+	None,
+	Cancelled,
+	No_Parts,
+	// Part `part` has an empty or reversed range.
+	Empty_Range,
+	// No segment holds any of part `part`.
+	No_Footage,
+	// Part `part` reaches into the segment OBS is still writing.
+	Active_Segment,
+	// ffprobe could not read the file at `detail`.
+	Unreadable,
+	// The folder or file at `detail` could not be made, written or read (`os_error`).
+	File,
+	// ffmpeg could not be started for `step` (`spawn`).
+	Not_Started,
+	// ffmpeg failed at `step`; `detail` is its stderr.
+	Ffmpeg,
+	// `secs` of video cannot fit in `limit_bytes` at a bitrate worth watching (MIN_VIDEO_KBPS).
+	Too_Long,
+	// Every try came out larger than `limit_bytes`.
+	Too_Large,
+	Out_Of_Memory,
+}
+
+// The ffmpeg run an export failed at.
+Step :: enum {
+	Cut,
+	Encode,
+	Join,
+	Mix,
+}
 
 /*
-An export's outcome: `saved` when ok, otherwise `message` says why (shown as "Export failed:
-<message>"), and `cancelled` is set when the cancel flag stopped it. The strings are allocated with
-the allocator the export was given; free them with result_destroy.
+An export's outcome: `saved` when `failure` is None, else what failed and the values that say how. The
+strings are allocated with the allocator the export was given; free them with result_destroy.
 */
 Result :: struct {
-	saved:     Saved,
-	ok:        bool,
-	cancelled: bool,
-	message:   string,
+	saved:           Saved,
+	failure:         Failure,
+	step:            Step,
+	// 1-based; 0 when the failure is not about one part.
+	part:            int,
+	detail:          string,
+	os_error:        os.Error,
+	spawn:           process.Error,
+	secs:            f64,
+	limit_bytes:     i64,
+	// Whether the size `limit_bytes` is the Output's own limit rather than its compression's.
+	limit_is_output: bool,
 }
+
+// Reports overall progress in [0, 1] and the current stage's text; called on the export's thread.
+Progress_Proc :: #type proc(fraction: f64, stage: string, user: rawptr)
 
 // Frees a Result's strings; `allocator` must be the one the export was given.
 result_destroy :: proc(r: ^Result, allocator := context.allocator) {
 	delete(r.saved.filename, allocator)
 	delete(r.saved.path, allocator)
-	delete(r.message, allocator)
+	delete(r.detail, allocator)
 	r^ = {}
 }
 
-@(private)
-CANCELLED_MESSAGE :: "Export cancelled"
-@(private)
-NO_SEGMENTS_MESSAGE :: "No recorded segments cover the selected time range"
-@(private)
-ACTIVE_MESSAGE :: "The range includes the segment OBS is still recording; finish that segment first"
+/*
+Exports `req` as `out` asks: at its compression, and when it must stay under a size (the Output's limit or
+the compression's, whichever is smaller), as `plan` decides: the export as it would be without a size when
+that is expected to fit, else (or when it came out too big) re-encoded at the average bitrate that fits,
+in two passes for a compression with a size, and once more lower if the encoder overshot. An export whose
+video would fall under MIN_VIDEO_KBPS is refused. Blocks until done; `progress` and `cancel` may be nil.
+The Result's strings are allocated with `allocator`.
+*/
+run :: proc(
+	req: Request,
+	out: Output,
+	progress: Progress_Proc,
+	user: rawptr,
+	cancel: ^bool,
+	allocator := context.allocator,
+) -> Result {
+	if len(req.parts) == 0 {return {failure = .No_Parts}}
+	s := strategy(req, out)
+	limit := s.plan.limit_bytes
+	if !s.plan.fits {
+		return {failure = .Too_Long, secs = s.plan.secs, limit_bytes = limit, limit_is_output = s.limit_is_output}
+	}
+	if s.as_is {
+		r := render(req, {compression = s.base}, progress, user, cancel, allocator)
+		if r.failure != .None || limit <= 0 || r.saved.size <= limit {return r}
+		discard(&r, allocator)
+	}
+	fit := s.fit
+	for _ in 0 ..< 2 {
+		r := render(req, fit, progress, user, cancel, allocator)
+		if r.failure != .None || r.saved.size <= limit {return r}
+		// The encoder overshot: aim lower by as much, and a margin.
+		fit.video_kbps = int(f64(fit.video_kbps) * f64(limit) / f64(r.saved.size) * RETRY_MARGIN)
+		discard(&r, allocator)
+		if fit.video_kbps < MIN_VIDEO_KBPS {break}
+	}
+	return {failure = .Too_Large, limit_bytes = limit, limit_is_output = s.limit_is_output}
+}
 
-// A failed Result whose message is formatted with `allocator`.
+// Deletes a too-big export and frees its Result.
 @(private)
-failure :: proc(allocator: runtime.Allocator, format: string, args: ..any) -> Result {
-	return Result{message = fmt.aprintf(format, ..args, allocator = allocator)}
+discard :: proc(r: ^Result, allocator: runtime.Allocator) {
+	os.remove(r.saved.path)
+	result_destroy(r, allocator)
 }
 
 /*
-The Result for an export that wrote, or tried to write, `out_path`: on success the saved file with
-its size; otherwise the partial output is deleted and `message` is returned. Strings are allocated
-with `allocator`; `scratch` holds the file's stat.
+The Result for an export that wrote, or tried to write, `out_path`: on success the saved file with its
+size; otherwise the partial output is deleted and `failed` is returned. Strings are cloned with
+`allocator`; `scratch` holds the file's stat.
 */
 @(private)
 finish :: proc(
-	outcome: Outcome,
-	message, out_path: string,
+	failed: Result,
+	out_path: string,
 	now: time.Time,
 	allocator, scratch: runtime.Allocator,
 ) -> Result {
-	if outcome != .Ok {
-		os.remove(out_path)
-		return Result{cancelled = outcome == .Cancelled, message = strings.clone(message, allocator)}
+	r := failed
+	if r.failure == .None {
+		info, err := os.stat(out_path, scratch)
+		if err == nil {
+			return Result {
+				saved = Saved {
+					filename = strings.clone(os.base(out_path), allocator),
+					path = strings.clone(out_path, allocator),
+					created_ms = time.time_to_unix_nano(now) / 1_000_000,
+					size = info.size,
+				},
+			}
+		}
+		r = {failure = .File, detail = out_path, os_error = err}
 	}
-	size: i64
-	if info, err := os.stat(out_path, scratch); err == nil {size = info.size}
-	return Result {
-		ok = true,
-		saved = Saved {
-			filename = strings.clone(os.base(out_path), allocator),
-			path = strings.clone(out_path, allocator),
-			created_ms = time.time_to_unix_nano(now) / 1_000_000,
-			size = size,
-		},
-	}
+	os.remove(out_path)
+	r.detail = strings.clone(r.detail, allocator)
+	return r
 }
 
-// One segment's share of a requested range, in seconds into the segment file.
+// A File failure for `path`, which is cloned when the export finishes.
 @(private)
-Cover :: struct {
-	path:        string,
-	in_secs:     f64,
-	length_secs: f64,
-	// Whether the range runs to the end of the file, so no outpoint is needed.
-	to_end:      bool,
-}
-
-/*
-The segments [start_ms, end_ms) overlaps, in scan order, each with the part of it the range covers.
-On failure `message` is the user-facing reason: an empty or reversed range, no overlapping segment,
-or an overlapping segment OBS is still writing. Allocated with `allocator`.
-*/
-@(private, require_results)
-cover :: proc(
-	segments: []buffer.Segment,
-	start_ms, end_ms: i64,
-	allocator: runtime.Allocator,
-) -> (
-	covers: []Cover,
-	message: string,
-) {
-	if end_ms <= start_ms {return nil, "End time must be after start time"}
-	list := make([dynamic]Cover, allocator)
-	for seg in segments {
-		if seg.end_ms <= start_ms || seg.start_ms >= end_ms {continue}
-		if seg.is_active {return nil, ACTIVE_MESSAGE}
-		from := max(start_ms, seg.start_ms) - seg.start_ms
-		to := min(end_ms, seg.end_ms) - seg.start_ms
-		append(
-			&list,
-			Cover {
-				path = seg.path,
-				in_secs = f64(from) / 1000,
-				length_secs = f64(to - from) / 1000,
-				to_end = end_ms >= seg.end_ms,
-			},
-		)
-	}
-	if len(list) == 0 {return nil, NO_SEGMENTS_MESSAGE}
-	return list[:], ""
-}
-
-// The seconds of media `covers` add up to.
-@(private)
-covers_secs :: proc(covers: []Cover) -> f64 {
-	total: f64
-	for c in covers {total += c.length_secs}
-	return total
-}
-
-// "<dir>\<prefix><uuid v4><suffix>"; allocated with `allocator`.
-@(private)
-unique_temp_name :: proc(dir, prefix, suffix: string, allocator: runtime.Allocator) -> string {
-	buf: [uuid.EXPECTED_LENGTH]u8
-	// generate_v4 insists on a cryptographic generator, which a thread's default context lacks.
-	context.random_generator = crypto.random_generator()
-	id := uuid.to_string_buffer(uuid.generate_v4(), buf[:])
-	name := strings.concatenate({prefix, id, suffix}, allocator)
-	return join(dir, name, allocator)
-}
-
-// Creates `dir` and its parents; the message says why it could not.
-@(private, require_results)
-make_dirs :: proc(dir: string, allocator: runtime.Allocator) -> (message: string, ok: bool) {
-	err := os.make_directory_all(dir)
-	if err == nil {return "", true}
-	return fmt.aprintf("Could not create %s: %s", dir, os.error_string(err), allocator = allocator), false
+file_failure :: proc(path: string, err: os.Error) -> Result {
+	return {failure = .File, detail = path, os_error = err}
 }

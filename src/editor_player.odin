@@ -478,21 +478,15 @@ editor_part_sources :: proc(a: ^App) -> []Editor_Source {
 	segments := services_segments(a)
 	parts := make([][dynamic]Buffer_Part, len(m.parts), context.temp_allocator)
 	for &list in parts {list = make([dynamic]Buffer_Part, context.temp_allocator)}
-	for piece in montage.source_ranges(m, segments, context.temp_allocator) {
+	for piece in montage.part_spans(m, segments, context.temp_allocator) {
+		span := piece.span
 		// The piece's start comes from its segment's start time, so gaps between segments inside a part keep
 		// the output mapping exact.
-		start_ms := m.parts[piece.part].start_ms
-		for segment in segments {
-			if segment.path == piece.path {
-				start_ms = segment.start_ms + i64(math.round(piece.start_secs * 1000))
-				break
-			}
-		}
 		part := Buffer_Part {
-			path      = piece.path,
-			start_ms  = start_ms,
-			file_secs = piece.start_secs,
-			length    = piece.length_secs,
+			path      = span.segment.path,
+			start_ms  = span.segment.start_ms + i64(math.round(span.in_secs * 1000)),
+			file_secs = span.in_secs,
+			length    = span.length_secs,
 		}
 		append(&parts[piece.part], part)
 	}
@@ -744,7 +738,7 @@ editor_player_apply :: proc(a: ^App) {
 		if !s.ok || !s.held || s.part >= len(a.montage.parts) {continue}
 		part := a.montage.parts[s.part]
 		mpv.player_set_speed(&s.player, montage.part_speed(part))
-		mpv.player_set_volume(&s.player, a.montage.clip_volume * part.volume * 100 * editor_master_gain(a))
+		mpv.player_set_volume(&s.player, montage.part_gain(a.montage, part) * 100 * editor_master_gain(a))
 		mpv.player_set_mute(&s.player, part.muted || a.montage.clip_muted)
 	}
 }

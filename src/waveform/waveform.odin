@@ -4,6 +4,7 @@
 // Imported as `import "clipmos:waveform"`.
 package waveform
 
+import "base:runtime"
 import "core:fmt"
 import "core:math"
 import "core:slice"
@@ -82,13 +83,9 @@ The ffmpeg command line that writes the audio of `path` to stdout as mono 8 kHz 
 `length_secs` is 0, else `length_secs` from `start_secs`, seeking on the input so a long file is not read
 from its start. The slice and the two numbers in it are allocated with `allocator`.
 */
-decode_argv :: proc(
-	ffmpeg, path: string,
-	start_secs, length_secs: f64,
-	allocator := context.allocator,
-) -> []string {
-	argv := make([dynamic]string, 0, 24, allocator)
-	append(&argv, ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin")
+@(private = "file")
+decode_argv :: proc(path: string, start_secs, length_secs: f64, allocator: runtime.Allocator) -> []string {
+	argv := process.ffmpeg_argv(process.tool_path(.Ffmpeg), allocator)
 	if length_secs > 0 {
 		append(&argv, "-ss", fmt.aprintf("%.3f", start_secs, allocator = allocator))
 		append(&argv, "-t", fmt.aprintf("%.3f", length_secs, allocator = allocator))
@@ -113,7 +110,7 @@ decode :: proc(
 	secs: f64,
 	status: Decode_Status,
 ) {
-	argv := decode_argv(process.tool_path(.Ffmpeg), path, start_secs, length_secs, context.temp_allocator)
+	argv := decode_argv(path, start_secs, length_secs, context.temp_allocator)
 	result, err := process.run(argv, {timeout = DECODE_TIMEOUT, cancel = cancel}, context.allocator)
 	defer {
 		delete(result.stdout)

@@ -1,7 +1,6 @@
 package main
 
 import "core:fmt"
-import "core:slice"
 import "core:strings"
 import "cosmos:platform"
 import "cosmos:ui"
@@ -26,44 +25,42 @@ Library_Offer :: enum {
 	Update_Ytdlp,
 }
 
-// The audio library panel: the tracks in the audio cache (a.library), local import through the file dialog,
-// YouTube import through the jobs thread, and a two-click delete.
+// The audio library panel: the tracks in the audio cache (`items`, newest first), local import through the
+// file dialog, YouTube import and yt-dlp downloads through the jobs thread, and a two-click delete.
 Library_View :: struct {
-	scroll:       Scroll,
-	url_field:    Field,
-	// A YouTube import this panel started is running; `known` holds the library's serve names (owned) from
-	// before it, so the new track can be found and picked as music when it ends.
-	yt_running:   bool,
-	known:        [dynamic]string,
-	// A yt-dlp download or update this panel started is running; a finished download starts the import.
-	tool_running: bool,
-	offer:        Library_Offer,
-	pick:         ^platform.File_Pick,
+	items:     [dynamic]audiolib.Item,
+	scroll:    Scroll,
+	url_field: Field,
+	offer:     Library_Offer,
+	pick:      ^platform.File_Pick,
 	// The serve name (owned) whose Delete waits for its confirming click, since armed_ms.
-	armed:        string,
-	armed_ms:     i64,
+	armed:     string,
+	armed_ms:  i64,
 }
 
 library_init :: proc(a: ^App) {
 	library_refresh(a)
 }
 
-// Frees the panel's state and a.library, which the Editor owns.
 library_destroy :: proc(a: ^App) {
 	lib := &a.editor.library
 	if lib.pick != nil {platform.file_pick_destroy(lib.pick)}
 	field_destroy(&lib.url_field)
-	library_known_clear(lib)
-	delete(lib.known)
 	delete(lib.armed)
+	audiolib.items_destroy(&lib.items)
 	lib^ = {}
-	audiolib.items_destroy(&a.library)
 }
 
 // Reads the audio cache directory again.
 library_refresh :: proc(a: ^App) {
-	audiolib.items_destroy(&a.library)
-	a.library = audiolib.list(a.paths.audio_cache_dir)
+	lib := &a.editor.library
+	audiolib.items_destroy(&lib.items)
+	lib.items = audiolib.list(a.paths.audio_cache_dir)
+}
+
+// The tracks in the library, newest first; valid until it is next refreshed.
+library_items :: proc(a: ^App) -> []audiolib.Item {
+	return a.editor.library.items[:]
 }
 
 // Opens the system dialog for a local audio file, unless one is open.
@@ -75,8 +72,7 @@ library_pick_file :: proc(a: ^App) {
 	if lib.pick == nil {notify(a, .Error, "Could not open the file dialog")}
 }
 
-// Takes the file dialog's choice, notices the end of a YouTube import or of a yt-dlp download (which then
-// starts the import) or update, and lets an unconfirmed Delete lapse.
+// Takes the file dialog's choice and lets an unconfirmed Delete lapse.
 library_poll :: proc(a: ^App) {
 	lib := &a.editor.library
 	if lib.pick != nil {
@@ -87,32 +83,58 @@ library_poll :: proc(a: ^App) {
 			lib.pick = nil
 		}
 	}
-	if lib.yt_running && !jobs_busy(a) {
-		lib.yt_running = false
-		library_refresh(a)
-		// Jobs reports the outcome; a track that was not in the library before is the download.
-		for item in a.library {
-			if slice.contains(lib.known[:], item.serve_name) {continue}
-			library_use(a, item)
-			field_set(&lib.url_field, "")
-			break
-		}
-		library_known_clear(lib)
-	}
-	if lib.tool_running && !jobs_busy(a) {
-		lib.tool_running = false
-		if lib.offer == .Update_Ytdlp {
-			// Jobs reports the update; the user retries the import.
-			lib.offer = .None
-		} else if location, _, _ := library_ytdlp(); location != .Missing {
-			lib.offer = .None
-			library_youtube_start(a)
-		}
-	}
 	if lib.armed != "" && a.now_ms - lib.armed_ms > LIBRARY_DELETE_ARM_MS {
 		delete(lib.armed)
 		lib.armed = ""
 	}
+}
+
+/*
+Takes a finished YouTube import or yt-dlp download or update from the jobs. A new track is laid on the
+timeline and its URL cleared; a failed import offers to update or download yt-dlp. A finished download
+makes the tools resolve again and starts the import it was for.
+*/
+library_job_done :: proc(a: ^App, done: Jobs_Done) {
+	lib := &a.editor.library
+	failure := Notice_Kind.Info if done.cancelled else Notice_Kind.Error
+	#partial switch done.kind {
+	case .Youtube_Import:
+		if !done.ok {
+			notify(a, failure, done.message)
+			if !done.cancelled {library_youtube_failed(a)}
+			return
+		}
+		library_refresh(a)
+		for item in lib.items {
+			if item.serve_name != done.serve_name {continue}
+			library_use(a, item)
+			field_set(&lib.url_field, "")
+			break
+		}
+		notify(a, .Success, fmt.tprintf("Saved to Audio Library: %s", done.filename))
+	case .Ytdlp_Install:
+		if !done.ok {
+			notify(a, failure, done.message)
+			return
+		}
+		process.tool_refresh()
+		notify(a, .Success, "yt-dlp is ready")
+		if location, _, _ := library_ytdlp(); location != .Missing {
+			lib.offer = .None
+			library_youtube_start(a)
+		}
+	case .Ytdlp_Update:
+		notify(a, .Success if done.ok else failure, done.message)
+		lib.offer = .None
+	}
+}
+
+// Whether a YouTube import or yt-dlp download or update is running, which the panel shows in place of the
+// YouTube row.
+@(private = "file")
+library_job_running :: proc(a: ^App) -> bool {
+	kind := jobs_status(a).kind
+	return kind == .Youtube_Import || kind == .Ytdlp_Install || kind == .Ytdlp_Update
 }
 
 // Lays `item` on the timeline at the playhead, on the first audio track with room there or a new one, and
@@ -145,7 +167,7 @@ library_draw :: proc(a: ^App, r: Rect) {
 	area := r
 
 	head := cut_top(&area, dp(a, 20))
-	text(a, head, fmt.tprintf("Audio Library (%d)", len(a.library)), .Caption, pal.muted)
+	text(a, head, fmt.tprintf("Audio Library (%d)", len(lib.items)), .Caption, pal.muted)
 	_ = cut_top(&area, gap)
 
 	row := cut_top(&area, dp(a, LIBRARY_ROW_H))
@@ -156,7 +178,8 @@ library_draw :: proc(a: ^App, r: Rect) {
 	_ = cut_top(&area, gap)
 
 	row = cut_top(&area, dp(a, LIBRARY_ROW_H))
-	if lib.yt_running || lib.tool_running {
+	job_running := library_job_running(a)
+	if job_running {
 		library_progress_draw(a, row)
 	} else {
 		label :: "Import YT"
@@ -168,28 +191,21 @@ library_draw :: proc(a: ^App, r: Rect) {
 		if (clicked || submitted) && !jobs_busy(a) {library_youtube_start(a)}
 	}
 	_ = cut_top(&area, gap)
-	if lib.offer != .None && !lib.tool_running {
+	if lib.offer != .None && !job_running {
 		library_offer_draw(a, cut_top(&area, dp(a, LIBRARY_ROW_H)))
 		_ = cut_top(&area, gap)
 	}
 
-	if len(a.library) == 0 {
+	if len(lib.items) == 0 {
 		_ = text_wrap(a, area, "No tracks.", .Small, pal.faint)
 		return
 	}
 	library_list_draw(a, area)
 }
 
-@(private = "file")
-library_known_clear :: proc(lib: ^Library_View) {
-	for name in lib.known {delete(name)}
-	clear(&lib.known)
-}
-
 // Copies a picked file into the library; a copy is quick enough for the UI thread.
 @(private = "file")
 library_import_local :: proc(a: ^App, path: string) {
-	lib := &a.editor.library
 	item, message, ok := audiolib.import_file(a.paths.audio_cache_dir, path)
 	if !ok {
 		notify(a, .Error, fmt.tprintf("Could not load audio: %s", message))
@@ -197,8 +213,6 @@ library_import_local :: proc(a: ^App, path: string) {
 		return
 	}
 	defer audiolib.item_destroy(item)
-	// A YouTube import still running must not take this track for its own download.
-	if lib.yt_running {append(&lib.known, strings.clone(item.serve_name))}
 	library_use(a, item)
 	library_refresh(a)
 	notify(a, .Success, fmt.tprintf("Added music track: %s", item.filename))
@@ -228,17 +242,15 @@ library_youtube_start :: proc(a: ^App) {
 		return
 	}
 	lib.offer = .None
-	library_known_clear(lib)
-	for item in a.library {append(&lib.known, strings.clone(item.serve_name))}
 	jobs_import_youtube(a, url)
-	lib.yt_running = true
 }
 
 /*
-Called by jobs when a YouTube import failed (not when it was cancelled): offers to update the yt-dlp
-Clipmos downloaded, which YouTube changes may have outdated, or to download one when yt-dlp has gone. A
-yt-dlp from elsewhere is left to whoever installed it; the toast already shows the error.
+After a YouTube import failed (not when it was cancelled), offers to update the yt-dlp Clipmos downloaded,
+which YouTube changes may have outdated, or to download one when yt-dlp has gone. A yt-dlp from elsewhere
+is left to whoever installed it; the toast already shows the error.
 */
+@(private = "file")
 library_youtube_failed :: proc(a: ^App) {
 	lib := &a.editor.library
 	location, _, has_bin := library_ytdlp()
@@ -278,13 +290,13 @@ library_offer_draw :: proc(a: ^App, r: Rect) {
 	bin, has_bin := process.tool_bin_dir(context.temp_allocator)
 	if !has_bin {return}
 	if download {jobs_install_ytdlp(a, bin)} else {jobs_update_ytdlp(a, bin)}
-	lib.tool_running = jobs_busy(a)
 }
 
 // The running YouTube import or yt-dlp download or update: its progress bar and stage, and Cancel.
 @(private = "file")
 library_progress_draw :: proc(a: ^App, r: Rect) {
 	pal := palette(a)
+	job := jobs_status(a)
 	row := r
 	label :: "Cancel"
 	if button(a, id_of("library.cancel"), cut_right(&row, button_width(a, label, .Close)), label, .Normal,
@@ -292,12 +304,12 @@ library_progress_draw :: proc(a: ^App, r: Rect) {
 		jobs_cancel(a)
 	}
 	_ = cut_right(&row, dp(a, 6))
-	stage := a.jobs.stage if a.jobs.stage != "" else "Downloading..."
+	stage := job.stage if job.stage != "" else "Downloading..."
 	text(a, cut_top(&row, row.height - dp(a, 8)), stage, .Small, pal.muted)
 	bar := Rect{row.x, row.y + dp(a, 2), row.width, dp(a, 4)}
 	fill(a, bar, pal.card, ui.pill_radius(bar))
 	done := bar
-	done.width *= f32(clamp(a.jobs.fraction, 0, 1))
+	done.width *= f32(clamp(job.fraction, 0, 1))
 	if done.width > 0 {accent_bar(a, done, pal.accent, ui.pill_radius(done))}
 }
 
@@ -311,7 +323,7 @@ library_list_draw :: proc(a: ^App, r: Rect) {
 	use, remove := -1, -1
 	scroll_id := id_of("library.scroll")
 	y := scroll_begin(a, &lib.scroll, r)
-	for item, i in a.library {
+	for item, i in lib.items {
 		row := Rect{r.x, y + f32(i) * row_h, r.width, row_h}
 		if row.y + row.height <= r.y || row.y >= r.y + r.height {continue}
 		// Hits are limited to the visible part of the row, so a row scrolled half out is not clicked from
@@ -358,12 +370,12 @@ library_list_draw :: proc(a: ^App, r: Rect) {
 		text(a, content, item.filename, .Small, pal.text if active else pal.muted)
 		if it.clicked && a.editor.timeline.drag.kind != .Library {use = i}
 	}
-	scroll_end(a, scroll_id, &lib.scroll, r, f32(len(a.library)) * row_h)
+	scroll_end(a, scroll_id, &lib.scroll, r, f32(len(lib.items)) * row_h)
 
 	if remove >= 0 {
 		library_delete(a, remove)
 	} else if use >= 0 {
-		item := a.library[use]
+		item := lib.items[use]
 		library_use(a, item)
 		notify(a, .Success, fmt.tprintf("Added %s at the playhead", item.filename))
 	}
@@ -378,7 +390,7 @@ library_row_visible :: proc(control, list: Rect) -> bool {
 @(private = "file")
 library_delete :: proc(a: ^App, index: int) {
 	lib := &a.editor.library
-	item := a.library[index]
+	item := lib.items[index]
 	message, ok := audiolib.delete_item(a.paths.audio_cache_dir, item.serve_name)
 	delete(lib.armed)
 	lib.armed = ""

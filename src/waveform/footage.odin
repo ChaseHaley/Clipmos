@@ -87,10 +87,31 @@ footage_plan :: proc(f: ^Footage, from, to, at, secs: f64, now_ms: i64, runs: ^[
 }
 
 /*
-Stores the buckets one run decoded, from the start of its first chunk on. `final` says the file is
-complete (OBS no longer writes it), so a chunk the buckets do not fill ends in silence; otherwise such a
-chunk is partial and decoded again after PARTIAL_RETRY_MS.
+Ends a run that decoded `buckets` with `status`, from a file OBS was still writing when the run was asked
+for (`active`) or not. A run of a finished file is final: a chunk its buckets do not fill ends in silence,
+and a failed run counts as silence, since decoding it again would fail again. A run of the file OBS is
+writing leaves such a chunk partial, decoded again after PARTIAL_RETRY_MS, and a failed or cancelled run
+keeps what its chunks had and is tried again after FAIL_RETRY_MS.
 */
+footage_finish :: proc(
+	f: ^Footage,
+	run: Run,
+	buckets: []u8,
+	status: Decode_Status,
+	active: bool,
+	now_ms: i64,
+) {
+	switch {
+	case status == .Ok:
+		footage_store(f, run, buckets, !active, now_ms)
+	case status == .Failed && !active:
+		footage_store(f, run, nil, true, now_ms)
+	case:
+		footage_fail(f, run, now_ms)
+	}
+}
+
+@(private = "file")
 footage_store :: proc(f: ^Footage, run: Run, buckets: []u8, final: bool, now_ms: i64) {
 	if len(f.chunks) < run.first + run.count {resize(&f.chunks, run.first + run.count)}
 	for k in 0 ..< run.count {
@@ -107,8 +128,7 @@ footage_store :: proc(f: ^Footage, run: Run, buckets: []u8, final: bool, now_ms:
 	}
 }
 
-// Ends a run that failed or was cancelled: its chunks keep what they had and are tried again after
-// FAIL_RETRY_MS.
+@(private = "file")
 footage_fail :: proc(f: ^Footage, run: Run, now_ms: i64) {
 	last := min(run.first + run.count, len(f.chunks))
 	for c in run.first ..< last {

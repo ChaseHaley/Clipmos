@@ -97,6 +97,7 @@ run :: proc(t: ^testing.T, root, media: string) {
 	defer app.app_destroy(a)
 	if !testing.expect(t, started, "Clipmos did not start") {return}
 	cache: buffer.Probe_Cache
+	buffer.cache_init(&cache)
 	now := time.time_to_unix_nano(time.now()) / i64(time.Millisecond)
 	a.services.snapshot = recorder.Snapshot{buffer = buffer.scan(media, &cache, false, now), scanned_ms = now}
 	buffer.cache_destroy(&cache)

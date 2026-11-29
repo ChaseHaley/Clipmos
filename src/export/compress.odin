@@ -9,20 +9,17 @@ is the best picture that fits DISCORD_BYTES.
 */
 Compression :: enum {
 	Original,
-	// Visually close to the source: up to 1080p, AAC 160k.
 	Smaller,
-	// For messaging apps: up to 720p and 60 fps, AAC 128k.
 	Compact,
-	// The most Discord plays in the chat: Original when that fits DISCORD_BYTES, else two libx264 passes at
-	// the bitrate that fills it (export_share).
 	Discord,
 }
 
 // The largest video Discord plays in the chat rather than only offering it as a download, in bytes.
 DISCORD_BYTES :: 50_000_000
 
-// What a Compression re-encodes at; the zero value (Original) changes nothing.
+// What a Compression is called and re-encodes at; a zero setting changes nothing.
 Compression_Preset :: struct {
+	label:       string,
 	// The constant quality: -cq for h264_nvenc, -crf for libx264.
 	quality:     int,
 	// The tallest output picture; a taller source is scaled down to it. 0 keeps the source's.
@@ -32,37 +29,43 @@ Compression_Preset :: struct {
 	// The video bitrate cap in kbit/s, so busy moments do not balloon the file.
 	max_kbps:    int,
 	audio_kbps:  int,
-	// The most bytes the export may take, filled at the best picture that fits (export_share); 0 for any
-	// size.
+	// The most bytes the export may take, filled at the best picture that fits: the source's when that
+	// fits, else two libx264 passes at the bitrate that fills it. 0 for any size.
 	limit_bytes: i64,
 }
 
-// The re-encode settings of `c`; Original gives the zero value.
+@(private, rodata)
+compressions := [Compression]Compression_Preset {
+	.Original = {label = "Original"},
+	.Smaller = {label = "Smaller", quality = 27, max_height = 1080, max_kbps = 12_000, audio_kbps = 160},
+	.Compact = {
+		label = "Compact",
+		quality = 31,
+		max_height = 720,
+		max_fps = "60",
+		max_kbps = 5_000,
+		audio_kbps = 128,
+	},
+	.Discord = {label = "Discord", limit_bytes = DISCORD_BYTES},
+}
+
 compression_preset :: proc(c: Compression) -> Compression_Preset {
-	switch c {
-	case .Original:
-		return {}
-	case .Smaller:
-		return {quality = 27, max_height = 1080, max_kbps = 12_000, audio_kbps = 160}
-	case .Compact:
-		return {quality = 31, max_height = 720, max_fps = "60", max_kbps = 5_000, audio_kbps = 128}
-	case .Discord:
-		return {limit_bytes = DISCORD_BYTES}
-	}
-	return {}
+	return compressions[c]
 }
 
 // The height a re-encode at `c` scales a `source_height` picture to: the preset's cap when the source is
 // taller, else 0 (the source's own, also for an unknown source).
+@(private)
 compression_height :: proc(c: Compression, source_height: int) -> int {
-	limit := compression_preset(c).max_height
+	limit := compressions[c].max_height
 	return limit if limit > 0 && source_height > limit else 0
 }
 
 // The frame rate a re-encode at `c` brings a source at ffprobe rate `fps` to: the preset's cap when the
 // source is faster, else `fps` itself ("" keeps an unknown source's timing). Not allocated.
+@(private)
 compression_fps :: proc(c: Compression, fps: string) -> string {
-	limit := compression_preset(c).max_fps
+	limit := compressions[c].max_fps
 	if limit == "" || fps == "" || rate_value(fps) <= rate_value(limit) {return fps}
 	return limit
 }

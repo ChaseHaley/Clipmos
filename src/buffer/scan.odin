@@ -1,7 +1,8 @@
 /*
-The rolling buffer: the recording segments OBS writes into the buffer folder, their durations and
-absolute times, pruning them to the rolling length, deleting them on request, and the saved clips
-listing. Everything here runs on the recorder thread except list_clips, which the UI may call.
+The rolling buffer: the recording segments OBS writes into the buffer folder, their durations, streams and
+absolute times, which time ranges they cover, pruning them to the rolling length, deleting them on
+request, and the saved clips listing. Scanning, probing and deleting run on the recorder thread; the rest
+is plain data the UI may use too.
 
 Times are Unix epoch milliseconds (UTC); durations are seconds.
 */
@@ -22,6 +23,8 @@ Segment :: struct {
 	duration_secs:           f64,
 	// The file OBS is still writing: never probed from the cache, pruned, deleted or exported.
 	is_active:               bool,
+	// What the probe cache knows of the file's streams; unknown for the active file.
+	streams:                 Streams,
 }
 
 // The buffer folder's segments and their totals. Every string and the array come from one allocator.
@@ -114,10 +117,11 @@ scan :: proc(
 			// ffprobe on every tick while the game ran.
 			segment.duration_secs = f64(max(now_ms - segment.created_ms, MIN_DURATION_MS)) / 1000
 		} else {
-			probed, cached := cache_get(cache, segment.filename, segment.size, segment.modified_ms)
-			if !cached && probe {probed = cache_probe(cache, segment)}
-			if probed > 0 {
-				segment.duration_secs = probed
+			info, cached := cache_get(cache, segment.filename, segment.size, segment.modified_ms)
+			if !cached && probe {info = cache_probe(cache, segment)}
+			segment.streams = info.streams
+			if info.duration_secs > 0 {
+				segment.duration_secs = info.duration_secs
 			} else {
 				segment.duration_secs =
 					f64(max(segment.modified_ms - segment.created_ms, MIN_DURATION_MS)) / 1000
@@ -148,7 +152,6 @@ summary_clone :: proc(s: Summary, allocator := context.allocator) -> Summary {
 	return clone
 }
 
-// Frees everything `s` owns and leaves it empty.
 summary_destroy :: proc(s: ^Summary) {
 	allocator := s.segments.allocator
 	for segment in s.segments {
@@ -157,6 +160,23 @@ summary_destroy :: proc(s: ^Summary) {
 	}
 	delete(s.segments)
 	s^ = {}
+}
+
+// Drops segment `i`, whose file is gone, from `s` and its totals.
+@(private)
+summary_remove :: proc(s: ^Summary, i: int) {
+	allocator := s.segments.allocator
+	segment := s.segments[i]
+	delete(segment.filename, allocator)
+	delete(segment.path, allocator)
+	ordered_remove(&s.segments, i)
+	s.total_duration_secs -= segment.duration_secs
+	s.total_size -= segment.size
+	s.oldest_ms, s.newest_ms = 0, 0
+	if count := len(s.segments); count > 0 {
+		s.oldest_ms = s.segments[0].start_ms
+		s.newest_ms = s.segments[count - 1].end_ms
+	}
 }
 
 // Whether a directory entry is a video file to list. The listing cannot tell the type of a file another

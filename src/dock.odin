@@ -172,11 +172,11 @@ dock_controls_row :: proc(a: ^App, r: Rect) {
 	actions := &BUFFER_ACTIONS
 
 	export_label, export_short := actions[.Export_Clip].label, "Export"
-	if a.jobs.busy && a.jobs.kind == .Export_Clip {
-		verb := "Copying" if a.jobs.target == .Copy else "Exporting"
-		export_label = fmt.tprintf("%s... %d%%", verb, int(math.round(a.jobs.fraction * 100)))
-		if a.jobs.fraction <= 0 && a.jobs.stage != "" {
-			export_label = a.jobs.stage
+	if job := jobs_status(a); job.kind == .Export_Clip {
+		verb := "Copying" if job.target == .Copy else "Exporting"
+		export_label = fmt.tprintf("%s... %d%%", verb, int(math.round(job.fraction * 100)))
+		if job.fraction <= 0 && job.stage != "" {
+			export_label = job.stage
 		}
 		export_short = export_label
 	}

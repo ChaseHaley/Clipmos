@@ -234,6 +234,7 @@ service_start :: proc(
 	for k in kept {append(&s.kept, buffer.Kept{start_ms = k.start_ms, end_ms = k.end_ms})}
 	s.queue = make([dynamic]Command)
 	host.inbox_init(&s.inbox, waker)
+	buffer.cache_init(&s.cache, s.allocator)
 	buffer.cache_load(&s.cache, s.cache_path)
 	s.thread = thread.create_and_start_with_poly_data(s, service_run, init_context = context)
 	if s.thread == nil {
@@ -476,20 +477,9 @@ service_tick :: proc(s: ^Service, elapsed: time.Duration) {
 	}
 
 	s.since_prune += elapsed
-	if s.since_prune >= s.options.prune_every {
-		s.since_prune = 0
-		oldest_ms, has := buffer.prune(
-			s.cfg.buffer_dir,
-			s.cfg.rolling_minutes,
-			&s.cache,
-			is_recording,
-			now_ms(),
-			s.kept[:],
-		)
-		if has {post(s, Pruned{oldest_ms = oldest_ms})}
-	}
-
-	post_snapshot(s)
+	prune := s.since_prune >= s.options.prune_every
+	if prune {s.since_prune = 0}
+	post_snapshot(s, prune = prune)
 }
 
 // Runs one UI command on the service thread and posts its notices and replies.
@@ -537,18 +527,15 @@ run_command :: proc(s: ^Service, cmd: ^Command) {
 			sync.mutex_unlock(&s.state_mutex)
 		}
 	case Cmd_Clear_Buffer:
-		deleted := buffer.clear(s.cfg.buffer_dir, &s.cache, s.client.status.recording, now_ms(), s.kept[:])
+		summary := buffer.scan(s.cfg.buffer_dir, &s.cache, s.client.status.recording, now_ms())
+		defer buffer.summary_destroy(&summary)
+		deleted := buffer.clear(&summary, s.kept[:])
 		post(s, Cleared{deleted = deleted})
 		notice(s, "Cleared buffer (%d segments deleted)", deleted)
 	case Cmd_Delete_Range:
-		deleted := buffer.delete_range(
-			s.cfg.buffer_dir,
-			&s.cache,
-			s.client.status.recording,
-			c.start_ms,
-			c.end_ms,
-			now_ms(),
-		)
+		summary := buffer.scan(s.cfg.buffer_dir, &s.cache, s.client.status.recording, now_ms())
+		defer buffer.summary_destroy(&summary)
+		deleted := buffer.delete_range(&summary, c.start_ms, c.end_ms)
 		post(
 			s,
 			Deleted_Range {
@@ -679,16 +666,22 @@ split_recording :: proc(s: ^Service) {
 	}
 }
 
-// Scans the buffer with the cached recording flag, saves the probe cache if the scan changed it, and
-// posts the snapshot. Without `probe`, files the cache lacks are not probed (see buffer.scan).
+// Scans the buffer with the cached recording flag, prunes it when `prune` is set, saves the probe cache if
+// the scan changed it, and posts the snapshot. Without `probe`, files the cache lacks are not probed (see
+// buffer.scan).
 @(private)
-post_snapshot :: proc(s: ^Service, probe := true) {
+post_snapshot :: proc(s: ^Service, probe := true, prune := false) {
 	now := now_ms()
 	// A lost connection forgets the scene check, so reconnecting to an empty scene warns again.
 	if !obs.client_connected(&s.client) {s.scene_check = .Unknown}
 	status := s.client.status
 	status.record_timecode = strings.clone(status.record_timecode, s.allocator)
 	status.last_error = strings.clone(status.last_error, s.allocator)
+	summary := buffer.scan(s.cfg.buffer_dir, &s.cache, status.recording, now, s.allocator, probe)
+	if prune {
+		oldest_ms, has := buffer.prune(&summary, s.cfg.rolling_minutes, s.kept[:])
+		if has {post(s, Pruned{oldest_ms = oldest_ms})}
+	}
 	snapshot := Snapshot {
 		obs                 = status,
 		auto                = service_auto(s),
@@ -696,7 +689,7 @@ post_snapshot :: proc(s: ^Service, probe := true) {
 		obs_process_running = s.obs_process_running,
 		scene_check         = s.scene_check,
 		scene_name          = strings.clone(s.scene_name, s.allocator),
-		buffer              = buffer.scan(s.cfg.buffer_dir, &s.cache, status.recording, now, s.allocator, probe),
+		buffer              = summary,
 		scanned_ms          = now,
 	}
 	buffer.cache_save(&s.cache, s.cache_path)
