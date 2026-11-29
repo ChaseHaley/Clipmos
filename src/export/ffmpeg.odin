@@ -31,7 +31,7 @@ progress as key=value lines on stdout. Allocated with `allocator`.
 */
 @(private)
 ffmpeg_argv :: proc(tools: ^process.Tools, allocator: runtime.Allocator) -> [dynamic]string {
-	argv := process.ffmpeg_argv(process.tool_path(tools, .Ffmpeg, allocator), allocator)
+	argv := process.ffmpeg_argv(tools, allocator)
 	append(&argv, "-y", "-nostats", "-progress", "pipe:1")
 	return argv
 }

@@ -90,12 +90,13 @@ decode_argv :: proc(
 	start_secs, length_secs: f64,
 	allocator: runtime.Allocator,
 ) -> []string {
-	argv := process.ffmpeg_argv(process.tool_path(tools, .Ffmpeg, allocator), allocator)
+	argv := process.ffmpeg_argv(tools, allocator)
 	if length_secs > 0 {
 		append(&argv, "-ss", fmt.aprintf("%.3f", start_secs, allocator = allocator))
 		append(&argv, "-t", fmt.aprintf("%.3f", length_secs, allocator = allocator))
 	}
-	append(&argv, "-i", path, "-vn", "-ac", "1", "-ar", "8000", "-f", "s16le", "-acodec", "pcm_s16le", "pipe:1")
+	rate := fmt.aprint(SAMPLE_RATE, allocator = allocator)
+	append(&argv, "-i", path, "-vn", "-ac", "1", "-ar", rate, "-f", "s16le", "-acodec", "pcm_s16le", "pipe:1")
 	return argv[:]
 }
 
