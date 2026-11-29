@@ -58,13 +58,22 @@ Part_Encode :: struct {
 	encoder:     Encoder,
 	// The average video bitrate in kbit/s; 0 encodes at a constant quality instead.
 	video_kbps:  int,
-	// The constant quality and bitrate cap when video_kbps is 0; Original keeps the high default quality.
+	// The constant quality and bitrate cap when video_kbps is 0; one without a quality, such as Original,
+	// keeps the high default quality.
 	compression: Compression,
 	// The audio bitrate in kbit/s; 0 means the compression's, or DEFAULT_AUDIO_KBPS at Original.
 	audio_kbps:  int,
 	// The output picture height; 0 keeps the source's.
 	height:      int,
+	// With video_kbps and libx264: 1 or 2 for the first or second of two passes, which share their stats
+	// through the files named from `passlog`; 0 encodes in one pass.
+	pass:        int,
+	passlog:     string,
 }
+
+// The libx264 preset of two-pass encodes, which are for the best picture at a size rather than speed.
+@(private)
+TWO_PASS_PRESET :: "slow"
 
 // The audio bitrate of re-encoded parts and the audio mix, in kbit/s, unless an export asks for another.
 @(private)
@@ -215,8 +224,8 @@ SILENCE :: "anullsrc=r=48000:cl=stereo"
 
 /*
 Re-encodes one montage part straight from its source files: each piece is an accurately seeked
-input (`-ss` before `-i`, decoded from the keyframe before), and part_filter does the rest.
-Allocated with `allocator`; use an arena.
+input (`-ss` before `-i`, decoded from the keyframe before), and part_filter does the rest. A first
+pass writes only its stats, not `out_path`. Allocated with `allocator`; use an arena.
 */
 part_encode_argv :: proc(p: Part_Encode, out_path: string, allocator := context.allocator) -> []string {
 	argv := ffmpeg_argv(allocator)
@@ -229,14 +238,18 @@ part_encode_argv :: proc(p: Part_Encode, out_path: string, allocator := context.
 	case .Nvenc:
 		append(&argv, "-c:v", "h264_nvenc", "-preset", "p4")
 	case .X264:
-		append(&argv, "-c:v", "libx264", "-preset", "veryfast")
+		append(&argv, "-c:v", "libx264", "-preset", p.pass > 0 ? TWO_PASS_PRESET : "veryfast")
 	}
-	if p.video_kbps > 0 {
+	if p.pass > 0 {
+		// The second pass spends the bits where the first found the picture needs them, so peaks are not
+		// capped.
+		pass := fmt.aprintf("%d", p.pass, allocator = allocator)
+		append(&argv, "-b:v", kbps(p.video_kbps, allocator), "-pass", pass, "-passlogfile", p.passlog)
+	} else if p.video_kbps > 0 {
 		// Peaks may reach half again the average, so busy moments keep their detail.
 		append(&argv, "-b:v", kbps(p.video_kbps, allocator), "-maxrate", kbps(p.video_kbps * 3 / 2, allocator))
 		append(&argv, "-bufsize", kbps(p.video_kbps * 2, allocator))
-	} else if p.compression != .Original {
-		preset := compression_preset(p.compression)
+	} else if preset := compression_preset(p.compression); preset.quality > 0 {
 		quality := fmt.aprintf("%d", preset.quality, allocator = allocator)
 		append(&argv, p.encoder == .Nvenc ? "-cq" : "-crf", quality)
 		// Without an average bitrate h264_nvenc aims at its default one instead of the constant quality.
@@ -248,7 +261,11 @@ part_encode_argv :: proc(p: Part_Encode, out_path: string, allocator := context.
 	}
 	audio := kbps(audio_kbps_for(p.audio_kbps, p.compression), allocator)
 	append(&argv, "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", audio, "-ar", "48000")
-	append(&argv, "-movflags", "+faststart", out_path)
+	if p.pass == 1 {
+		append(&argv, "-f", "null", "NUL")
+	} else {
+		append(&argv, "-movflags", "+faststart", out_path)
+	}
 	return argv[:]
 }
 

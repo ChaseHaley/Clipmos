@@ -199,6 +199,8 @@ Progress_Log :: struct {
 	monotonic:        bool,
 	cancel_on_encode: bool,
 	cancel:           ^bool,
+	// Whether a stage was the second of two passes.
+	second_pass:      bool,
 }
 
 @(private = "file")
@@ -208,6 +210,7 @@ log_progress :: proc(fraction: f64, stage: string, user: rawptr) {
 	if fraction < log.last {log.monotonic = false}
 	log.last = fraction
 	log.calls += 1
+	if strings.has_suffix(stage, "pass 2 of 2") {log.second_pass = true}
 	if log.cancel_on_encode && strings.has_prefix(stage, "Encoding") {log.cancel^ = true}
 }
 
@@ -812,8 +815,63 @@ share_copy_fits_the_size_limit :: proc(t: ^testing.T) {
 	testing.expect_value(t, file_count(t, req.clips_dir), 0)
 }
 
-// The expected size of an export: the footage's at Original, and the bitrate caps' when a compression is
-// smaller.
+// Discord keeps a clip that fits its size lossless, and otherwise encodes it in two passes that fill the size
+// (here a copy limit smaller than Discord's) without going over it.
+@(test)
+discord_export_fills_its_size :: proc(t: ^testing.T) {
+	dir, made := make_temp(t)
+	if !made {return}
+	defer os.remove_all(dir)
+	segments, generated := make_large_segment(t, dir)
+	if !generated {return}
+
+	lossless_req := export.Clip_Request{segments, BASE_MS, BASE_MS + 4000, "lossless", join(dir, "lossless")}
+	lossless := export.export_clip(lossless_req, nil, nil, nil)
+	defer export.result_destroy(&lossless)
+	if !testing.expectf(t, lossless.ok, "the lossless export failed: %s", lossless.message) {return}
+	if !testing.expect(t, lossless.saved.size < export.DISCORD_BYTES, "the test footage is over Discord's size") {
+		return
+	}
+	saved_req := export.Clip_Request{segments, BASE_MS, BASE_MS + 4000, "discord", join(dir, "discord")}
+	saved := export.export_clip_with(saved_req, {compression = .Discord}, nil, nil, nil)
+	defer export.result_destroy(&saved)
+	if testing.expectf(t, saved.ok, "the Discord save failed: %s", saved.message) {
+		testing.expect_value(t, saved.saved.size, lossless.saved.size)
+		testing.expectf(t, strings.has_suffix(saved.saved.filename, "_discord.mp4"), "filename %q", saved.saved.filename)
+	}
+
+	req := export.Montage_Request {
+		segments  = segments,
+		parts     = []export.Part{{BASE_MS, BASE_MS + 4000, 1, false, 1}},
+		clips_dir = join(dir, "copy"),
+	}
+	limit := lossless.saved.size / 3
+	log := Progress_Log {
+		in_range = true,
+	}
+	options := export.Montage_Options {
+		compression = .Discord,
+		fallback    = "clip",
+	}
+	fitted := export.export_share(req, limit, options, log_progress, &log, nil)
+	defer export.result_destroy(&fitted)
+	if !testing.expectf(t, fitted.ok, "the Discord copy failed: %s", fitted.message) {return}
+	size := fitted.saved.size
+	testing.expectf(t, size <= limit, "the copy is %d bytes, over the %d limit", size, limit)
+	testing.expectf(t, f64(size) >= 0.8 * f64(limit), "the copy is %d bytes, far under the %d limit", size, limit)
+	got := media_duration(t, fitted.saved.path)
+	testing.expectf(t, abs(got - 4) <= DURATION_SLACK, "duration %v, want 4", got)
+	types := stream_types(t, fitted.saved.path)
+	testing.expectf(t, strings.contains(types, "video") && strings.contains(types, "audio"), "streams %q", types)
+	testing.expect_value(t, file_count(t, req.clips_dir), 1)
+	testing.expect(t, log.second_pass, "the copy was not encoded in two passes")
+	// A copy this small can overshoot on the container alone, and its retry starts the progress over.
+	testing.expect(t, log.in_range)
+	testing.expectf(t, log.last > 0.99, "final progress %v", log.last)
+}
+
+// The expected size of an export: the footage's at Original, the bitrate caps' when a compression is smaller,
+// and at Discord the footage's while it fits, else what two passes aim at.
 @(test)
 estimate_size_follows_compression :: proc(t: ^testing.T) {
 	// A minute recorded at 50 Mbit/s, of which ten seconds are exported.
@@ -830,10 +888,15 @@ estimate_size_follows_compression :: proc(t: ^testing.T) {
 	testing.expectf(t, near(smaller, 15_200_000), "Smaller is %d", smaller)
 	compact := export.estimate_size(req, .Compact)
 	testing.expectf(t, near(compact, 6_410_000), "Compact is %d", compact)
-	// At 2x the part plays half as long.
+	// Too big for Discord, it is the 97% of 50 MB two passes aim at.
+	discord := export.estimate_size(req, .Discord)
+	testing.expectf(t, near(discord, 48_500_000), "Discord is %d", discord)
+	// At 2x the part plays half as long, and fits Discord as it is.
 	req.parts = []export.Part{{0, 10_000, 2, false, 1}}
 	fast := export.estimate_size(req, .Original)
 	testing.expectf(t, near(fast, 31_250_000), "Original at 2x is %d", fast)
+	fast_discord := export.estimate_size(req, .Discord)
+	testing.expectf(t, near(fast_discord, 31_250_000), "Discord at 2x is %d", fast_discord)
 }
 
 // Whether `flag` is directly followed by `value` somewhere in `argv`.
