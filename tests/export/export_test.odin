@@ -716,6 +716,36 @@ share_copy_fits_the_size_limit :: proc(t: ^testing.T) {
 	testing.expect_value(t, file_count(t, req.dir), 0)
 }
 
+// A copy expected to fit its limit as it is, because the scan undercounts its footage, but that comes out
+// over the limit is re-encoded at the bitrate that fits instead.
+@(test)
+share_copy_that_comes_out_too_big_is_reencoded :: proc(t: ^testing.T) {
+	dir, made := make_temp(t)
+	if !made {return}
+	defer os.remove_all(dir)
+	segments, generated := make_large_segment(t, dir)
+	if !generated {return}
+	req := clip(segments, BASE_MS, BASE_MS + 4000, join(dir, "saved"))
+	saved := run_export(req, {}, nil, nil, nil)
+	defer export.result_destroy(&saved)
+	if !expect_saved(t, saved, "the lossless export") {return}
+
+	limit := saved.saved.size / 2
+	segments[0].size = limit / 4
+	plan := export.plan(req, {limit_bytes = limit})
+	testing.expectf(t, plan.fits && plan.expected_bytes <= limit, "the copy is not expected to fit: %v", plan)
+	req.dir = join(dir, "copy")
+	copy := run_export(req, {limit_bytes = limit}, nil, nil, nil)
+	defer export.result_destroy(&copy)
+	if expect_saved(t, copy, "the copy that came out too big") {
+		size := copy.saved.size
+		testing.expectf(t, size <= limit, "the copy is %d bytes, over the %d limit", size, limit)
+		got := media_duration(t, copy.saved.path)
+		testing.expectf(t, abs(got - 4) <= DURATION_SLACK, "duration %v, want 4", got)
+		testing.expect_value(t, file_count(t, req.dir), 1)
+	}
+}
+
 // Discord keeps a clip that fits its size lossless, and otherwise encodes it in two passes that fill the size
 // (here a copy limit smaller than Discord's) without going over it.
 @(test)
