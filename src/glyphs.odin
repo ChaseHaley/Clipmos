@@ -14,16 +14,12 @@ Glyph :: enum {
 	Stop,
 	Film,
 	Gamepad,
-	Plug,
-	Unplug,
-	Wrench,
 	Gear,
 	Trash,
 	Refresh,
 	Scissors,
 	Bookmark,
 	Plus,
-	Minus,
 	Close,
 	Check,
 	Up,
@@ -31,12 +27,10 @@ Glyph :: enum {
 	Left,
 	Right,
 	Folder,
-	Music,
 	Volume,
 	Mute,
 	Split,
 	Copy,
-	Link,
 	Download,
 	Crown,
 	Flame,
@@ -66,7 +60,6 @@ Glyph :: enum {
 	Pin,
 	Filter,
 	Gauge,
-	Gem,
 }
 
 // The glyphs Cosmos already draws, by its own icon.
@@ -79,16 +72,12 @@ GLYPH_ICONS := [Glyph]ui.Icon {
 	.Stop         = .None,
 	.Film         = .None,
 	.Gamepad      = .None,
-	.Plug         = .None,
-	.Unplug       = .None,
-	.Wrench       = .None,
 	.Gear         = .Settings,
 	.Trash        = .Trash,
 	.Refresh      = .None,
 	.Scissors     = .None,
 	.Bookmark     = .None,
 	.Plus         = .Add,
-	.Minus        = .None,
 	.Close        = .Close,
 	.Check        = .Check,
 	.Up           = .Arrow_Up,
@@ -96,12 +85,10 @@ GLYPH_ICONS := [Glyph]ui.Icon {
 	.Left         = .Chevron_Left,
 	.Right        = .Chevron_Right,
 	.Folder       = .Folder,
-	.Music        = .None,
 	.Volume       = .None,
 	.Mute         = .None,
 	.Split        = .None,
 	.Copy         = .Copy,
-	.Link         = .Link,
 	.Download     = .None,
 	.Crown        = .None,
 	.Flame        = .None,
@@ -131,7 +118,6 @@ GLYPH_ICONS := [Glyph]ui.Icon {
 	.Pin          = .None,
 	.Filter       = .Filter,
 	.Gauge        = .None,
-	.Gem          = .None,
 }
 
 // Draws `g` centred in `r` in `color`: at the icon-button size where `r` has room, smaller in tight spots.
@@ -251,15 +237,6 @@ pen_speaker :: proc(p: Glyph_Pen) {
 	pen_path(p, {2, 6}, {5, 6}, {8.5, 2.5}, {8.5, 13.5}, {5, 10}, {2, 10}, {2, 6})
 }
 
-// The plug shared by Plug and Unplug.
-@(private = "file")
-pen_plug :: proc(p: Glyph_Pen) {
-	pen_path(p, {6, 1.5}, {6, 4.5})
-	pen_path(p, {10, 1.5}, {10, 4.5})
-	pen_path(p, {4, 4.5}, {12, 4.5}, {12, 7.5}, {10, 10}, {6, 10}, {4, 7.5}, {4, 4.5})
-	pen_path(p, {8, 10}, {8, 14.5})
-}
-
 // The magnifier shared by Zoom_In and Zoom_Out.
 @(private = "file")
 pen_magnifier :: proc(p: Glyph_Pen) {
@@ -294,14 +271,6 @@ glyph_paint :: proc(p: Glyph_Pen, g: Glyph) {
 		pen_path(p, {5.25, 6.75}, {5.25, 9.75})
 		pen_disc(p, 10.5, 7.25, 0.9)
 		pen_disc(p, 12, 9.25, 0.9)
-	case .Plug:
-		pen_plug(p)
-	case .Unplug:
-		pen_plug(p)
-		pen_path(p, {2, 2}, {14, 14})
-	case .Wrench:
-		pen_path(p, {2.5, 13.5}, {8.5, 7.5})
-		pen_arc(p, 10.5, 5.5, 3, 2.4, 4.7)
 	case .Refresh:
 		pen_arc(p, 8, 8, 5.5, -0.4, 5.1)
 		pen_path(p, {6, 1}, {8.4, 2.5}, {6.4, 4.6})
@@ -312,11 +281,6 @@ glyph_paint :: proc(p: Glyph_Pen, g: Glyph) {
 		pen_path(p, {10.2, 10}, {4, 2.5})
 	case .Bookmark:
 		pen_path(p, {4, 2}, {12, 2}, {12, 14}, {8, 11}, {4, 14}, {4, 2})
-	case .Minus:
-		pen_path(p, {3, 8}, {13, 8})
-	case .Music:
-		pen_path(p, {10.5, 11.5}, {10.5, 2.5}, {14, 4})
-		pen_ring(p, 8, 11.5, 2.5)
 	case .Volume:
 		pen_speaker(p)
 		pen_arc(p, 9, 8, 3, -0.8, 1.6)
@@ -429,10 +393,5 @@ glyph_paint :: proc(p: Glyph_Pen, g: Glyph) {
 		pen_arc(p, 8, 10.5, 6.5, math.PI, math.PI)
 		pen_path(p, {8, 10.5}, {11.5, 6})
 		pen_disc(p, 8, 10.5, 1.25)
-	case .Gem:
-		// A cut gem: its outline, the girdle across it and the facets down to its point.
-		pen_path(p, {4.5, 2.5}, {11.5, 2.5}, {14.5, 6}, {8, 14}, {1.5, 6}, {4.5, 2.5})
-		pen_path(p, {1.5, 6}, {14.5, 6})
-		pen_path(p, {6, 2.5}, {5.5, 6}, {8, 14}, {10.5, 6}, {10, 2.5})
 	}
 }
