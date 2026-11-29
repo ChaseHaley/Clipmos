@@ -70,7 +70,7 @@ Glyph :: enum {
 }
 
 // The glyphs Cosmos already draws, by its own icon.
-@(private = "file")
+@(private = "file", rodata)
 GLYPH_ICONS := [Glyph]ui.Icon {
 	.None         = .None,
 	.Play         = .None,
