@@ -3,7 +3,6 @@ package audiolib
 
 import "core:crypto/hash"
 import "core:encoding/hex"
-import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:time"
@@ -63,7 +62,7 @@ partial file behind. Reports progress through `progress` (may be nil) and stops 
 nil) becomes true; blocks, so it belongs on a worker thread. Call process.tool_refresh afterwards so
 imports use the new copy.
 
-On success message is empty; otherwise it is the text to show, allocated with `allocator`.
+The error's detail is allocated with `allocator`.
 */
 @(require_results)
 ytdlp_install :: proc(
@@ -73,11 +72,10 @@ ytdlp_install :: proc(
 	cancel: ^bool,
 	allocator := context.allocator,
 ) -> (
-	message: string,
-	ok: bool,
+	err: Error,
 ) {
-	if err := os.make_directory_all(bin_dir); err != nil {
-		return fmt.aprintf("Could not create %s: %s", bin_dir, os.error_string(err), allocator = allocator), false
+	if os_error := os.make_directory_all(bin_dir); os_error != nil {
+		return {failure = .File, os_error = os_error}
 	}
 	target := join(bin_dir, YTDLP_FILE, context.allocator)
 	defer delete(target)
@@ -94,39 +92,32 @@ ytdlp_install :: proc(
 		user     = user,
 	}
 	report(&download, 0, "Checking the latest yt-dlp")
-	message, ok = fetch(sums_url, sums_path, cancel, allocator)
-	if !ok {return}
+	if err = fetch(sums_url, sums_path, cancel, allocator); err.failure != .None {return}
 	sums, read_err := os.read_entire_file(sums_path, context.allocator)
 	defer delete(sums)
-	if read_err != nil {
-		reason := os.error_string(read_err)
-		return fmt.aprintf("Could not read yt-dlp's checksums: %s", reason, allocator = allocator), false
-	}
+	if read_err != nil {return {failure = .File, os_error = read_err}}
 	expected, listed := sha256sums_lookup(string(sums), YTDLP_FILE)
-	if !listed {return strings.clone("yt-dlp's checksum list has no entry for yt-dlp.exe", allocator), false}
+	if !listed {return {failure = .Not_Listed}}
 
 	report(&download, YTDLP_LISTED, "Downloading yt-dlp")
-	message, ok = fetch(exe_url, partial, cancel, allocator)
-	if !ok {return}
+	if err = fetch(exe_url, partial, cancel, allocator); err.failure != .None {return}
 	report(&download, YTDLP_FETCHED, "Verifying yt-dlp")
 	actual, hashed := file_sha256(partial, context.allocator)
 	defer delete(actual)
-	if !hashed || !strings.equal_fold(actual, expected) {
-		return strings.clone("The downloaded yt-dlp does not match its published SHA-256", allocator), false
-	}
-	if err := os.rename(partial, target); err != nil {
-		return fmt.aprintf("Could not install yt-dlp: %s", os.error_string(err), allocator = allocator), false
+	if !hashed || !strings.equal_fold(actual, expected) {return {failure = .Mismatch}}
+	if os_error := os.rename(partial, target); os_error != nil {
+		return {failure = .File, os_error = os_error}
 	}
 	report(&download, 1, "Installed")
-	return "", true
+	return {}
 }
 
 /*
 Runs `bin_dir\yt-dlp.exe -U`, yt-dlp's self-update, which fetches and checks the latest release itself.
 Only the copy ytdlp_install manages should be updated this way; a copy on PATH belongs to whoever put
 it there. Blocks, so it belongs on a worker thread, and stops when `cancel` (may be nil) becomes true.
-message is yt-dlp's last word on success (such as "yt-dlp is up to date ...") or the failure to show;
-either way it is allocated with `allocator`.
+`said` is yt-dlp's last word on success (such as "yt-dlp is up to date ..."); a failure's detail is its
+last line on stderr, or on stdout when stderr is empty. Both are allocated with `allocator`.
 */
 @(require_results)
 ytdlp_update :: proc(
@@ -134,28 +125,21 @@ ytdlp_update :: proc(
 	cancel: ^bool,
 	allocator := context.allocator,
 ) -> (
-	message: string,
-	ok: bool,
+	said: string,
+	err: Error,
 ) {
 	exe := join(bin_dir, YTDLP_FILE, context.allocator)
 	defer delete(exe)
 	argv := [?]string{exe, "-U"}
-	result, err := process.run(argv[:], {timeout = YTDLP_TIMEOUT, cancel = cancel}, context.allocator)
+	result, spawn := process.run(argv[:], {timeout = YTDLP_TIMEOUT, cancel = cancel}, context.allocator)
 	defer delete(result.stdout)
 	defer delete(result.stderr)
-	switch {
-	case err != .None:
-		return strings.clone("Could not run yt-dlp to update it", allocator), false
-	case result.cancelled:
-		return strings.clone("yt-dlp update cancelled", allocator), false
-	case result.timed_out:
-		return strings.clone("yt-dlp update timed out", allocator), false
-	case result.exit_code != 0:
-		reason := last_line(result.stderr)
-		if reason == "" {reason = last_line(result.stdout)}
-		return fmt.aprintf("yt-dlp update failed: %s", reason, allocator = allocator), false
+	err = run_error(result, spawn, allocator)
+	if err.failure == .Program_Failed && err.detail == "" {
+		err.detail = strings.clone(last_line(result.stdout), allocator)
 	}
-	return strings.clone(last_line(result.stdout), allocator), true
+	if err.failure != .None {return "", err}
+	return strings.clone(last_line(result.stdout), allocator), {}
 }
 
 /*
@@ -198,36 +182,18 @@ file_sha256 :: proc(path: string, allocator := context.allocator) -> (digest: st
 }
 
 /*
-Downloads url to path with Windows' curl.exe, following redirects and failing on HTTP errors. On
-failure message is the text to show, allocated with `allocator`; a cancel reads "yt-dlp download
-cancelled".
+Downloads url to path with Windows' curl.exe, following redirects and failing on HTTP errors. A
+failure's detail is allocated with `allocator`.
 */
 @(private, require_results)
-fetch :: proc(
-	url, path: string,
-	cancel: ^bool,
-	allocator := context.allocator,
-) -> (
-	message: string,
-	ok: bool,
-) {
+fetch :: proc(url, path: string, cancel: ^bool, allocator := context.allocator) -> Error {
 	curl := curl_path(context.allocator)
 	defer delete(curl)
 	argv := [?]string{curl, "-L", "--fail", "--silent", "--show-error", "-o", path, url}
-	result, err := process.run(argv[:], {timeout = YTDLP_TIMEOUT, cancel = cancel}, context.allocator)
+	result, spawn := process.run(argv[:], {timeout = YTDLP_TIMEOUT, cancel = cancel}, context.allocator)
 	defer delete(result.stdout)
 	defer delete(result.stderr)
-	switch {
-	case err != .None:
-		return strings.clone("Could not run curl.exe to download yt-dlp", allocator), false
-	case result.cancelled:
-		return strings.clone("yt-dlp download cancelled", allocator), false
-	case result.timed_out:
-		return strings.clone("yt-dlp download timed out", allocator), false
-	case result.exit_code != 0:
-		return fmt.aprintf("Could not download yt-dlp: %s", last_line(result.stderr), allocator = allocator), false
-	}
-	return "", true
+	return run_error(result, spawn, allocator)
 }
 
 // %SystemRoot%\System32\curl.exe, which every supported Windows ships, or the bare name for PATH lookup
