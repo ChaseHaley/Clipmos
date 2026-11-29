@@ -78,24 +78,20 @@ editor_destroy :: proc(a: ^App) {
 	field_destroy(&e.speed_field)
 }
 
-// Entering the Editor pauses the Buffer viewer (it must not resume on its own later), reloads the audio
-// library and the title, which the Buffer view may have edited.
+// Entering the Editor reloads the audio library and the title, which the Buffer view may have edited.
 editor_enter :: proc(a: ^App) {
-	viewer_suspend(a)
 	library_refresh(a)
 	field_set(&a.editor.title_field, a.montage.title)
 	a.editor.label_for = 0
 	editor_selection_fix(a)
 }
 
-// Leaving the Editor stops its playback, drops what its timeline was doing and gives the viewer back its
-// rendering.
+// Leaving the Editor stops its playback and drops what its timeline was doing.
 editor_leave :: proc(a: ^App) {
 	editor_set_playing(a, false)
 	editor_menu_close(a)
 	editor_timeline_reset(a)
 	focus_clear(a)
-	viewer_resume(a)
 }
 
 // Keeps the selection on an existing part or audio clip: when a selected part is gone, the part that took
@@ -373,12 +369,6 @@ editor_keys :: proc(a: ^App) {
 }
 
 @(private = "file")
-editor_back :: proc(a: ^App) {
-	editor_leave(a)
-	a.mode = .Buffer
-}
-
-@(private = "file")
 editor_empty_draw :: proc(a: ^App, r: Rect) {
 	pal := palette(a)
 	w := min(dp(a, 320), r.width - dp(a, 2 * EDITOR_PAD_X))
@@ -395,7 +385,7 @@ editor_empty_draw :: proc(a: ^App, r: Rect) {
 	row := cut_top(&inner, dp(a, EDITOR_ROW_H))
 	back_rect := Rect{row.x + (row.width - bw) / 2, row.y, bw, row.height}
 	if button(a, id_of("editor.empty.back"), back_rect, label, .Primary, .Left) {
-		editor_back(a)
+		app_set_mode(a, .Buffer)
 	}
 }
 
@@ -414,7 +404,7 @@ editor_transport_draw :: proc(a: ^App, r: Rect) {
 	back :: "Back to Buffer"
 	back_rect := cut_left(&row, button_width(a, back, .Left, .Ghost))
 	if button(a, id_of("editor.back"), back_rect, back, .Ghost, .Left) {
-		editor_back(a)
+		app_set_mode(a, .Buffer)
 	}
 	_ = cut_left(&row, gap)
 	playing := editor_playing(a)
