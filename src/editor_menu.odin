@@ -23,7 +23,7 @@ EDITOR_MENU_MIN_WIDTH :: 180
 // The menu's anchor: the timeline's lanes, whose going away closes it.
 @(private = "file")
 editor_menu_anchor :: proc() -> Id {
-	return id_of("editor.lanes")
+	return id_of(EDITOR_LANES_ID)
 }
 
 editor_menu_open :: proc(a: ^App, pos: [2]f32, kind: Editor_Menu_Kind, id: u64) {
@@ -57,11 +57,10 @@ editor_menu_draw :: proc(a: ^App) {
 	rows := menu_rows(a, panel)
 	for action in items {
 		info := editor_actions[action]
-		danger := action == .Delete || action == .Delete_Track
 		id := id_of("editor_menu.item", int(action))
-		if !menu_row(a, id, &rows, info.label, info.glyph, info.shortcut, danger) {continue}
+		if !menu_row(a, id, &rows, info.label, info.glyph, info.shortcut, info.danger) {continue}
 		popup_close(a)
-		editor_act(a, action, menu.id)
+		editor_act_on(a, action, menu.id)
 		return
 	}
 }

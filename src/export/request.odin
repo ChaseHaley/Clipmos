@@ -48,7 +48,7 @@ montage_request :: proc(
 			Part {
 				start_ms = part.start_ms,
 				end_ms = part.end_ms,
-				speed = montage.part_speed(part),
+				speed = part.speed,
 				muted = part.muted || m.clip_muted,
 				volume = montage.part_gain(m, part),
 			},

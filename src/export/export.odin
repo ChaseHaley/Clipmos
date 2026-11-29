@@ -23,7 +23,7 @@ import "clipmos:buffer"
 import "clipmos:process"
 
 // One montage part: a range of absolute time played at `speed`, with its own audio at gain `volume` or
-// muted. Speed and gain are the montage's resolved values (montage.part_speed and part_gain).
+// muted. Speed and gain are the montage's resolved values (the part's speed and montage.part_gain).
 Part :: struct {
 	start_ms, end_ms: i64,
 	speed:            f64,

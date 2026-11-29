@@ -56,8 +56,13 @@ EDITOR_VOLUME_STEP :: 0.05
 // the way of a press in its middle that moves it.
 EDITOR_GAIN_FLOOR_DB :: -24.0
 EDITOR_GAIN_TOP_DB :: 6.0206
-// One frame of 60 fps footage: an end trim lands the playhead this far before the part's end.
+// One frame of 60 fps footage: the step of the frame keys near a part's end, and how far before the part's
+// end an end trim lands the playhead.
 EDITOR_FRAME_SECS :: 1.0 / 60
+// The lanes' background, which the right-click menu anchors to.
+EDITOR_LANES_ID :: "editor.lanes"
+// What a part whose footage left the buffer shows; preview and export skip it.
+FOOTAGE_PRUNED :: "Footage pruned"
 
 // What a held left button is doing on the timeline. A press on a clip waits as Part_Press or Audio_Press
 // until the pointer travels EDITOR_DRAG_SLOP, so a click only selects.
@@ -107,8 +112,6 @@ Editor_Drag :: struct {
 	new_track:  bool,
 	drop_at:    f64,
 	drop_row:   int,
-	// A library drop's item, as an index into library_items.
-	item:       int,
 	// The lane a gain line was grabbed in, and the gain and fades of what was pressed.
 	lane:       Rect,
 	gain:       f64,
@@ -137,6 +140,9 @@ Editor_Timeline :: struct {
 	rename:       u64,
 	rename_field: Bound_Field,
 	wave:         [EDITOR_WAVE_MAX]f32,
+	// The serve name (owned) of the library item a Library drag carries: the library's list may be read
+	// again while the drag is under way.
+	library_item: string,
 	// The lanes' rect and the view's scale as last laid out, which presses and zooms map against.
 	lanes:        Rect,
 	scale:        timeline.Scale,
@@ -173,6 +179,7 @@ editor_timeline_destroy :: proc(a: ^App) {
 	tl := &a.editor.timeline
 	delete(tl.slots)
 	bound_field_destroy(&tl.rename_field)
+	delete(tl.library_item)
 }
 
 // The height the timeline wants: its ruler, every row and the scrollbar.
@@ -252,7 +259,7 @@ editor_timeline_draw :: proc(a: ^App, r: Rect) {
 	// The ruler and the lanes' background seek; they register first, so the clips and controls drawn later
 	// take their own presses.
 	ruler_hit := interact(a, id_of("editor.ruler"), ruler, .Hand)
-	background := interact(a, id_of("editor.lanes"), area)
+	background := interact(a, id_of(EDITOR_LANES_ID), area)
 	if ruler_hit.pressed || background.pressed {
 		if background.pressed {editor_select(a, 0)}
 		editor_scrub_start(a, editor_secs_at(tl, area, a.ui.pointer.x))
@@ -676,7 +683,7 @@ editor_part_block_draw :: proc(a: ^App, part: montage.Part, block: Rect, covered
 	text(a, top, part.label, .Small, pal.text)
 	bottom := cut_top(&content, dp(a, EDITOR_PART_STATUS_H))
 	if !covered {
-		text(a, bottom, "Footage pruned", .Tiny, pal.warning)
+		text(a, bottom, FOOTAGE_PRUNED, .Tiny, pal.warning)
 	} else if part.muted {
 		glyph := cut_left(&bottom, min(bottom.height, dp(a, 14)))
 		glyph_draw(a, .Mute, glyph, pal.muted)
@@ -807,7 +814,7 @@ editor_clip_audio_lane :: proc(a: ^App, lane: Rect, boxes: []Editor_Box) {
 		action: Editor_Action = .Unmute if part.muted else .Mute
 		tip := editor_actions[action].label
 		if icon_button(a, id_of("editor.part_mute", int(part.id)), toggle, glyph, tip, selected = part.muted) {
-			editor_act(a, action, part.id)
+			editor_act_on(a, action, part.id)
 		}
 	}
 }
@@ -1068,7 +1075,7 @@ editor_head_draw :: proc(a: ^App, row: Editor_Row) -> bool {
 	muted := m.clip_muted
 	name := "Clip Audio"
 	volume, max_volume := m.clip_volume, montage.CLIP_VOLUME_MAX
-	target: u64 = EDITOR_CLIP_AUDIO
+	target: u64 = montage.CLIP_AUDIO_ID
 	if row.kind == .Track {
 		track := m.tracks[row.track]
 		muted, name, volume, max_volume, target = track.muted, track.name, track.volume, montage.TRACK_VOLUME_MAX,
@@ -1077,17 +1084,18 @@ editor_head_draw :: proc(a: ^App, row: Editor_Row) -> bool {
 	}
 
 	glyph: Glyph = .Mute if muted else .Volume
-	tip := "Unmute track" if muted else "Mute track"
+	mute: Editor_Action = .Unmute if muted else .Mute
+	tip := editor_actions[mute].label
 	mute_id := id_of("editor.track_mute", int(row.kind) * 1000 + row.track)
 	if icon_button(a, mute_id, cut_left(&inner, control), glyph, tip, selected = muted) {
-		editor_act(a, .Unmute if muted else .Mute, target)
+		editor_act_on(a, mute, target)
 	}
 	_ = cut_left(&inner, dp(a, 4))
 	if row.kind == .Track && a.ui.pointer_inside && rect_contains(head, a.ui.pointer) {
 		remove := editor_actions[.Delete_Track]
-		if icon_button(a, id_of("editor.track_remove", int(target)), cut_right(&inner, control), .Close,
+		if icon_button(a, id_of("editor.track_remove", int(target)), cut_right(&inner, control), remove.glyph,
 			   remove.label) {
-			editor_act(a, .Delete_Track, target)
+			editor_act_on(a, .Delete_Track, target)
 			return true
 		}
 	} else {
@@ -1124,7 +1132,7 @@ editor_head_draw :: proc(a: ^App, row: Editor_Row) -> bool {
 	slider_r.width = max(slider_r.width, dp(a, EDITOR_SLIDER_MIN_W))
 	slider_id := id_of("editor.track_volume", int(row.kind) * 1000 + row.track)
 	if slider(a, slider_id, slider_r, &volume, 0, max_volume, EDITOR_VOLUME_STEP) {
-		editor_set_volume(a, target, volume)
+		montage.set_volume(m, target, volume)
 	}
 	return false
 }
@@ -1154,15 +1162,15 @@ editor_scrollbar :: proc(a: ^App, bar: Rect, modal: bool) {
 }
 
 // Snaps output time `t` to the nearest snap point within EDITOR_SNAP pixels, unless Alt is held: the
-// montage's edit points (montage.edit_points: its start and end, the starts of its first `part_bounds`
-// parts and the edges of every audio clip but `exclude`) and the playhead.
+// montage's edit points that stay put while the part or audio clip `exclude` is edited (montage.edit_points)
+// and the playhead.
 @(private = "file")
-editor_snap :: proc(a: ^App, t: f64, exclude: u64, part_bounds: int) -> (snapped: f64, ok: bool) {
+editor_snap :: proc(a: ^App, t: f64, exclude: u64) -> (snapped: f64, ok: bool) {
 	tl := &a.editor.timeline
 	px := editor_px_per_sec(tl)
 	if .Alt in a.ui.modifiers || px <= 0 {return t, false}
 	reach := f64(dp(a, EDITOR_SNAP)) / px
-	points := montage.edit_points(a.montage, exclude, part_bounds, context.temp_allocator)
+	points := montage.edit_points(a.montage, exclude, context.temp_allocator)
 	// While a drag is under way, the playhead as it began: a trim moves the playhead along with its edge.
 	append(&points, tl.drag.playhead if tl.drag.kind != .None else a.editor.out_secs)
 	best, best_d := t, reach
@@ -1175,9 +1183,8 @@ editor_snap :: proc(a: ^App, t: f64, exclude: u64, part_bounds: int) -> (snapped
 // Snaps a span `length` long starting at `at` by whichever of its ends lies nearer a snap point.
 @(private = "file")
 editor_snap_span :: proc(a: ^App, at, length: f64, exclude: u64) -> (start: f64, snap_at: f64, ok: bool) {
-	bounds := len(a.montage.parts) + 1
-	s0, ok0 := editor_snap(a, at, exclude, bounds)
-	s1, ok1 := editor_snap(a, at + length, exclude, bounds)
+	s0, ok0 := editor_snap(a, at, exclude)
+	s1, ok1 := editor_snap(a, at + length, exclude)
 	switch {
 	case ok0 && (!ok1 || abs(s0 - at) <= abs(s1 - at - length)):
 		return s0, s0, true
@@ -1267,14 +1274,14 @@ editor_drag_update :: proc(a: ^App, rows: []Editor_Row, area: Rect) {
 		full := lane.y + lane.height - f32(editor_gain_share(1)) * lane.height
 		if abs(y - full) < dp(a, EDITOR_SNAP) / 2 && .Alt not_in a.ui.modifiers {gain = 1}
 		gain = math.round(gain * 100) / 100
-		editor_set_volume(a, d.id, gain)
+		montage.set_volume(m, d.id, gain)
 		if !held {d^ = {}}
 	case .Audio_Move:
 		editor_audio_move_update(a, rows, t, held)
 	case .Audio_Trim:
 		edge_at := d.at if d.edge == .Start else d.end
 		want := edge_at + (t - d.press_secs)
-		if s, ok := editor_snap(a, want, d.id, len(m.parts) + 1); ok {
+		if s, ok := editor_snap(a, want, d.id); ok {
 			want, d.snapped, d.snap_secs = s, true, s
 		}
 		montage.trim_audio_clip(m, d.id, d.edge, want)
@@ -1341,7 +1348,7 @@ editor_part_trim_update :: proc(a: ^App, t: f64, held: bool) {
 	edge_ms := d.start_ms if d.edge == .Start else d.end_ms
 	want := montage.part_source_at(pressed, montage.part_offset_at(pressed, f64(edge_ms)) + t - d.press_secs)
 	visual := d.out_start + montage.part_offset_at(pressed, want)
-	if s, snapped := editor_snap(a, visual, d.id, index + 1); snapped {
+	if s, snapped := editor_snap(a, visual, d.id); snapped {
 		want = montage.part_source_at(pressed, s - d.out_start)
 		d.snapped, d.snap_secs = true, s
 	}
@@ -1420,12 +1427,19 @@ editor_audio_move_update :: proc(a: ^App, rows: []Editor_Row, t: f64, held: bool
 	d^ = {}
 }
 
-// Starts dragging audio library item `item` toward the timeline.
-editor_library_drag_start :: proc(a: ^App, item: int) {
+// Starts dragging the audio library item with serve name `serve_name` toward the timeline.
+editor_library_drag_start :: proc(a: ^App, serve_name: string) {
 	tl := &a.editor.timeline
 	if tl.drag.kind != .None {return}
-	tl.drag = {kind = .Library, item = item, press = a.ui.pointer, drop_row = -1}
+	delete(tl.library_item)
+	tl.library_item = strings.clone(serve_name)
+	tl.drag = {kind = .Library, press = a.ui.pointer, drop_row = -1}
 	tl.drag.playhead = a.editor.out_secs
+}
+
+// Whether an audio library item is being dragged toward the timeline.
+editor_library_dragging :: proc(a: ^App) -> bool {
+	return a.editor.timeline.drag.kind == .Library
 }
 
 // A library drag aims at the row and time under the pointer, its start snapped; released over the lanes,
@@ -1434,16 +1448,16 @@ editor_library_drag_start :: proc(a: ^App, item: int) {
 @(private = "file")
 editor_library_drop_update :: proc(a: ^App, rows: []Editor_Row, area: Rect, t: f64, held: bool) {
 	d := &a.editor.timeline.drag
-	if d.item < 0 || d.item >= len(library_items(a)) {
+	item, found := library_item(a, a.editor.timeline.library_item)
+	if !found {
 		d^ = {}
 		return
 	}
-	item := library_items(a)[d.item]
 	over := rect_contains(Rect{area.x, rows[0].lane.y, area.width, area.y + area.height - rows[0].lane.y},
 		a.ui.pointer)
 	d.drop_row = editor_row_at(rows, a.ui.pointer.y) if over else -1
 	at := max(t, 0)
-	if s, ok := editor_snap(a, at, 0, len(a.montage.parts) + 1); ok {
+	if s, ok := editor_snap(a, at, 0); ok {
 		at, d.snapped, d.snap_secs = s, true, s
 	}
 	d.drop_at = at
@@ -1487,8 +1501,9 @@ editor_drag_overlay :: proc(a: ^App, rows: []Editor_Row, area: Rect) {
 			ghost = editor_block(a, rows[len(rows) - 1].lane, d.drop_at, c.length_secs)
 			ghost_label = c.source.filename
 		}
-	case d.kind == .Library && d.drop_row >= 0 && d.item < len(library_items(a)):
-		item := library_items(a)[d.item]
+	case d.kind == .Library && d.drop_row >= 0:
+		item, listed := library_item(a, tl.library_item)
+		if !listed {break}
 		file_secs, _ := waveform_file_secs(a, item.path)
 		row := rows[d.drop_row]
 		lane := row.lane

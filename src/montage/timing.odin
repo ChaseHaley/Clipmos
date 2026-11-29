@@ -14,27 +14,24 @@ part_out_secs :: proc(p: Part) -> f64 {
 // Returns the output seconds from the part's start to source time `source_ms` played at the part's speed;
 // part_source_at is its inverse. Neither is clamped to the part.
 part_offset_at :: proc(p: Part, source_ms: f64) -> f64 {
-	return (source_ms - f64(p.start_ms)) / 1000 / part_speed(p)
+	return (source_ms - f64(p.start_ms)) / 1000 / p.speed
 }
 
 // Returns the source time, in milliseconds, `offset_secs` of output into the part.
 part_source_at :: proc(p: Part, offset_secs: f64) -> f64 {
-	return f64(p.start_ms) + offset_secs * part_speed(p) * 1000
+	return f64(p.start_ms) + offset_secs * p.speed * 1000
 }
 
-// Returns the montage's edit points in output seconds, unordered: its start and end, the starts of its
-// first `parts` parts and both edges of every audio clip but the one with id `skip`.
-edit_points :: proc(
-	m: Montage,
-	skip: u64 = 0,
-	parts := max(int),
-	allocator := context.allocator,
-) -> [dynamic]f64 {
+// Returns the montage's edit points in output seconds, unordered: its start and end, the starts of its parts
+// and both edges of every audio clip, without those that move while the part or audio clip with id `skip`
+// is edited: the clip's own edges, or the starts of the parts after the part.
+edit_points :: proc(m: Montage, skip: u64 = 0, allocator := context.allocator) -> [dynamic]f64 {
 	points := make([dynamic]f64, 0, len(m.parts) + 2, allocator)
 	append(&points, 0, total_out_secs(m))
 	at: f64
-	for part in m.parts[:clamp(parts, 0, len(m.parts))] {
+	for part in m.parts {
 		append(&points, at)
+		if part.id == skip {break}
 		at += part_out_secs(part)
 	}
 	for track in m.tracks {
@@ -122,7 +119,7 @@ covered_out_secs :: proc(m: Montage, segments: []buffer.Segment) -> f64 {
 		if !part_covered(part, segments) {continue}
 		for &segment in segments {
 			if span, ok := buffer.span_of(&segment, part.start_ms, part.end_ms); ok {
-				total += span.length_secs / part_speed(part)
+				total += span.length_secs / part.speed
 			}
 		}
 	}

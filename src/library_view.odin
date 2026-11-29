@@ -59,9 +59,12 @@ library_refresh :: proc(a: ^App) {
 	lib.items = audiolib.list(a.paths.audio_cache_dir)
 }
 
-// The tracks in the library, newest first; valid until it is next refreshed.
-library_items :: proc(a: ^App) -> []audiolib.Item {
-	return a.editor.library.items[:]
+// The library item with serve name `serve_name`; valid until the library is next refreshed.
+library_item :: proc(a: ^App, serve_name: string) -> (item: audiolib.Item, found: bool) {
+	for it in a.editor.library.items {
+		if it.serve_name == serve_name {return it, true}
+	}
+	return {}, false
 }
 
 // Opens the system dialog for a local audio file, unless one is open.
@@ -255,7 +258,7 @@ library_import_local :: proc(a: ^App, path: string) {
 	defer audiolib.item_destroy(item)
 	library_add_clip(a, item, a.editor.out_secs, 0)
 	library_refresh(a)
-	notify(a, .Success, fmt.tprintf("Added music track: %s", item.filename))
+	notify(a, .Success, fmt.tprintf("Added %s at the playhead", item.filename))
 }
 
 // Starts a YouTube import of the URL in the field, or offers to download yt-dlp first when there is none.
@@ -337,7 +340,7 @@ library_progress_draw :: proc(a: ^App, r: Rect) {
 	if done.width > 0 {accent_bar(a, done, pal.accent, ui.pill_radius(done))}
 }
 
-// The tracks, newest first. A click on a row picks it as music; Delete asks for a second click.
+// The tracks, newest first. A click on a row lays it at the playhead; Delete asks for a second click.
 @(private = "file")
 library_list_draw :: proc(a: ^App, r: Rect) {
 	lib := &a.editor.library
@@ -359,7 +362,7 @@ library_list_draw :: proc(a: ^App, r: Rect) {
 
 		it := interact(a, id_of(item.serve_name), visible, .Hand)
 		// Dragged out of its row, a track heads for the timeline.
-		if it.dragging && !rect_contains(visible, it.pos) {editor_library_drag_start(a, i)}
+		if it.dragging && !rect_contains(visible, it.pos) {editor_library_drag_start(a, item.serve_name)}
 		active := montage.uses_audio_source(a.montage, item.serve_name)
 		if active {
 			fill(a, row, pal.selection, radius)
@@ -388,11 +391,11 @@ library_list_draw :: proc(a: ^App, r: Rect) {
 			}
 		}
 		_ = cut_right(&content, dp(a, 6))
-		size := library_size_label(item.size)
+		size := format_bytes(item.size)
 		text(a, cut_right(&content, text_width(a, size, .Tiny)), size, .Tiny, pal.faint, .Right)
 		_ = cut_right(&content, dp(a, 6))
 		text(a, content, item.filename, .Small, pal.text if active else pal.muted)
-		if it.clicked && a.editor.timeline.drag.kind != .Library {use = i}
+		if it.clicked && !editor_library_dragging(a) {use = i}
 	}
 	scroll_end(a, scroll_id, &lib.scroll, r, f32(len(lib.items)) * row_h)
 
@@ -429,10 +432,4 @@ library_delete :: proc(a: ^App, index: int) {
 	notify(a, .Success, fmt.tprintf("Removed from library: %s", item.filename))
 	montage.remove_audio_source(&a.montage, item.serve_name)
 	library_refresh(a)
-}
-
-@(private = "file")
-library_size_label :: proc(size: i64) -> string {
-	if size >= 1024 * 1024 {return fmt.tprintf("%.1f MB", f64(size) / (1024 * 1024))}
-	return fmt.tprintf("%d KB", max(size / 1024, 1))
 }

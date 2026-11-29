@@ -44,43 +44,43 @@ run_actions :: proc(t: ^testing.T, root: string) {
 	settle(a)
 
 	a.editor.out_secs = 1
-	app.editor_act(a, .Split, app.editor_playhead_target(a))
+	app.editor_act(a, .Split)
 	settle(a)
 	testing.expect_value(t, labels(a), "A (A),A (B),B")
 	right := a.montage.parts[1].id
 	testing.expect_value(t, a.editor.selected, right)
 
-	app.editor_act(a, .Duplicate, a.editor.selected)
+	app.editor_act(a, .Duplicate)
 	settle(a)
 	testing.expect_value(t, labels(a), "A (A),A (B),A (B) (copy),B")
 
-	app.editor_act(a, .Delete, a.editor.selected)
+	app.editor_act(a, .Delete)
 	settle(a)
 	testing.expect_value(t, labels(a), "A (A),A (B),B")
 	testing.expect_value(t, a.editor.selected, b)
 
-	app.editor_act(a, .Undo, 0)
+	app.editor_act(a, .Undo)
 	settle(a)
 	testing.expect_value(t, labels(a), "A (A),A (B),A (B) (copy),B")
 
 	// B already plays at 1x.
-	app.editor_act(a, .Reset_Speed, b)
+	app.editor_act_on(a, .Reset_Speed, b)
 	settle(a)
-	app.editor_act(a, .Redo, 0)
+	app.editor_act(a, .Redo)
 	settle(a)
 	testing.expect_value(t, labels(a), "A (A),A (B),B")
 
-	app.editor_act(a, .Undo, 0)
-	app.editor_act(a, .Undo, 0)
+	app.editor_act(a, .Undo)
+	app.editor_act(a, .Undo)
 	settle(a)
 	testing.expect_value(t, labels(a), "A (A),A (B),B")
 	app.editor_select(a, right)
-	app.editor_act(a, .Undo, 0)
+	app.editor_act(a, .Undo)
 	settle(a)
 	testing.expect_value(t, labels(a), "A,B")
 	testing.expect_value(t, a.editor.selected, b)
 
-	app.editor_act(a, .Redo, 0)
+	app.editor_act(a, .Redo)
 	settle(a)
 	testing.expect_value(t, labels(a), "A (A),A (B),B")
 }
