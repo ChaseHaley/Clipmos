@@ -154,7 +154,7 @@ app_init :: proc(a: ^App, driver: render.Driver, options: App_Options) -> bool {
 	a.started = true
 	telemetry_start(a)
 	services_refresh_clips(a)
-	tray_sync(a, host.clock_now(&a.clock))
+	tray_sync(a)
 	// With `--minimized` the window stays hidden in the tray, or minimized, and never draws until opened.
 	if a.options.minimized && !tray_hide(a) {app_show(a, minimized = true)}
 
@@ -378,7 +378,7 @@ app_tick :: proc(a: ^App, wait_frames := false) {
 	editor_sync(a)
 	editor_poll(a)
 	history_poll(a)
-	tray_sync(a, now)
+	tray_tick(a, now)
 	_, settle_error := host.surface_settle(&a.surface, a.device, platform.window_sizing(&a.desktop, a.window))
 	if settle_error == .Device_Lost {
 		log.warn("graphics device lost; recovering")

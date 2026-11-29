@@ -22,21 +22,19 @@ keeps recording, and the icon or its menu brings it back. Cosmos's tray menu has
 Auto-Record item names its state.
 */
 Tray :: struct {
-	shown:      bool,
-	// Whether the menu was set since the icon appeared, and the Auto-Record state it names.
-	menu_built: bool,
-	menu_auto:  bool,
+	shown:    bool,
 	// Whether the window is hidden in the tray; nothing draws meanwhile.
-	hidden:     bool,
+	hidden:   bool,
 	// When an icon that failed to appear is tried again.
-	retry_at:   time.Tick,
+	retry_at: time.Tick,
 }
 
 /*
-Keeps the icon in step with the config each turn: added while minimize_to_tray is on (retried every
-TRAY_RETRY after a failure), removed when it is turned off, and its menu rebuilt when Auto-Record changes.
+Brings the icon in line with the config, at start and on every change of it: added while minimize_to_tray
+is on (tried again TRAY_RETRY after a failure), removed when it is turned off, and its menu naming the
+Auto-Record state.
 */
-tray_sync :: proc(a: ^App, now: time.Tick) {
+tray_sync :: proc(a: ^App) {
 	t := &a.tray
 	if !a.config.minimize_to_tray {
 		if t.shown && platform.tray_destroy(&a.desktop) != .None {log.error("removing the tray icon failed")}
@@ -45,16 +43,13 @@ tray_sync :: proc(a: ^App, now: time.Tick) {
 		return
 	}
 	if !t.shown {
-		if time.tick_diff(t.retry_at, now) < 0 {return}
 		if err := platform.tray_create(&a.desktop, "Clipmos"); err != .None {
 			log.errorf("adding the tray icon failed: %v", err)
-			t.retry_at = time.tick_add(now, TRAY_RETRY)
+			t.retry_at = time.tick_add(host.clock_now(&a.clock), TRAY_RETRY)
 			return
 		}
-		t.shown, t.menu_built = true, false
+		t.shown = true
 	}
-	if t.menu_built && t.menu_auto == a.config.auto_record {return}
-	t.menu_built, t.menu_auto = true, a.config.auto_record
 	items := [?]platform.Tray_Menu_Item {
 		{id = TRAY_OPEN, title = "Open Clipmos"},
 		{id = TRAY_AUTO_RECORD, title = a.config.auto_record ? "Auto-Record: On" : "Auto-Record: Off"},
@@ -64,6 +59,11 @@ tray_sync :: proc(a: ^App, now: time.Tick) {
 	if err := platform.tray_set_menu(&a.desktop, items[:]); err != .None {
 		log.errorf("setting the tray menu failed: %v", err)
 	}
+}
+
+// Tries a failed icon again once its retry is due.
+tray_tick :: proc(a: ^App, now: time.Tick) {
+	if at, due := tray_deadline(a); due && time.tick_diff(at, now) >= 0 {tray_sync(a)}
 }
 
 // When a tray icon that failed to appear is tried again, while minimize_to_tray wants one.
