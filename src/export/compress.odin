@@ -17,9 +17,12 @@ Compression :: enum {
 // The largest video Discord plays in the chat rather than only offering it as a download, in bytes.
 DISCORD_BYTES :: 50_000_000
 
-// What a Compression is called and re-encodes at; a zero setting changes nothing.
+// What a Compression is called, what it does in a few words, and what it re-encodes at; a zero setting
+// changes nothing.
+@(private)
 Compression_Preset :: struct {
 	label:       string,
+	hint:        string,
 	// The constant quality: -cq for h264_nvenc, -crf for libx264.
 	quality:     int,
 	// The tallest output picture; a taller source is scaled down to it. 0 keeps the source's.
@@ -36,21 +39,35 @@ Compression_Preset :: struct {
 
 @(private, rodata)
 compressions := [Compression]Compression_Preset {
-	.Original = {label = "Original"},
-	.Smaller = {label = "Smaller", quality = 27, max_height = 1080, max_kbps = 12_000, audio_kbps = 160},
+	.Original = {label = "Original", hint = "Lossless, fastest"},
+	.Smaller = {
+		label = "Smaller",
+		hint = "Up to 1080p",
+		quality = 27,
+		max_height = 1080,
+		max_kbps = 12_000,
+		audio_kbps = 160,
+	},
 	.Compact = {
 		label = "Compact",
+		hint = "Up to 720p",
 		quality = 31,
 		max_height = 720,
 		max_fps = "60",
 		max_kbps = 5_000,
 		audio_kbps = 128,
 	},
-	.Discord = {label = "Discord", limit_bytes = DISCORD_BYTES},
+	.Discord = {label = "Discord", hint = "Best quality under 50 MB", limit_bytes = DISCORD_BYTES},
 }
 
-compression_preset :: proc(c: Compression) -> Compression_Preset {
-	return compressions[c]
+// What `c` is called.
+compression_label :: proc(c: Compression) -> string {
+	return compressions[c].label
+}
+
+// What `c` does, in a few words.
+compression_hint :: proc(c: Compression) -> string {
+	return compressions[c].hint
 }
 
 // The height a re-encode at `c` scales a `source_height` picture to: the preset's cap when the source is

@@ -1,5 +1,6 @@
 package main
 
+import "base:runtime"
 import "core:fmt"
 import "core:os"
 import "core:strings"
@@ -7,8 +8,10 @@ import "core:time"
 import "clipmos:audiolib"
 import "clipmos:buffer"
 import "clipmos:export"
+import "clipmos:montage"
 import "clipmos:process"
 import "clipmos:share"
+import "clipmos:timeline"
 import "cosmos:host"
 import "cosmos:platform"
 
@@ -202,15 +205,20 @@ jobs_poll :: proc(a: ^App) {
 	clear(&j.batch)
 }
 
-// Saves, or copies to the clipboard, the Buffer's clip range (E19) at `compression`, named by the time it is
-// saved.
-jobs_export_clip :: proc(a: ^App, target: Export_Target, compression: export.Compression) {
+// Saves, or copies to the clipboard, the Buffer's clip range `range` (E19) at `compression`, named by the
+// time it is saved.
+jobs_export_clip :: proc(
+	a: ^App,
+	target: Export_Target,
+	compression: export.Compression,
+	range: timeline.Range,
+) {
 	if jobs_busy(a) {return}
-	if !range_valid(a) {
+	if !timeline.range_valid(range) {
 		notify(a, .Info, RANGE_UNSET_TEXT)
 		return
 	}
-	request := export.clip_request(a.buf.range.in_ms, a.buf.range.out_ms, jobs_dir(a, target))
+	request := export.clip_request(services_segments(a), range.in_ms, range.out_ms, jobs_dir(a, target))
 	output := jobs_output(a, target, compression)
 	jobs_start(a, {kind = .Export_Clip, target = target, request = request, output = output})
 }
@@ -223,7 +231,7 @@ jobs_export_editor :: proc(a: ^App, target: Export_Target, compression: export.C
 		notify(a, .Info, "Add clips to the Editor first")
 		return
 	}
-	request, skipped := export.montage_request(a.montage, services_segments(a), jobs_dir(a, target))
+	request, skipped := jobs_montage_request(a.montage, services_segments(a), jobs_dir(a, target))
 	if skipped == len(a.montage.parts) {
 		export.request_destroy(&request)
 		verb := jobs_verb(target)
@@ -237,26 +245,160 @@ jobs_export_editor :: proc(a: ^App, target: Export_Target, compression: export.C
 	jobs_start(a, {kind = .Export_Montage, target = target, request = request, output = output})
 }
 
-// What an export of `source` to `target` is expected to come to, per compression; with nothing to export,
-// nothing is expected.
+/*
+What an export of `source` (for a clip, of the clip range `range`) to `target` is expected to come to, per
+compression; with nothing to export, nothing is expected.
+*/
 jobs_export_plans :: proc(
 	a: ^App,
 	source: Export_Source,
 	target: Export_Target,
+	range: timeline.Range,
 ) -> (
 	plans: [export.Compression]export.Plan,
 ) {
-	request: export.Request
+	segments := services_segments(a)
+	request := export.Request {
+		segments = segments,
+	}
 	switch source {
 	case .Clip:
-		r := a.buf.range
-		if range_valid(a) {request = export.clip_request(r.in_ms, r.out_ms, "", context.temp_allocator)}
+		if timeline.range_valid(range) {
+			request = export.clip_request(segments, range.in_ms, range.out_ms, "", context.temp_allocator)
+		}
 	case .Editor:
-		request, _ = export.montage_request(a.montage, services_segments(a), "", context.temp_allocator)
+		request, _ = jobs_montage_request(a.montage, segments, "", context.temp_allocator)
 	}
-	request.segments = services_segments(a)
 	for &p, c in plans {p = export.plan(request, jobs_output(a, target, c))}
 	return
+}
+
+// How long the Editor's export plays (export.measure): its clips whose footage the buffer still holds.
+jobs_editor_export_secs :: proc(a: ^App) -> f64 {
+	segments := services_segments(a)
+	parts, _, _ := jobs_montage_parts(a.montage, segments, context.temp_allocator)
+	secs, _ := export.measure({segments = segments, parts = parts})
+	return secs
+}
+
+/*
+The montage `m` as an export of `segments` (borrowed) into `dir`, named after its title ("montage"), with the
+parts whose footage `segments` still hold (montage.part_covered) at their speed and gain, the Clip Audio
+mute applied, and the audio of the tracks that are not muted on the timeline of those parts: the spans of
+parts left out are cut out of the clips and what follows moves up, and nothing reaches past the montage's
+end. A clip cut in pieces keeps its fade in on its first piece and its fade out on its last; a piece's gain
+is its clip's times its track's. `skipped` counts the parts left out. Allocated with `allocator`; free it
+with export.request_destroy.
+*/
+jobs_montage_request :: proc(
+	m: montage.Montage,
+	segments: []buffer.Segment,
+	dir: string,
+	allocator := context.allocator,
+) -> (
+	req: export.Request,
+	skipped: int,
+) {
+	parts: []export.Part
+	covered: []bool
+	parts, covered, skipped = jobs_montage_parts(m, segments, allocator)
+	req = export.Request {
+		segments = segments,
+		parts    = parts,
+		audio    = jobs_montage_audio(m, covered, allocator),
+		title    = strings.clone(m.title, allocator),
+		fallback = "montage",
+		dir      = strings.clone(dir, allocator),
+	}
+	return req, skipped
+}
+
+/*
+The parts of `m` whose footage `segments` hold, as export parts allocated with `allocator`; `covered` says
+for every part of `m` whether it is kept (temp-allocated), and `skipped` counts those left out.
+*/
+@(private = "file")
+jobs_montage_parts :: proc(
+	m: montage.Montage,
+	segments: []buffer.Segment,
+	allocator: runtime.Allocator,
+) -> (
+	parts: []export.Part,
+	covered: []bool,
+	skipped: int,
+) {
+	covered = make([]bool, len(m.parts), context.temp_allocator)
+	kept := make([dynamic]export.Part, 0, len(m.parts), allocator)
+	for part, i in m.parts {
+		covered[i] = montage.part_covered(part, segments)
+		if !covered[i] {
+			skipped += 1
+			continue
+		}
+		append(
+			&kept,
+			export.Part {
+				start_ms = part.start_ms,
+				end_ms = part.end_ms,
+				speed = part.speed,
+				muted = part.muted || m.clip_muted,
+				volume = montage.part_gain(m, part),
+			},
+		)
+	}
+	return kept[:], covered, skipped
+}
+
+// The audio clips jobs_montage_request lays under the parts `covered` keeps; the paths are cloned.
+@(private = "file")
+jobs_montage_audio :: proc(
+	m: montage.Montage,
+	covered: []bool,
+	allocator: runtime.Allocator,
+) -> []export.Audio_Clip {
+	clips := make([dynamic]export.Audio_Clip, allocator)
+	for track in m.tracks {
+		if track.muted {continue}
+		for c in track.clips {
+			clip_end := montage.audio_clip_end(c)
+			first := len(clips)
+			span_start, exported_start: f64
+			for part, i in m.parts {
+				span_end := span_start + montage.part_out_secs(part)
+				defer span_start = span_end
+				if !covered[i] {continue}
+				defer exported_start += span_end - span_start
+				lo, hi := max(c.at_secs, span_start), min(clip_end, span_end)
+				if hi <= lo {continue}
+				piece := export.Audio_Clip {
+					path          = c.source.path,
+					at_secs       = exported_start + (lo - span_start),
+					in_secs       = c.in_secs + (lo - c.at_secs),
+					length_secs   = hi - lo,
+					volume        = montage.audio_clip_gain(track, c),
+					fade_in_secs  = c.fade_in_secs if lo == c.at_secs else 0,
+					fade_out_secs = c.fade_out_secs if hi == clip_end else 0,
+				}
+				// Neighbouring covered parts leave the clip in one piece.
+				if len(clips) > first {
+					last := &clips[len(clips) - 1]
+					if abs(last.at_secs + last.length_secs - piece.at_secs) < 0.000_000_001 &&
+					   abs(last.in_secs + last.length_secs - piece.in_secs) < 0.000_000_001 {
+						last.length_secs += piece.length_secs
+						last.fade_out_secs = piece.fade_out_secs
+						continue
+					}
+				}
+				append(&clips, piece)
+			}
+			for &piece in clips[first:] {
+				piece.fade_in_secs = min(piece.fade_in_secs, piece.length_secs)
+				piece.fade_out_secs = min(piece.fade_out_secs, piece.length_secs - piece.fade_in_secs)
+				piece.path = strings.clone(piece.path, allocator)
+			}
+		}
+	}
+	return clips[:]
 }
 
 // The most bytes a copy for the clipboard may take; 0 for any size.
@@ -348,6 +490,8 @@ jobs_launch :: proc(a: ^App) {
 	e := j.pending
 	j.pending = {}
 	if snapshot := services_snapshot(a); snapshot != nil {e.summary = buffer.summary_clone(snapshot.buffer)}
+	// The builder borrowed the UI's snapshot, which a newer scan frees while the worker still reads it.
+	e.request.segments = e.summary.segments[:]
 	e.tools = &a.tools
 	verb := e.target == .Copy ? "Copying" : "Exporting"
 	jobs_set_stage(a, fmt.tprintf("%s clip", verb) if e.kind == .Export_Clip else verb)
@@ -526,7 +670,6 @@ jobs_run :: proc(w: ^Jobs_Worker, request: ^Jobs_Request) {
 	done: Jobs_Done
 	switch &r in request {
 	case Jobs_Export:
-		r.request.segments = r.summary.segments[:]
 		result := export.run(r.tools, r.request, r.output, jobs_progress, &run, &w.cancel)
 		done = Jobs_Done {
 			kind   = r.kind,

@@ -112,11 +112,11 @@ strategy :: proc(req: Request, out: Output) -> (s: Strategy) {
 }
 
 /*
-How long `req` plays once exported, and the bytes its footage takes in the recordings: each segment's share
-at that segment's average rate, over the part's speed (a re-encode at constant quality keeps roughly the
-source's rate). A segment of unknown length counts as nothing.
+How long `req` plays once exported, and the bytes its footage takes in the recordings: each part's share of
+each segment (time in gaps between segments has none) at that segment's average rate, over the part's speed
+(a re-encode at constant quality keeps roughly the source's rate). A segment of unknown length counts as
+nothing.
 */
-@(private)
 measure :: proc(req: Request) -> (secs, bytes: f64) {
 	for part in req.parts {
 		for &segment in req.segments {

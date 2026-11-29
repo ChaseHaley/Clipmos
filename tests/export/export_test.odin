@@ -9,7 +9,6 @@ import "core:testing"
 import "core:time"
 import "clipmos:buffer"
 import "clipmos:export"
-import "clipmos:montage"
 import "clipmos:process"
 
 // The media tests generate their own tiny recordings with ffmpeg into a temp folder of their own:
@@ -245,9 +244,7 @@ request :: proc(
 // A clip of [start_ms, end_ms) of `segments` into `dir`, as the app asks for one; temp-allocated.
 @(private = "file")
 clip :: proc(segments: []buffer.Segment, start_ms, end_ms: i64, dir: string) -> export.Request {
-	req := export.clip_request(start_ms, end_ms, dir, context.temp_allocator)
-	req.segments = segments
-	return req
+	return export.clip_request(segments, start_ms, end_ms, dir, context.temp_allocator)
 }
 
 @(private = "file")
@@ -346,96 +343,19 @@ plan_follows_compression_and_size :: proc(t: ^testing.T) {
 	testing.expect(t, nothing.fits && nothing.expected_bytes == 0)
 }
 
-// A montage request carries the parts whose footage is still there with the speed and gain the montage
-// resolves, the Clip Audio mute applied to every part.
+// How long an export plays: every part's footage without the gaps between segments, at the part's speed;
+// the bytes that footage takes at each segment's average rate.
 @(test)
-montage_request_carries_covered_parts_resolved :: proc(t: ^testing.T) {
-	segments := []buffer.Segment{{start_ms = 0, end_ms = 5_000}, {start_ms = 19_000, end_ms = 30_000}}
-	m: montage.Montage
-	montage.montage_init(&m)
-	defer montage.montage_destroy(&m)
-	montage.add_part(&m, 1_000, 2_000, "a")
-	pruned := montage.add_part(&m, 10_000, 11_000, "pruned")
-	b := montage.add_part(&m, 20_000, 22_000, "b")
-	montage.set_speed(&m, b, 8)
-	montage.set_muted(&m, b, true)
-	montage.set_part_volume(&m, pruned, 0.5)
-	montage.set_part_volume(&m, b, 1.5)
-	montage.set_clip_volume(&m, 0.8)
-
-	req, skipped := export.montage_request(m, segments, `C:\clips`)
-	defer export.request_destroy(&req)
-	testing.expect_value(t, skipped, 1)
-	testing.expect_value(t, req.fallback, "montage")
-	testing.expect_value(t, req.title, montage.DEFAULT_TITLE)
-	testing.expect_value(t, req.dir, `C:\clips`)
-	if !testing.expect_value(t, len(req.parts), 2) {return}
-	p0, p1 := req.parts[0], req.parts[1]
-	testing.expect(t, p0.start_ms == 1_000 && p0.end_ms == 2_000)
-	testing.expect(t, p0.speed == 1 && !p0.muted && p0.volume == 0.8)
-	testing.expect(t, p1.start_ms == 20_000 && p1.end_ms == 22_000)
-	testing.expect(t, p1.speed == 8 && p1.muted)
-	testing.expect(t, abs(p1.volume - 1.2) < 1e-9)
-
-	// Muting the Clip Audio track mutes every part.
-	montage.set_clip_muted(&m, true)
-	muted, _ := export.montage_request(m, segments, "")
-	defer export.request_destroy(&muted)
-	for part in muted.parts {testing.expect(t, part.muted)}
-}
-
-// The audio a montage request lays under the parts follows the exported parts: the spans of parts left out are
-// cut out of the clips and what follows moves up, nothing reaches past the end, and muted tracks are left out.
-@(test)
-montage_request_audio_follows_the_exported_parts :: proc(t: ^testing.T) {
-	m: montage.Montage
-	montage.montage_init(&m)
-	defer montage.montage_destroy(&m)
-	// Three 4 s parts; the middle one was pruned, so the export is 8 s long.
-	montage.add_part(&m, 0, 4_000, "a")
-	montage.add_part(&m, 10_000, 14_000, "pruned")
-	montage.add_part(&m, 20_000, 24_000, "c")
-	song := montage.Audio_Source{path = "song.mp3", filename = "song.mp3", serve_name = "u_song.mp3"}
-	music := montage.add_track(&m)
-	montage.set_track_volume(&m, music, 0.5)
-	// 2..10 s: across the pruned part, so it is cut into two pieces.
-	across := montage.add_audio_clip(&m, music, song, 2, 1, 8, 0)
-	montage.set_audio_fades(&m, across, 1, 1)
-	// 10..20 s: past the end of the montage, so it is cut there.
-	_ = montage.add_audio_clip(&m, music, song, 10, 0, 10, 0)
-	muted := montage.add_track(&m)
-	_ = montage.add_audio_clip(&m, muted, song, 0, 0, 4, 0)
-	montage.set_track_muted(&m, muted, true)
-
-	pruned := []buffer.Segment{{start_ms = 0, end_ms = 5_000}, {start_ms = 19_000, end_ms = 25_000}}
-	req, _ := export.montage_request(m, pruned, "")
-	defer export.request_destroy(&req)
-	Want :: struct {
-		at, in_secs, length, fade_in, fade_out: f64,
+measure_skips_gaps_and_follows_speed :: proc(t: ^testing.T) {
+	segments := []buffer.Segment {
+		{start_ms = 0, end_ms = 10_000, duration_secs = 10, size = 10_000},
+		{start_ms = 10_500, end_ms = 20_000, duration_secs = 9.5, size = 9_500},
 	}
-	want := []Want{{2, 1, 2, 1, 0}, {4, 7, 2, 0, 1}, {6, 0, 2, 0, 0}}
-	if !testing.expect_value(t, len(req.audio), len(want)) {return}
-	for w, i in want {
-		c := req.audio[i]
-		testing.expectf(
-			t,
-			c.at_secs == w.at && c.in_secs == w.in_secs && c.length_secs == w.length &&
-			c.fade_in_secs == w.fade_in && c.fade_out_secs == w.fade_out && c.volume == 0.5 && c.path == "song.mp3",
-			"piece %d: got %v, expected %v",
-			i,
-			c,
-			w,
-		)
-	}
-
-	// With every part there, the first clip stays whole.
-	whole_segments := []buffer.Segment{{start_ms = 0, end_ms = 25_000}}
-	whole, _ := export.montage_request(m, whole_segments, "")
-	defer export.request_destroy(&whole)
-	if testing.expect(t, len(whole.audio) >= 1) {
-		c := whole.audio[0]
-		testing.expect(t, c.at_secs == 2 && c.length_secs == 8 && c.fade_out_secs == 1)
-	}
+	parts := []export.Part{{5_000, 15_000, 1, false, 1}, {0, 2_000, 2, false, 1}}
+	secs, bytes := export.measure(request(segments, parts, "", ""))
+	// 5 s of the first segment and 4.5 s of the second, then 2 s at double speed.
+	testing.expect_value(t, secs, 5 + 4.5 + 1)
+	testing.expect_value(t, bytes, 5_000 + 4_500 + 1_000)
 }
 
 // An export that cannot be made fails before anything is written, saying why and, for a montage, which part.

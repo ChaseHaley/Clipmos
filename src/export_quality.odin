@@ -29,30 +29,31 @@ EXPORT_QUALITY_BUTTONS :: [Export_Source][Export_Target]string {
 	.Editor = {.Save = "editor.export", .Copy = "editor.copy"},
 }
 
-@(private = "file")
-export_quality_anchor :: proc(source: Export_Source, target: Export_Target) -> Id {
+// The id of the button that opens the popup for an export of `source` to `target`; the button must use it,
+// since the popup closes when its anchor is not drawn.
+export_quality_anchor :: proc(source: Export_Source, target: Export_Target) -> string {
 	buttons := EXPORT_QUALITY_BUTTONS
-	return id_of(buttons[source][target])
+	return buttons[source][target]
 }
 
 // Opens the popup for an export of `source` to `target`, or closes it when it is already open for that one.
 export_quality_toggle :: proc(a: ^App, source: Export_Source, target: Export_Target) {
 	q := &a.export_quality
-	anchor := export_quality_anchor(source, target)
+	anchor := id_of(export_quality_anchor(source, target))
 	if popup_is_open(a, anchor) {
 		popup_close(a)
 		return
 	}
 	popup_open(a, anchor)
 	q.source, q.target = source, target
-	q.plans = jobs_export_plans(a, source, target)
+	q.plans = jobs_export_plans(a, source, target, a.buf.range)
 	q.highlight = q.compression
 	if !export_quality_allowed(q^, q.highlight) {export_quality_step(q, 1)}
 }
 
 // Whether the popup is open for an export of `source` to `target`.
 export_quality_showing :: proc(a: ^App, source: Export_Source, target: Export_Target) -> bool {
-	return popup_is_open(a, export_quality_anchor(source, target))
+	return popup_is_open(a, id_of(export_quality_anchor(source, target)))
 }
 
 /*
@@ -66,13 +67,13 @@ export_quality_popup_draw :: proc(a: ^App) {
 	gap := dp(a, 12)
 	name_w, hint_w, size_w: f32
 	for c in export.Compression {
-		name_w = max(name_w, text_width(a, export.compression_preset(c).label, .Body))
-		hint_w = max(hint_w, text_width(a, export_quality_hint(c), .Small))
+		name_w = max(name_w, text_width(a, export.compression_label(c), .Body))
+		hint_w = max(hint_w, text_width(a, export.compression_hint(c), .Small))
 		size_w = max(size_w, text_width(a, export_quality_size(q.plans[c].expected_bytes), .Small))
 	}
 	width := menu_panel_width(a, name_w + gap + hint_w + gap + size_w)
 	size := [2]f32{width, menu_height(a, len(export.Compression))}
-	panel, open := popup_begin(a, export_quality_anchor(q.source, q.target), size, .Above, .End)
+	panel, open := popup_begin(a, id_of(export_quality_anchor(q.source, q.target)), size, .Above, .End)
 	if !open {return}
 	defer popup_end(a)
 	if key_pressed(a, .Arrow_Up) {export_quality_step(q, -1)}
@@ -98,10 +99,10 @@ export_quality_popup_draw :: proc(a: ^App) {
 		}
 		ink := pal.text if allowed else pal.muted
 		hint_ink := pal.muted if allowed else color_alpha(pal.muted, 0.6)
-		text(a, cut_left(&content, name_w + gap), export.compression_preset(c).label, .Body, ink)
+		text(a, cut_left(&content, name_w + gap), export.compression_label(c), .Body, ink)
 		size := export_quality_size(q.plans[c].expected_bytes)
 		text(a, cut_right(&content, size_w), size, .Small, ink, .Right)
-		text(a, content, export_quality_hint(c), .Small, hint_ink)
+		text(a, content, export.compression_hint(c), .Small, hint_ink)
 		if hit.clicked && allowed {
 			export_quality_choose(a, c)
 			return
@@ -117,7 +118,7 @@ export_quality_choose :: proc(a: ^App, c: export.Compression) {
 	popup_close(a)
 	switch q.source {
 	case .Clip:
-		jobs_export_clip(a, q.target, c)
+		jobs_export_clip(a, q.target, c, a.buf.range)
 	case .Editor:
 		jobs_export_editor(a, q.target, c)
 	}
@@ -139,19 +140,6 @@ export_quality_step :: proc(q: ^Export_Quality, dir: int) {
 			return
 		}
 	}
-}
-
-// What the compression does, beside its name in the popup, from what it re-encodes at.
-@(private = "file")
-export_quality_hint :: proc(c: export.Compression) -> string {
-	preset := export.compression_preset(c)
-	switch {
-	case preset.limit_bytes > 0:
-		return fmt.tprintf("Best quality under %d MB", preset.limit_bytes / 1_000_000)
-	case preset.max_height > 0:
-		return fmt.tprintf("Up to %dp", preset.max_height)
-	}
-	return "Lossless, fastest"
 }
 
 // An expected size as the popup shows it, valid for this frame: "" when there is nothing to export.

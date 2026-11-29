@@ -248,17 +248,19 @@ dock_controls_row :: proc(a: ^App, r: Rect) {
 	copy_r: Rect
 	if fold >= .Icons {
 		copy_r = cut_left(&middle, h)
-		dock_icon_action(a, "dock.copy", copy_r, .Copy_Clip, .Normal, copy_open)
+		dock_icon_action(a, export_quality_anchor(.Clip, .Copy), copy_r, .Copy_Clip, .Normal, copy_open)
 	} else {
 		label := actions[.Copy_Clip].label
 		copy_r = cut_left(&middle, button_width(a, label, .Copy))
-		dock_button_action(a, "dock.copy", copy_r, .Copy_Clip, label, selected = copy_open)
+		copy_id := export_quality_anchor(.Clip, .Copy)
+		dock_button_action(a, copy_id, copy_r, .Copy_Clip, label, selected = copy_open)
 	}
 	_ = cut_left(&middle, gap)
 	label := export_short if fold >= .Icons else export_label
 	export_r := cut_left(&middle, button_width(a, label, .Scissors, .Hero))
 	export_open := export_quality_showing(a, .Clip, .Save)
-	dock_button_action(a, "dock.export", export_r, .Export_Clip, label, .Hero, selected = export_open)
+	export_id := export_quality_anchor(.Clip, .Save)
+	dock_button_action(a, export_id, export_r, .Export_Clip, label, .Hero, selected = export_open)
 }
 
 // How far the dock's controls row is folded to fit, least first; each step keeps the ones before it.
