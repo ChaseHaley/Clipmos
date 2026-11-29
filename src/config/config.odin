@@ -307,7 +307,6 @@ SETTINGS := [Setting]Setting_Info {
 		kind = .Flag,
 		on = true,
 	},
-	// mpv plays no slower than 0.1x (mpv.player_set_speed clamps there).
 	.Frame_Hold_Speed_Pct = {
 		key = "frame_hold_speed_pct",
 		offset = offset_of(Config, frame_hold_speed_pct),

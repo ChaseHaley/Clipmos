@@ -172,7 +172,7 @@ buffer_action_info :: proc(a: ^App, action: Buffer_Action) -> Buffer_Action_Info
 	case .Fullscreen:
 		if app_fullscreen(a) {info.glyph, info.tip = .Exit_Fullscreen, "Exit fullscreen"}
 	case .Fit_Session:
-		if i := services_current_session(a); i >= 0 {
+		if i := sessions_current(a); i >= 0 {
 			info.tip = fmt.tprintf(`Zoom to fit "%s"`, a.sessions[i].title)
 		}
 	}
@@ -258,7 +258,7 @@ buffer_action_run :: proc(a: ^App, action: Buffer_Action, at_ms: Maybe(i64) = ni
 	case .Play_Clip:
 		viewer_play_clip(a)
 	case .Bookmark:
-		services_add_bookmark(a, buffer_action_ms(a, at_ms))
+		sessions_add_bookmark(a, buffer_action_ms(a, at_ms))
 	case .Add_To_Editor:
 		buffer_add_range_to_montage(a)
 	case .Copy_Clip:

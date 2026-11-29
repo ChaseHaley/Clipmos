@@ -300,15 +300,18 @@ probe_file :: proc(dir, name, extension: string, allocator: runtime.Allocator) -
 }
 
 /*
-Quotes one argument so CommandLineToArgvW, and the C runtime every program here parses its command
-line with, reads it back unchanged. An argument without whitespace or quotes stays as it is; any
-other is wrapped in quotes, with each embedded quote escaped and the backslashes before a quote, or
-before the closing quote, doubled. The result is allocated with `allocator`.
+The command line for argv, each element separated by a space and quoted so CommandLineToArgvW, and the C
+runtime every program here parses its command line with, reads it back unchanged. An argument without
+whitespace or quotes stays as it is; any other is wrapped in quotes, with each embedded quote escaped and
+the backslashes before a quote, or before the closing quote, doubled. Allocated with `allocator`.
 */
 @(require_results)
-quote_arg :: proc(arg: string, allocator: runtime.Allocator) -> string {
-	b := strings.builder_make(0, len(arg) + 2, allocator)
-	quote_into(&b, arg)
+command_line :: proc(argv: []string, allocator: runtime.Allocator) -> string {
+	b := strings.builder_make(allocator)
+	for arg, i in argv {
+		if i > 0 {strings.write_byte(&b, ' ')}
+		quote_into(&b, arg)
+	}
 	return strings.to_string(b)
 }
 
@@ -334,17 +337,6 @@ quote_into :: proc(b: ^strings.Builder, arg: string) {
 	}
 	for _ in 0 ..< backslashes * 2 {strings.write_byte(b, '\\')}
 	strings.write_byte(b, '"')
-}
-
-// The command line for argv, every element quoted; allocated with `allocator`.
-@(private)
-command_line :: proc(argv: []string, allocator: runtime.Allocator) -> string {
-	b := strings.builder_make(allocator)
-	for arg, i in argv {
-		if i > 0 {strings.write_byte(&b, ' ')}
-		quote_into(&b, arg)
-	}
-	return strings.to_string(b)
 }
 
 // A run's child: the job holding its process tree, the process and the read ends of its pipes.

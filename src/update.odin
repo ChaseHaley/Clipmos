@@ -54,12 +54,11 @@ update_start :: proc(a: ^App) {
 		return
 	}
 	system_root, found := os.lookup_env("SystemRoot", context.temp_allocator)
-	logs, _ := os.join_path({a.paths.data_dir, "logs"}, context.temp_allocator)
-	if !found || os.make_directory_all(logs) != nil {
+	if !found || os.make_directory_all(a.paths.logs_dir) != nil {
 		notify(a, .Error, "Could not start the update")
 		return
 	}
-	log_path, _ := os.join_path({logs, UPDATE_LOG}, context.allocator)
+	log_path, _ := os.join_path({a.paths.logs_dir, UPDATE_LOG}, context.allocator)
 	// Windows PowerShell by path, so no other powershell.exe is found first. Its default policy refuses every
 	// script file, so this one run bypasses it; the user's policy is unchanged.
 	powershell, _ := os.join_path(
@@ -70,13 +69,9 @@ update_start :: proc(a: ^App) {
 	append(&argv, powershell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script)
 	append(&argv, "-Log", log_path)
 	if CLIPMOS_VERSION != "" {append(&argv, "-RunningVersion", CLIPMOS_VERSION)}
-	line := strings.builder_make(context.temp_allocator)
-	for arg, i in argv {
-		if i > 0 {strings.write_byte(&line, ' ')}
-		strings.write_string(&line, process.quote_arg(arg, context.temp_allocator))
-	}
+	line := process.command_line(argv[:], context.temp_allocator)
 	// Not a child of Clipmos's: quitting Clipmos mid-update leaves the installer to finish or roll back.
-	run := platform.program_run_start(&a.desktop, strings.to_string(line), directory)
+	run := platform.program_run_start(&a.desktop, line, directory)
 	if run == nil {
 		delete(log_path)
 		notify(a, .Error, "Could not start the update")

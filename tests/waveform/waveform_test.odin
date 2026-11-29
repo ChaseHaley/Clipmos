@@ -281,8 +281,13 @@ decode_reads_a_tone_through_ffmpeg :: proc(t: ^testing.T) {
 	defer delete(root)
 	defer {_ = os.remove_all(root)}
 	path, _ := os.join_path({root, "tone.wav"}, context.temp_allocator)
+	// The tools resolve without a tools folder: the test's own folder, then PATH.
+	tools: process.Tools
+	process.tools_init(&tools, "")
+	defer process.tools_destroy(&tools)
 	argv := []string {
-		process.tool_path(.Ffmpeg), "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+		process.tool_path(&tools, .Ffmpeg, context.temp_allocator), "-hide_banner", "-loglevel", "error",
+		"-nostdin", "-y",
 		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=3", path,
 	}
 	result, err := process.run(argv, {}, context.allocator)
@@ -296,7 +301,7 @@ decode_reads_a_tone_through_ffmpeg :: proc(t: ^testing.T) {
 		return
 	}
 
-	buckets, secs, status := waveform.decode(path, 0, 0, nil)
+	buckets, secs, status := waveform.decode(&tools, path, 0, 0, nil)
 	defer delete(buckets)
 	testing.expect_value(t, status, waveform.Decode_Status.Ok)
 	testing.expectf(t, abs(secs - 3) < 0.01, "decoded %v s", secs)
@@ -306,12 +311,12 @@ decode_reads_a_tone_through_ffmpeg :: proc(t: ^testing.T) {
 		if !testing.expectf(t, value >= 30 && value <= 34, "bucket %d is %d", i, value) {break}
 	}
 
-	part, part_secs, part_status := waveform.decode(path, 1, 1, nil)
+	part, part_secs, part_status := waveform.decode(&tools, path, 1, 1, nil)
 	defer delete(part)
 	testing.expect_value(t, part_status, waveform.Decode_Status.Ok)
 	testing.expectf(t, abs(part_secs - 1) < 0.01, "decoded %v s", part_secs)
 	testing.expectf(t, abs(len(part) - 100) <= 1, "%d buckets", len(part))
 
-	_, _, missing := waveform.decode("Z:/no/such/file.wav", 0, 0, nil)
+	_, _, missing := waveform.decode(&tools, "Z:/no/such/file.wav", 0, 0, nil)
 	testing.expect_value(t, missing, waveform.Decode_Status.Failed)
 }

@@ -5,6 +5,7 @@ import "clipmos:buffer"
 import "clipmos:config"
 import "clipmos:events"
 import "clipmos:montage"
+import "clipmos:process"
 import "clipmos:timeline"
 import "cosmos:font"
 import "cosmos:glyphs"
@@ -69,10 +70,12 @@ App :: struct {
 	started:          bool,
 	// Data.
 	paths:            config.Paths,
+	// Where ffmpeg, ffprobe and yt-dlp run from; the threads running them read it through a pointer.
+	tools:            process.Tools,
 	config:           config.Config,
 	options:          App_Options,
 	event_store:      events.Store,
-	// Rebuilt by services_rebuild_sessions when the events or the buffer change.
+	// Rebuilt by sessions_rebuild when the events or the buffer change.
 	sessions:         [dynamic]events.Session_Block,
 	// The sessions kept out of the rolling buffer (buffer.Kept, ids owned), saved in kept.json.
 	kept:             [dynamic]buffer.Kept,

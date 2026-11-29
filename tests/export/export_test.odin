@@ -35,6 +35,22 @@ join :: proc(dir, name: string) -> string {
 	return strings.concatenate({dir, `\`, name}, context.temp_allocator)
 }
 
+// Exports `req` as export.run does, with the tools resolved without a tools folder (the test's own folder,
+// then PATH), so no test reads the user's.
+@(private = "file")
+run_export :: proc(
+	req: export.Request,
+	out: export.Output,
+	progress: export.Progress_Proc,
+	user: rawptr,
+	cancel: ^bool,
+) -> export.Result {
+	tools: process.Tools
+	process.tools_init(&tools, "")
+	defer process.tools_destroy(&tools)
+	return export.run(&tools, req, out, progress, user, cancel)
+}
+
 // Runs a helper ffmpeg/ffprobe command and returns its stdout (temp allocator).
 @(private = "file")
 run_tool :: proc(t: ^testing.T, argv: []string) -> (stdout: string, ok: bool) {
@@ -444,17 +460,17 @@ invalid_ranges_and_active_segments_are_refused :: proc(t: ^testing.T) {
 	}
 	for v in vectors {
 		req := clip(segments, v.start_ms, v.end_ms, clips)
-		r := export.run(req, {}, nil, nil, nil)
+		r := run_export(req, {}, nil, nil, nil)
 		testing.expectf(t, r.failure == v.want && r.part == 1, "%v..%v: %v", v.start_ms, v.end_ms, r)
 		export.result_destroy(&r)
 	}
 
 	parts := []export.Part{{BASE_MS, BASE_MS + 1000, 2, false, 1}, {BASE_MS + 2100, BASE_MS + 2500, 1, false, 1}}
-	r := export.run(request(segments, parts, "x", clips), {}, nil, nil, nil)
+	r := run_export(request(segments, parts, "x", clips), {}, nil, nil, nil)
 	testing.expectf(t, r.failure == .Active_Segment && r.part == 2, "montage: %v", r)
 	export.result_destroy(&r)
 
-	empty := export.run(request(segments, nil, "x", clips), {}, nil, nil, nil)
+	empty := run_export(request(segments, nil, "x", clips), {}, nil, nil, nil)
 	testing.expect_value(t, empty.failure, export.Failure.No_Parts)
 	export.result_destroy(&empty)
 	testing.expect_value(t, file_count(t, clips), 0)
@@ -484,7 +500,7 @@ clip_export_cuts_one_and_several_segments :: proc(t: ^testing.T) {
 			monotonic = true,
 		}
 		req := clip(segments, v.start_ms, v.end_ms, clips)
-		r := export.run(req, {}, log_progress, &log, nil)
+		r := run_export(req, {}, log_progress, &log, nil)
 		defer export.result_destroy(&r)
 		if !expect_saved(t, r, "the clip") {continue}
 		// Two clips saved in the same second get "_2" before the extension.
@@ -509,7 +525,7 @@ lossless_montage_joins_parts :: proc(t: ^testing.T) {
 	// The audio clip's file is missing, so it is left out and the parts are still only stream-copied.
 	parts := []export.Part{{BASE_MS + 200, BASE_MS + 1200, 1, false, 1}, {BASE_MS + 2500, BASE_MS + 3500, 1, false, 1}}
 	audio := []export.Audio_Clip{{path = join(dir, "missing.m4a"), length_secs = 1, volume = 1}}
-	r := export.run(request(segments, parts, "lossless", clips, audio), {}, nil, nil, nil)
+	r := run_export(request(segments, parts, "lossless", clips, audio), {}, nil, nil, nil)
 	defer export.result_destroy(&r)
 	if !expect_saved(t, r, "the export") {return}
 	got := media_duration(t, r.saved.path)
@@ -539,7 +555,7 @@ reencoded_montage_applies_speed_mute_volume_and_audio :: proc(t: ^testing.T) {
 		in_range  = true,
 		monotonic = true,
 	}
-	r := export.run(request(segments, parts, "Ramp Mix", clips, audio), {}, log_progress, &log, nil)
+	r := run_export(request(segments, parts, "Ramp Mix", clips, audio), {}, log_progress, &log, nil)
 	defer export.result_destroy(&r)
 	if !expect_saved(t, r, "the export") {return}
 	testing.expect(t, strings.has_suffix(r.saved.filename, "_Ramp_Mix.mp4"))
@@ -573,7 +589,7 @@ audio_clips_play_at_their_positions :: proc(t: ^testing.T) {
 		in_range  = true,
 		monotonic = true,
 	}
-	r := export.run(request(segments, parts, "Placed", clips, audio), {}, log_progress, &log, nil)
+	r := run_export(request(segments, parts, "Placed", clips, audio), {}, log_progress, &log, nil)
 	defer export.result_destroy(&r)
 	if !expect_saved(t, r, "the export") {return}
 	got := media_duration(t, r.saved.path)
@@ -618,7 +634,7 @@ cancel_stops_the_export_and_deletes_its_output :: proc(t: ^testing.T) {
 		cancel           = &cancel,
 	}
 	parts := []export.Part{{BASE_MS, BASE_MS + 4000, 0.25, false, 1}}
-	r := export.run(request(segments, parts, "cancelled", clips), {}, log_progress, &log, &cancel)
+	r := run_export(request(segments, parts, "cancelled", clips), {}, log_progress, &log, &cancel)
 	defer export.result_destroy(&r)
 	testing.expect(t, cancel, "the encode stage started")
 	testing.expect_value(t, r.failure, export.Failure.Cancelled)
@@ -663,13 +679,13 @@ share_copy_fits_the_size_limit :: proc(t: ^testing.T) {
 	segments, generated := make_large_segment(t, dir)
 	if !generated {return}
 	req := clip(segments, BASE_MS, BASE_MS + 4000, join(dir, "saved"))
-	saved := export.run(req, {}, nil, nil, nil)
+	saved := run_export(req, {}, nil, nil, nil)
 	defer export.result_destroy(&saved)
 	if !expect_saved(t, saved, "the lossless export") {return}
 	lossless := saved.saved.size
 
 	req.dir = join(dir, "roomy")
-	roomy := export.run(req, {limit_bytes = lossless * 10}, nil, nil, nil)
+	roomy := run_export(req, {limit_bytes = lossless * 10}, nil, nil, nil)
 	defer export.result_destroy(&roomy)
 	if expect_saved(t, roomy, "the roomy copy") {
 		size := roomy.saved.size
@@ -679,7 +695,7 @@ share_copy_fits_the_size_limit :: proc(t: ^testing.T) {
 	req.dir = join(dir, "tight")
 	limit := lossless / 3
 	testing.expect(t, export.plan(req, {limit_bytes = limit}).fits, "the tight copy is not offered")
-	tight := export.run(req, {limit_bytes = limit}, nil, nil, nil)
+	tight := run_export(req, {limit_bytes = limit}, nil, nil, nil)
 	defer export.result_destroy(&tight)
 	if expect_saved(t, tight, "the tight copy") {
 		size := tight.saved.size
@@ -694,7 +710,7 @@ share_copy_fits_the_size_limit :: proc(t: ^testing.T) {
 
 	req.dir = join(dir, "tiny")
 	testing.expect(t, !export.plan(req, {limit_bytes = 20_000}).fits, "a 20 kB copy of 4 s is offered")
-	tiny := export.run(req, {limit_bytes = 20_000}, nil, nil, nil)
+	tiny := run_export(req, {limit_bytes = 20_000}, nil, nil, nil)
 	defer export.result_destroy(&tiny)
 	testing.expectf(t, tiny.failure == .Too_Long && tiny.limit_is_output, "a 20 kB copy of 4 s: %v", tiny)
 	testing.expect_value(t, file_count(t, req.dir), 0)
@@ -711,14 +727,14 @@ discord_export_fills_its_size :: proc(t: ^testing.T) {
 	if !generated {return}
 
 	req := clip(segments, BASE_MS, BASE_MS + 4000, join(dir, "lossless"))
-	lossless := export.run(req, {}, nil, nil, nil)
+	lossless := run_export(req, {}, nil, nil, nil)
 	defer export.result_destroy(&lossless)
 	if !expect_saved(t, lossless, "the lossless export") {return}
 	if !testing.expect(t, lossless.saved.size < export.DISCORD_BYTES, "the test footage is over Discord's size") {
 		return
 	}
 	req.dir = join(dir, "discord")
-	saved := export.run(req, {compression = .Discord}, nil, nil, nil)
+	saved := run_export(req, {compression = .Discord}, nil, nil, nil)
 	defer export.result_destroy(&saved)
 	if expect_saved(t, saved, "the Discord save") {
 		testing.expect_value(t, saved.saved.size, lossless.saved.size)
@@ -729,7 +745,7 @@ discord_export_fills_its_size :: proc(t: ^testing.T) {
 	log := Progress_Log {
 		in_range = true,
 	}
-	fitted := export.run(req, {compression = .Discord, limit_bytes = limit}, log_progress, &log, nil)
+	fitted := run_export(req, {compression = .Discord, limit_bytes = limit}, log_progress, &log, nil)
 	defer export.result_destroy(&fitted)
 	if !expect_saved(t, fitted, "the Discord copy") {return}
 	size := fitted.saved.size
@@ -757,7 +773,7 @@ compressed_clip_export_is_smaller_and_valid :: proc(t: ^testing.T) {
 	if !generated {return}
 
 	req := clip(segments, BASE_MS, BASE_MS + 4000, join(dir, "original"))
-	original := export.run(req, {compression = .Original}, nil, nil, nil)
+	original := run_export(req, {compression = .Original}, nil, nil, nil)
 	defer export.result_destroy(&original)
 	if !expect_saved(t, original, "the Original export") {return}
 
@@ -767,7 +783,7 @@ compressed_clip_export_is_smaller_and_valid :: proc(t: ^testing.T) {
 	}
 	compact_dir := join(dir, "compact")
 	req.dir = compact_dir
-	compact := export.run(req, {compression = .Compact}, log_progress, &log, nil)
+	compact := run_export(req, {compression = .Compact}, log_progress, &log, nil)
 	defer export.result_destroy(&compact)
 	if !expect_saved(t, compact, "the Compact export") {return}
 	testing.expectf(
@@ -806,7 +822,7 @@ compressed_clip_export_is_smaller_and_valid :: proc(t: ^testing.T) {
 	}
 	cancelled_dir := join(dir, "cancelled")
 	req.dir = cancelled_dir
-	cancelled := export.run(req, {compression = .Compact}, log_progress, &cancel_log, &cancel)
+	cancelled := run_export(req, {compression = .Compact}, log_progress, &cancel_log, &cancel)
 	defer export.result_destroy(&cancelled)
 	testing.expect(t, cancel, "the encode stage started")
 	testing.expect_value(t, cancelled.failure, export.Failure.Cancelled)

@@ -182,7 +182,7 @@ delete_sessions :: proc(t: ^testing.T, a: ^app.App, titles: []string) -> bool {
 		if slice.contains(titles, session.title) {append(&ids, session.id)}
 	}
 	if !testing.expectf(t, len(ids) == len(titles), "sessions %v were not all derived", titles) {return false}
-	app.services_delete_sessions(a, ids[:])
+	app.sessions_delete(a, ids[:])
 	answered :: proc(a: ^app.App) -> bool {return a.services.deletes_pending == 0 && !a.services.sessions_dirty}
 	if !testing.expectf(t, pump(a, 4000, answered), "the recorder never answered deleting %v", titles) {
 		return false

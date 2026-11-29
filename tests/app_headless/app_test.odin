@@ -726,7 +726,7 @@ session_zoom :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	events.store_add(&a.event_store, menu)
 	a.services.sessions_dirty = true
 	pump(a, 3, nil)
-	current := app.services_current_session(a)
+	current := app.sessions_current(a)
 	ends := current >= 0 && a.sessions[current].title == "de_dust2" && a.sessions[current].end_ms == base + 8000
 	if !testing.expectf(t, ends, "%s: de_dust2 does not end at the menu", name) {
 		return
@@ -1212,7 +1212,7 @@ capture :: proc(t: ^testing.T, a: ^app.App, name: string) {
 @(private = "file")
 load_scene :: proc(t: ^testing.T, a: ^app.App, media: string) -> bool {
 	cache: buffer.Probe_Cache
-	buffer.cache_init(&cache)
+	buffer.cache_init(&cache, &a.tools)
 	now := time.time_to_unix_nano(time.now()) / i64(time.Millisecond)
 	summary := buffer.scan(media, &cache, false, now)
 	buffer.cache_destroy(&cache)

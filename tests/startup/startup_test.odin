@@ -16,6 +16,14 @@ TEST_PARENT :: `Software\ClipmosTest`
 @(private = "file")
 EXE :: `C:\Users\Test User\AppData\Local\Programs\Clipmos\clipmos.exe`
 
+foreign import advapi32 "system:Advapi32.lib"
+
+@(private = "file", default_calling_convention = "system")
+foreign advapi32 {
+	RegDeleteTreeW :: proc(hKey: win.HKEY, lpSubKey: win.LPCWSTR) -> win.LSTATUS ---
+	RegDeleteKeyW :: proc(hKey: win.HKEY, lpSubKey: win.LPCWSTR) -> win.LSTATUS ---
+}
+
 // A fresh key path under TEST_PARENT, in the temp allocator; nothing is created yet. The runner gives every
 // test the same random seed, so the calling test's name keeps tests running side by side apart.
 @(private = "file")
@@ -23,12 +31,16 @@ test_key :: proc(loc := #caller_location) -> string {
 	return fmt.tprintf(`%s\%s-%x`, TEST_PARENT, loc.procedure, rand.uint64())
 }
 
-// Deletes the test key with everything in it, then TEST_PARENT unless another test still holds a key there.
+// Deletes the test key with everything in it, then TEST_PARENT unless another test still holds a key there
+// (Windows refuses to delete a key with subkeys).
 @(private = "file")
 test_key_delete :: proc(t: ^testing.T, key: string) {
-	testing.expect(t, winreg.delete_tree(win.HKEY_CURRENT_USER, key), "deleting the test key failed")
-	_ = winreg.delete_empty_key(win.HKEY_CURRENT_USER, TEST_PARENT)
-	_, still := winreg.subkey_names(win.HKEY_CURRENT_USER, key, context.temp_allocator)
+	hkcu := win.HKEY_CURRENT_USER
+	status := RegDeleteTreeW(hkcu, win.utf8_to_wstring(key, context.temp_allocator))
+	gone := status == 0 || status == win.LSTATUS(win.ERROR_FILE_NOT_FOUND)
+	testing.expectf(t, gone, "deleting the test key failed: %d", status)
+	_ = RegDeleteKeyW(hkcu, win.utf8_to_wstring(TEST_PARENT, context.temp_allocator))
+	_, still := winreg.subkey_names(hkcu, key, context.temp_allocator)
 	testing.expect(t, !still, "the test key is still there")
 }
 

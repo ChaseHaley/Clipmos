@@ -88,7 +88,7 @@ server_start :: proc(s: ^Server, port: int, window_secs: int, waker: host.Waker)
 	s.allocator = context.allocator
 	host.inbox_init(&s.inbox, waker, s.allocator)
 	s.connections = make([dynamic]^Connection, s.allocator)
-	s.window_ms = window_ms_from_secs(window_secs)
+	s.window_ms = i64(window_secs) * 1000
 	s.status.port = port
 	_ = try_listen(s)
 	s.listen_thread = thread.create_and_start_with_poly_data(s, listen_loop)
@@ -129,10 +129,10 @@ server_inbox :: proc(s: ^Server) -> ^host.Inbox(Message) {
 	return &s.inbox
 }
 
-// Changes the multikill window live; values below 3 s count as 3 s.
+// Changes the multikill window live.
 server_set_window :: proc(s: ^Server, window_secs: int) {
 	sync.mutex_lock(&s.mutex)
-	s.window_ms = window_ms_from_secs(window_secs)
+	s.window_ms = i64(window_secs) * 1000
 	sync.mutex_unlock(&s.mutex)
 }
 
@@ -160,11 +160,6 @@ server_stop :: proc(s: ^Server) {
 	status_destroy(&s.status)
 	host.inbox_destroy(&s.inbox, message_destroy)
 	s^ = {}
-}
-
-@(private)
-window_ms_from_secs :: proc(secs: int) -> i64 {
-	return i64(max(secs, 3)) * 1000
 }
 
 @(private)

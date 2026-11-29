@@ -60,14 +60,10 @@ quoting_round_trips_through_command_line_to_argv :: proc(t: ^testing.T) {
 		"ünïcode",
 		`-progress pipe:1`,
 	}
-	b := strings.builder_make(context.temp_allocator)
-	strings.write_string(&b, "prog")
-	for vector in vectors {
-		quoted := process.quote_arg(vector, context.temp_allocator)
-		strings.write_byte(&b, ' ')
-		strings.write_string(&b, quoted)
-	}
-	split := split_command_line(t, strings.to_string(b))
+	argv := make([dynamic]string, context.temp_allocator)
+	append(&argv, "prog")
+	append(&argv, ..vectors)
+	split := split_command_line(t, process.command_line(argv[:], context.temp_allocator))
 	if !testing.expect_value(t, len(split), len(vectors)) {return}
 	for vector, i in vectors {
 		testing.expectf(t, split[i] == vector, "argument %d: got %q, expected %q", i, split[i], vector)
@@ -76,11 +72,13 @@ quoting_round_trips_through_command_line_to_argv :: proc(t: ^testing.T) {
 
 @(test)
 quoting_leaves_plain_arguments_alone :: proc(t: ^testing.T) {
-	testing.expect_value(t, process.quote_arg("-hide_banner", context.temp_allocator), "-hide_banner")
-	testing.expect_value(t, process.quote_arg(`C:\clips\a.mp4`, context.temp_allocator), `C:\clips\a.mp4`)
-	testing.expect_value(t, process.quote_arg("", context.temp_allocator), `""`)
-	testing.expect_value(t, process.quote_arg(`a b\`, context.temp_allocator), `"a b\\"`)
-	testing.expect_value(t, process.quote_arg(`a\"b`, context.temp_allocator), `"a\\\"b"`)
+	quoted :: proc(arg: string) -> string {return process.command_line({arg}, context.temp_allocator)}
+	testing.expect_value(t, quoted("-hide_banner"), "-hide_banner")
+	testing.expect_value(t, quoted(`C:\clips\a.mp4`), `C:\clips\a.mp4`)
+	testing.expect_value(t, quoted(""), `""`)
+	testing.expect_value(t, quoted(`a b\`), `"a b\\"`)
+	testing.expect_value(t, quoted(`a\"b`), `"a\\\"b"`)
+	testing.expect_value(t, process.command_line({"a", "b c"}, context.temp_allocator), `a "b c"`)
 }
 
 @(test)

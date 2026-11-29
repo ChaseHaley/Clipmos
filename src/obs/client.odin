@@ -19,13 +19,12 @@ import "clipmos:websocket"
 // What the app shows about OBS. The strings belong to the Client and stay valid until the next call
 // that changes them.
 Status :: struct {
-	connected:        bool,
-	recording:        bool,
-	recording_paused: bool,
+	connected:       bool,
+	recording:       bool,
 	// OBS's recording timecode as it reports it ("HH:MM:SS.mmm"), "" while disconnected.
-	record_timecode:  string,
+	record_timecode: string,
 	// The human text of the last connect or request failure, cleared by a successful connect.
-	last_error:       string,
+	last_error:      string,
 }
 
 // Whether the scene OBS outputs has something to record, as check_program_scene found it.
@@ -250,34 +249,6 @@ client_connected :: proc(c: ^Client) -> bool {
 }
 
 /*
-Sends one request and waits for its response. `request_data` is the requestData JSON object text, or
-"" for none. Returns the responseData JSON text allocated with `allocator`, or "" when OBS sent none.
-Messages that are not this request's response are skipped. A broken connection disconnects the client
-(.Closed); a timeout (.Timeout) leaves it connected, and a late reply is skipped by later requests.
-*/
-@(require_results)
-client_request :: proc(
-	c: ^Client,
-	request_type, request_data: string,
-	timeout: time.Duration = REQUEST_TIMEOUT,
-	allocator := context.allocator,
-) -> (
-	response: string,
-	err: Error,
-) {
-	data := request(c, request_type, request_data, timeout) or_return
-	defer json.destroy_value(data)
-	if _, is_null := data.(json.Null); is_null || data == nil {
-		return "", .None
-	}
-	text, marshal_err := json.marshal(data, {}, allocator)
-	if marshal_err != nil {
-		return "", fail(c, .Request_Failed, "OBS request '%s' returned unreadable data", request_type)
-	}
-	return string(text), .None
-}
-
-/*
 Polls GetRecordStatus into the status. Without a connection the status stays as it is and nothing is
 sent; a failed request leaves the status unchanged (apart from a broken connection resetting it).
 */
@@ -290,14 +261,12 @@ refresh_record_status :: proc(c: ^Client) -> Error {
 	defer json.destroy_value(data)
 	fields, _ := data.(json.Object)
 	active, _ := fields["outputActive"].(json.Boolean)
-	paused, _ := fields["outputPaused"].(json.Boolean)
 	timecode, has_timecode := fields["outputTimecode"].(json.String)
 	if !has_timecode {
 		timecode = DEFAULT_TIMECODE
 	}
 	c.status.connected = true
 	c.status.recording = active
-	c.status.recording_paused = paused
 	set_string(c, &c.status.record_timecode, timecode)
 	return .None
 }
@@ -569,7 +538,6 @@ lose_connection :: proc(c: ^Client) {
 reset_status :: proc(c: ^Client) {
 	c.status.connected = false
 	c.status.recording = false
-	c.status.recording_paused = false
 	set_string(c, &c.status.record_timecode, "")
 }
 

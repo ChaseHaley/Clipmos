@@ -77,7 +77,7 @@ Jobs :: struct {
 /*
 An export captured when the user asks for it, so edits made while it waits for OBS do not change what is
 exported; it owns its request (export.request_destroy) and, once launched, the buffer segments the request
-reads (a deep copy).
+reads (a deep copy), and runs ffmpeg as the app's `tools` resolve it.
 */
 Jobs_Export :: struct {
 	kind:    Job_Kind,
@@ -85,11 +85,13 @@ Jobs_Export :: struct {
 	request: export.Request,
 	output:  export.Output,
 	summary: buffer.Summary,
+	tools:   ^process.Tools,
 }
 
-// A YouTube import of `url` into the audio library folder `dir`; both owned.
+// A YouTube import of `url` into the audio library folder `dir`, both owned, with the app's `tools`.
 Jobs_Import :: struct {
 	dir, url: string,
+	tools:    ^process.Tools,
 }
 
 // A yt-dlp download (Ytdlp_Install) or self-update (Ytdlp_Update) in the tools folder `bin_dir`, owned.
@@ -300,17 +302,20 @@ jobs_start :: proc(a: ^App, e: Jobs_Export) {
 jobs_import_youtube :: proc(a: ^App, url: string) {
 	if jobs_busy(a) {return}
 	jobs_begin(a, .Youtube_Import, "Downloading...")
-	jobs_submit(a, Jobs_Import{dir = strings.clone(a.paths.audio_cache_dir), url = strings.clone(url)})
+	jobs_submit(
+		a,
+		Jobs_Import{dir = strings.clone(a.paths.audio_cache_dir), url = strings.clone(url), tools = &a.tools},
+	)
 }
 
-// Downloads yt-dlp into `bin_dir`, the tools folder, on the worker.
-jobs_install_ytdlp :: proc(a: ^App, bin_dir: string) {
-	jobs_start_ytdlp(a, .Ytdlp_Install, bin_dir, "Downloading yt-dlp...")
+// Downloads yt-dlp into the tools folder on the worker.
+jobs_install_ytdlp :: proc(a: ^App) {
+	jobs_start_ytdlp(a, .Ytdlp_Install, "Downloading yt-dlp...")
 }
 
-// Runs `yt-dlp -U` on the copy in `bin_dir`, the tools folder, on the worker.
-jobs_update_ytdlp :: proc(a: ^App, bin_dir: string) {
-	jobs_start_ytdlp(a, .Ytdlp_Update, bin_dir, "Updating yt-dlp...")
+// Runs `yt-dlp -U` on the copy in the tools folder on the worker.
+jobs_update_ytdlp :: proc(a: ^App) {
+	jobs_start_ytdlp(a, .Ytdlp_Update, "Updating yt-dlp...")
 }
 
 // Cancels the running job: a waiting export stops at once, a running one when ffmpeg / yt-dlp is killed.
@@ -345,6 +350,7 @@ jobs_launch :: proc(a: ^App) {
 	e := j.pending
 	j.pending = {}
 	if snapshot := services_snapshot(a); snapshot != nil {e.summary = buffer.summary_clone(snapshot.buffer)}
+	e.tools = &a.tools
 	verb := e.target == .Copy ? "Copying" : "Exporting"
 	jobs_set_stage(a, fmt.tprintf("%s clip", verb) if e.kind == .Export_Clip else verb)
 	jobs_submit(a, e)
@@ -363,10 +369,10 @@ jobs_submit :: proc(a: ^App, request: Jobs_Request) {
 }
 
 @(private = "file")
-jobs_start_ytdlp :: proc(a: ^App, kind: Job_Kind, bin_dir, stage: string) {
+jobs_start_ytdlp :: proc(a: ^App, kind: Job_Kind, stage: string) {
 	if jobs_busy(a) {return}
 	jobs_begin(a, kind, stage)
-	jobs_submit(a, Jobs_Ytdlp{kind = kind, bin_dir = strings.clone(bin_dir)})
+	jobs_submit(a, Jobs_Ytdlp{kind = kind, bin_dir = strings.clone(a.paths.tools_dir)})
 }
 
 // Applies a finished job: an export toasts its outcome, and a saved one shows the Clips tab with the new
@@ -523,7 +529,7 @@ jobs_run :: proc(w: ^Jobs_Worker, request: ^Jobs_Request) {
 	switch &r in request {
 	case Jobs_Export:
 		r.request.segments = r.summary.segments[:]
-		result := export.run(r.request, r.output, jobs_progress, &run, &w.cancel)
+		result := export.run(r.tools, r.request, r.output, jobs_progress, &run, &w.cancel)
 		done = Jobs_Done {
 			kind      = r.kind,
 			target    = r.target,
@@ -532,7 +538,7 @@ jobs_run :: proc(w: ^Jobs_Worker, request: ^Jobs_Request) {
 			result    = result,
 		}
 	case Jobs_Import:
-		item, message, ok := audiolib.import_youtube(r.dir, r.url, jobs_progress, &run, &w.cancel)
+		item, message, ok := audiolib.import_youtube(r.tools, r.dir, r.url, jobs_progress, &run, &w.cancel)
 		done = Jobs_Done {
 			kind       = .Youtube_Import,
 			ok         = ok,

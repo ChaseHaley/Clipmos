@@ -359,7 +359,7 @@ setup_inputs :: proc(a: ^App) -> Setup_Inputs {
 
 /*
 Runs the checks that read the disk again once `probe_at` has passed: the configured OBS executable, OBS's
-settings folder (obs.probe), and ffmpeg and ffprobe as process.tool_path resolves them. Only while the
+settings folder (obs.probe), and ffmpeg and ffprobe as the app's tools resolve them. Only while the
 recorder runs: headless tests run without it and set the cached values themselves.
 */
 @(private = "file")
@@ -375,8 +375,10 @@ setup_probe :: proc(a: ^App) {
 		ws.server_enabled &&
 		ws.port == a.config.obs_port &&
 		(!ws.auth_required || ws.password == a.config.obs_password)
-	_, ffmpeg := process.find_on_path(process.tool_path(.Ffmpeg), context.temp_allocator)
-	_, ffprobe := process.find_on_path(process.tool_path(.Ffprobe), context.temp_allocator)
+	ffmpeg_path := process.tool_path(&a.tools, .Ffmpeg, context.temp_allocator)
+	ffprobe_path := process.tool_path(&a.tools, .Ffprobe, context.temp_allocator)
+	_, ffmpeg := process.find_on_path(ffmpeg_path, context.temp_allocator)
+	_, ffprobe := process.find_on_path(ffprobe_path, context.temp_allocator)
 	s.ffmpeg_found = ffmpeg && ffprobe
 }
 

@@ -4,6 +4,7 @@ import "core:math"
 import "core:slice"
 import "core:strings"
 import "clipmos:buffer"
+import "clipmos:process"
 import "clipmos:waveform"
 import "cosmos:host"
 
@@ -29,10 +30,11 @@ The audio peaks the editor timeline draws, analysed on a worker thread as they a
 audio files (keys owned), and buffer footage in chunks per segment file (keys and footage owned). The
 worker takes the newest request first, so what the timeline shows now is decoded before what it showed a
 moment ago. `runs` and `batch` are scratch kept between calls so asking every frame allocates nothing;
-`pruned_scan_ms` is the snapshot the footage was last pruned against.
+`pruned_scan_ms` is the snapshot the footage was last pruned against; ffmpeg runs as `tools` resolve it.
 */
 Waveform_Service :: struct {
 	worker:         ^Waveform_Worker,
+	tools:          ^process.Tools,
 	files:          map[string]Waveform_File,
 	footage:        map[string]^waveform.Footage,
 	runs:           [dynamic]waveform.Run,
@@ -49,6 +51,7 @@ Waveform_Request :: struct {
 	footage: bool,
 	run:     waveform.Run,
 	active:  bool,
+	tools:   ^process.Tools,
 }
 
 // What a request came to: its buckets (owned) and, for a whole file, how long it lasts.
@@ -62,6 +65,7 @@ Waveform_Result :: struct {
 // Starts the worker thread. Without it audio files show flat and footage silent.
 waveform_init :: proc(a: ^App) {
 	s := &a.waveforms
+	s.tools = &a.tools
 	s.files = make(map[string]Waveform_File)
 	s.footage = make(map[string]^waveform.Footage)
 	s.runs = make([dynamic]waveform.Run)
@@ -175,6 +179,7 @@ waveform_footage_columns :: proc(a: ^App, from_ms, to_ms: f64, out: []f32) {
 					footage = true,
 					run = run,
 					active = segment.is_active,
+					tools = s.tools,
 				},
 			)
 		}
@@ -205,7 +210,7 @@ waveform_file :: proc(s: ^Waveform_Service, path: string) -> ^Waveform_File {
 		file.state = .Failed
 		return file
 	}
-	worker_submit(s.worker, Waveform_Request{path = strings.clone(path)})
+	worker_submit(s.worker, Waveform_Request{path = strings.clone(path), tools = s.tools})
 	return file
 }
 
@@ -272,7 +277,13 @@ waveform_run :: proc(w: ^Waveform_Worker, request: ^Waveform_Request) {
 	result := Waveform_Result {
 		request = request^,
 	}
-	result.buckets, result.secs, result.status = waveform.decode(request.path, start, length, &w.cancel)
+	result.buckets, result.secs, result.status = waveform.decode(
+		request.tools,
+		request.path,
+		start,
+		length,
+		&w.cancel,
+	)
 	// The result takes the path over.
 	request^ = {}
 	worker_post(w, result)

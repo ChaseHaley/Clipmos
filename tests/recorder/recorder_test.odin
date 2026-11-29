@@ -2,6 +2,7 @@ package recorder_test
 
 import fake_obs "../support/fake_obs"
 import "clipmos:obs"
+import "clipmos:process"
 import "clipmos:recorder"
 import "cosmos:host"
 import "core:os"
@@ -140,6 +141,8 @@ Rig :: struct {
 	root:               string,
 	buffer_dir:         string,
 	cache_file:         string,
+	// Resolved without a tools folder, so the test never reads the user's.
+	tools:              process.Tools,
 	port:               int,
 	exe:                string,
 	snapshots:          int,
@@ -227,7 +230,15 @@ rig_start :: proc(
 	}
 
 	settings := rig_settings(r, {r.exe}, auto_record)
-	r.service_started = recorder.service_start(&r.service, settings, r.cache_file, host.Waker{}, options)
+	process.tools_init(&r.tools, "")
+	r.service_started = recorder.service_start(
+		&r.service,
+		settings,
+		r.cache_file,
+		&r.tools,
+		host.Waker{},
+		options,
+	)
 	return testing.expect(t, r.service_started, "the recorder service did not start")
 }
 
@@ -241,6 +252,7 @@ rig_stop :: proc(t: ^testing.T, r: ^Rig) {
 		testing.expectf(t, took < 5 * time.Second, "service_stop took %v", took)
 	}
 	if r.fake_started {fake_obs.stop(&r.fake)}
+	process.tools_destroy(&r.tools)
 	if r.root != "" {_ = os.remove_all(r.root)}
 	delete(r.root)
 	delete(r.buffer_dir)

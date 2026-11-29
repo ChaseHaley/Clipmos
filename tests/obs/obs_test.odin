@@ -2,7 +2,6 @@ package obs_test
 
 import "core:crypto/sha2"
 import "core:encoding/base64"
-import "core:encoding/json"
 import "core:os"
 import "core:strings"
 import "core:testing"
@@ -164,51 +163,6 @@ requests_without_a_connection_fail :: proc(t: ^testing.T) {
 	testing.expect_value(t, client.status.last_error, "Not connected to OBS")
 	testing.expect_value(t, obs.stop_recording(&client), obs.Error.Not_Connected)
 	testing.expect_value(t, obs.split_record_file(&client), obs.Error.Not_Connected)
-	response, err := obs.client_request(&client, "GetRecordStatus", "")
-	testing.expect_value(t, err, obs.Error.Not_Connected)
-	testing.expect_value(t, response, "")
-}
-
-@(test)
-raw_requests_return_response_data :: proc(t: ^testing.T) {
-	server: fake_obs.Server
-	client: obs.Client
-	defer finish(&server, &client)
-	if !open(t, &server, &client) {
-		return
-	}
-	response, err := obs.client_request(&client, "GetRecordStatus", "")
-	defer delete(response)
-	testing.expect_value(t, err, obs.Error.None)
-	value, parse_err := json.parse_string(response)
-	defer json.destroy_value(value)
-	testing.expect_value(t, parse_err, json.Error.None)
-	fields, _ := value.(json.Object)
-	active, has_active := fields["outputActive"].(json.Boolean)
-	testing.expect(t, has_active && !active, "outputActive missing or true")
-
-	// A request without responseData answers "".
-	dir, made := make_temp_dir(t)
-	if !made {
-		return
-	}
-	defer remove_temp_dir(dir)
-	data := strings.concatenate({`{"recordDirectory":"`, dir, `"}`})
-	defer delete(data)
-	escaped, _ := strings.replace_all(data, `\`, `\\`)
-	defer delete(escaped)
-	empty, empty_err := obs.client_request(&client, "SetRecordDirectory", escaped)
-	testing.expect_value(t, empty_err, obs.Error.None)
-	testing.expect_value(t, empty, "")
-	recorded := fake_obs.record_directory(&server)
-	defer delete(recorded)
-	testing.expect_value(t, recorded, dir)
-
-	unknown, unknown_err := obs.client_request(&client, "NoSuchRequest", "")
-	testing.expect_value(t, unknown_err, obs.Error.Request_Failed)
-	testing.expect_value(t, unknown, "")
-	testing.expect_value(t, client.status.last_error, "OBS error 204: Your request type is not valid.")
-	testing.expect(t, obs.client_connected(&client))
 }
 
 @(test)
@@ -219,10 +173,9 @@ request_timeout_leaves_the_client_usable :: proc(t: ^testing.T) {
 	if !open(t, &server, &client) {
 		return
 	}
-	fake_obs.set_reply_delay(&server, 400 * time.Millisecond)
-	response, err := obs.client_request(&client, "GetRecordStatus", "", 100 * time.Millisecond)
-	testing.expect_value(t, err, obs.Error.Timeout)
-	testing.expect_value(t, response, "")
+	// The public requests wait REQUEST_TIMEOUT, so the reply comes just after it.
+	fake_obs.set_reply_delay(&server, obs.REQUEST_TIMEOUT + 300 * time.Millisecond)
+	testing.expect_value(t, obs.refresh_record_status(&client), obs.Error.Timeout)
 	testing.expect_value(t, client.status.last_error, "OBS request 'GetRecordStatus' timed out")
 	testing.expect(t, obs.client_connected(&client))
 	testing.expect(t, client.status.connected)
@@ -358,7 +311,6 @@ dropped_connection_resets_the_status :: proc(t: ^testing.T) {
 	testing.expect(t, !obs.client_connected(&client))
 	testing.expect(t, !client.status.connected)
 	testing.expect(t, !client.status.recording)
-	testing.expect(t, !client.status.recording_paused)
 	testing.expect_value(t, client.status.record_timecode, "")
 	testing.expect(t, client.status.last_error != "")
 

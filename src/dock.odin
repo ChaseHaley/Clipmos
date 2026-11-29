@@ -125,7 +125,7 @@ dock_meta_row :: proc(a: ^App, r: Rect) {
 		fit := cut_right(&row, button_width(a, label, .None, .Ghost))
 		dock_button_action(a, "dock.fit", {fit.x, centre_y, fit.width, icon}, .Fit, label, .Ghost, false)
 	}
-	if services_current_session(a) >= 0 {
+	if sessions_current(a) >= 0 {
 		_ = cut_right(&row, dp(a, 4))
 		label := BUFFER_ACTIONS[.Fit_Session].label
 		at := cut_right(&row, button_width(a, label, .None, .Ghost))

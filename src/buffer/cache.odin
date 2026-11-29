@@ -22,6 +22,8 @@ cache_destroy.
 */
 Probe_Cache :: struct {
 	allocator: runtime.Allocator,
+	// What runs ffprobe; not owned.
+	tools:     ^process.Tools,
 	// Keyed by file name; the keys are owned by the cache.
 	entries:   map[string]Probe_Entry,
 	// The folder the last scan listed, owned by the cache; cache_save drops entries whose file is gone
@@ -71,10 +73,11 @@ Cache_Record :: struct {
 // ffprobe chokes on cannot stall the recorder thread.
 PROBE_TIMEOUT :: 30 * time.Second
 
-// Sets up an empty cache whose memory comes from `allocator`.
-cache_init :: proc(c: ^Probe_Cache, allocator := context.allocator) {
+// Sets up an empty cache that probes with `tools` and whose memory comes from `allocator`.
+cache_init :: proc(c: ^Probe_Cache, tools: ^process.Tools, allocator := context.allocator) {
 	c^ = Probe_Cache {
 		allocator = allocator,
+		tools     = tools,
 		entries   = make(map[string]Probe_Entry, allocator),
 	}
 }
@@ -177,14 +180,16 @@ cache_put :: proc(c: ^Probe_Cache, filename: string, size, modified_ms: i64, inf
 }
 
 /*
-Probes `path` with ffprobe: the container's duration and the streams. Fails when ffprobe cannot be run,
-exits non-zero, runs past PROBE_TIMEOUT or is cancelled through `cancel`. A duration that is not a finite
-positive number (an MKV without one prints "N/A") is 0. Scratch comes from context.allocator and is freed
-before it returns.
+Probes `path` with the ffprobe `tools` resolves: the container's duration and the streams. Fails when
+ffprobe cannot be run, exits non-zero, runs past PROBE_TIMEOUT or is cancelled through `cancel`. A duration
+that is not a finite positive number (an MKV without one prints "N/A") is 0. Scratch comes from
+context.allocator and is freed before it returns.
 */
-probe :: proc(path: string, cancel: ^bool = nil) -> (info: Media_Info, ok: bool) {
+probe :: proc(tools: ^process.Tools, path: string, cancel: ^bool = nil) -> (info: Media_Info, ok: bool) {
+	ffprobe := process.tool_path(tools, .Ffprobe)
+	defer delete(ffprobe)
 	argv := []string {
-		process.tool_path(.Ffprobe),
+		ffprobe,
 		"-v",
 		"error",
 		"-show_entries",
@@ -249,7 +254,7 @@ finite_secs :: proc(text: string) -> f64 {
 // Probes a finished segment the cache lacks and caches what it found; a failed probe as nothing.
 @(private)
 cache_probe :: proc(c: ^Probe_Cache, segment: Segment) -> Media_Info {
-	info, _ := probe(segment.path)
+	info, _ := probe(c.tools, segment.path)
 	cache_put(c, segment.filename, segment.size, segment.modified_ms, info)
 	return info
 }

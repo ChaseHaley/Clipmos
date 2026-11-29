@@ -37,17 +37,16 @@ YTDLP_LISTED :: 0.05
 YTDLP_FETCHED :: 0.95
 
 /*
-Where the yt-dlp that process.tool_path resolves lives, given bin_dir, the tools folder downloads go to
-(process.tool_bin_dir; "" when there is none). Searches PATH for a bare name, so it belongs on a user
-action rather than every frame. Its scratch comes from context.allocator.
+Where the yt-dlp that `tools` resolves lives: in its tools folder, which downloads go to, elsewhere, or
+nowhere. Searches PATH for a bare name, so it belongs on a user action rather than every frame. Its scratch
+comes from context.allocator.
 */
-ytdlp_locate :: proc(bin_dir: string) -> Ytdlp_Location {
-	path := process.tool_path(.Yt_Dlp)
-	if bin_dir != "" {
-		managed := join(bin_dir, YTDLP_FILE, context.allocator)
-		defer delete(managed)
-		if strings.equal_fold(path, managed) {return .Managed}
-	}
+ytdlp_locate :: proc(tools: ^process.Tools) -> Ytdlp_Location {
+	path := process.tool_path(tools, .Yt_Dlp)
+	defer delete(path)
+	managed := join(tools.bin_dir, YTDLP_FILE, context.allocator)
+	defer delete(managed)
+	if strings.equal_fold(path, managed) {return .Managed}
 	found, ok := process.find_on_path(path, context.allocator)
 	delete(found)
 	if ok {return .Other}
@@ -60,7 +59,7 @@ SHA-256 that the checksum list at sums_url gives for yt-dlp.exe. Both downloads 
 curl.exe, which also reads file:// URLs. The file is written as yt-dlp.exe.partial and renamed into
 place only once verified, so a failed or cancelled install leaves any earlier copy as it was and no
 partial file behind. Reports progress through `progress` (may be nil) and stops when `cancel` (may be
-nil) becomes true; blocks, so it belongs on a worker thread. Call process.tool_refresh afterwards so
+nil) becomes true; blocks, so it belongs on a worker thread. Call process.tools_refresh afterwards so
 imports use the new copy.
 
 On success message is empty; otherwise it is the text to show, allocated with `allocator`.

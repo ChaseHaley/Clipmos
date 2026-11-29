@@ -209,7 +209,8 @@ Service :: struct {
 
 /*
 Starts the service thread with a copy of `settings` and of the `kept` ranges it spares from pruning,
-loading the probe cache from `probe_cache_file`. Messages are allocated with `context.allocator`, which must
+loading the probe cache from `probe_cache_file` and probing with ffprobe as `tools` resolves it, which must
+outlive the service. Messages are allocated with `context.allocator`, which must
 stay usable until `service_stop`; the waker is run after each post. Returns false (and owns nothing) when
 the thread cannot start.
 */
@@ -218,6 +219,7 @@ service_start :: proc(
 	s: ^Service,
 	settings: Settings,
 	probe_cache_file: string,
+	tools: ^process.Tools,
 	waker: host.Waker,
 	options: Options = {},
 	kept: []buffer.Kept = nil,
@@ -234,7 +236,7 @@ service_start :: proc(
 	for k in kept {append(&s.kept, buffer.Kept{start_ms = k.start_ms, end_ms = k.end_ms})}
 	s.queue = make([dynamic]Command)
 	host.inbox_init(&s.inbox, waker)
-	buffer.cache_init(&s.cache, s.allocator)
+	buffer.cache_init(&s.cache, tools, s.allocator)
 	buffer.cache_load(&s.cache, s.cache_path)
 	s.thread = thread.create_and_start_with_poly_data(s, service_run, init_context = context)
 	if s.thread == nil {

@@ -29,9 +29,12 @@ T :: i64(1_700_000_000_000)
 @(private = "file")
 MEDIA_SECS :: 2.0
 
+// A scratch folder, and a probe cache over tools resolved without a tools folder (the app's folder, then
+// PATH), so no test reads the user's own.
 @(private = "file")
 Fixture :: struct {
 	dir:   string,
+	tools: ^process.Tools,
 	cache: buffer.Probe_Cache,
 }
 
@@ -39,14 +42,20 @@ Fixture :: struct {
 fixture_make :: proc(t: ^testing.T) -> (f: Fixture, ok: bool) {
 	dir, err := os.make_directory_temp("", "clipmos_buffer_test_*", context.allocator)
 	if !testing.expectf(t, err == nil, "could not make a temp folder: %v", err) {return {}, false}
-	f = Fixture{dir = dir}
-	buffer.cache_init(&f.cache)
+	f = Fixture {
+		dir   = dir,
+		tools = new(process.Tools),
+	}
+	process.tools_init(f.tools, "")
+	buffer.cache_init(&f.cache, f.tools)
 	return f, true
 }
 
 @(private = "file")
 fixture_destroy :: proc(f: ^Fixture) {
 	buffer.cache_destroy(&f.cache)
+	process.tools_destroy(f.tools)
+	free(f.tools)
 	_ = os.remove_all(f.dir)
 	delete(f.dir)
 }
@@ -303,7 +312,7 @@ probe_reads_media_and_rejects_other_files :: proc(t: ^testing.T) {
 	ok = make_media(t, f.dir, "clip.mp4", T, T)
 	ok = ok && write_plain(t, f.dir, "zeros.mp4", 4096, T, T)
 	if !ok {return}
-	info, probed := buffer.probe(path_in(f.dir, "clip.mp4"))
+	info, probed := buffer.probe(f.tools, path_in(f.dir, "clip.mp4"))
 	testing.expect(t, probed, "the MP4 was not probed")
 	expect_near(t, info.duration_secs, MEDIA_SECS, 0.2)
 	s := info.streams
@@ -311,9 +320,9 @@ probe_reads_media_and_rejects_other_files :: proc(t: ^testing.T) {
 	testing.expectf(t, s.width == 160 && s.height == 90, "the picture is %dx%d", s.width, s.height)
 	testing.expectf(t, s.rate_num == 15 && s.rate_den == 1, "the rate is %d/%d", s.rate_num, s.rate_den)
 	expect_near(t, s.video_secs, MEDIA_SECS, 0.2)
-	_, probed = buffer.probe(path_in(f.dir, "zeros.mp4"))
+	_, probed = buffer.probe(f.tools, path_in(f.dir, "zeros.mp4"))
 	testing.expect(t, !probed, "a file of zeros cannot be probed")
-	_, probed = buffer.probe(path_in(f.dir, "missing.mp4"))
+	_, probed = buffer.probe(f.tools, path_in(f.dir, "missing.mp4"))
 	testing.expect(t, !probed, "a missing file cannot be probed")
 }
 
@@ -618,7 +627,7 @@ probe_cache_round_trips_and_drops_vanished_files :: proc(t: ^testing.T) {
 	testing.expect(t, !cached, "the entry of a vanished file was kept")
 
 	loaded: buffer.Probe_Cache
-	buffer.cache_init(&loaded)
+	buffer.cache_init(&loaded, f.tools)
 	defer buffer.cache_destroy(&loaded)
 	buffer.cache_load(&loaded, cache_path)
 	info: buffer.Media_Info

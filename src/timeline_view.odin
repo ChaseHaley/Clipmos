@@ -137,7 +137,7 @@ timeline_fit_span :: proc(a: ^App, start_ms, end_ms: i64) {
 
 // timeline_fit_session fits the current session, or the whole buffer when there are no sessions.
 timeline_fit_session :: proc(a: ^App) {
-	if i := services_current_session(a); i >= 0 {
+	if i := sessions_current(a); i >= 0 {
 		session := a.sessions[i]
 		timeline_fit_span(a, session.start_ms, session.end_ms)
 	} else {
@@ -387,7 +387,7 @@ TIMELINE_SESSION_TINT :: 0.07
 // session the playhead is in while every session's events stay on it.
 @(private = "file")
 timeline_draw_session :: proc(a: ^App, track: Rect) {
-	i := services_current_session(a)
+	i := sessions_current(a)
 	if i < 0 {
 		return
 	}
