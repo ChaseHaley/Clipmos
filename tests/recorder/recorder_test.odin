@@ -1,7 +1,6 @@
 package recorder_test
 
 import fake_obs "../support/fake_obs"
-import "clipmos:config"
 import "clipmos:obs"
 import "clipmos:recorder"
 import "cosmos:host"
@@ -140,12 +139,15 @@ Rig :: struct {
 	service:            recorder.Service,
 	root:               string,
 	buffer_dir:         string,
-	clips_dir:          string,
+	cache_file:         string,
 	port:               int,
-	paths:              config.Paths,
 	exe:                string,
 	snapshots:          int,
+	// A snapshot count to wait past.
+	mark:               int,
 	recording_snapshot: bool,
+	// Whether a snapshot showed OBS disconnected; cleared by the test before it disconnects.
+	disconnected_seen:  bool,
 	notices:            [dynamic]string,
 	cleared:            int,
 	deleted_ranges:     int,
@@ -172,30 +174,24 @@ join :: proc(dir, name: string) -> string {
 	return joined
 }
 
-// The test config: fake OBS, temp folders, no OBS launch. The strings are borrowed from the rig and
-// `watched`; service_start and service_post copy what they keep.
+// The test settings: fake OBS, the temp buffer folder, no OBS launch. The strings are borrowed from the rig
+// and `watched`; service_start and service_post copy what they keep.
 @(private = "file")
-rig_config :: proc(
+rig_settings :: proc(
 	r: ^Rig,
-	watched: [dynamic]string,
+	watched: []string,
 	auto_record: bool,
 	stop_delay_secs := 0,
-) -> config.Config {
-	return config.Config {
-		obs_host              = "127.0.0.1",
-		obs_port              = r.port,
-		obs_password          = "",
-		obs_exe_path          = "",
-		buffer_dir            = r.buffer_dir,
-		clips_dir             = r.clips_dir,
-		rolling_minutes       = 120,
-		segment_seconds       = 60,
-		gsi_port              = 3073,
-		auto_record           = auto_record,
-		auto_launch_obs       = false,
-		auto_stop_delay_secs  = stop_delay_secs,
-		watched_games         = watched,
-		multikill_window_secs = 12,
+) -> recorder.Settings {
+	return recorder.Settings {
+		obs_host = "127.0.0.1",
+		obs_port = r.port,
+		buffer_dir = r.buffer_dir,
+		rolling_minutes = 120,
+		segment_seconds = 60,
+		auto_record = auto_record,
+		auto_stop_delay_secs = stop_delay_secs,
+		watched_games = watched,
 	}
 }
 
@@ -212,12 +208,7 @@ rig_start :: proc(
 	if !testing.expectf(t, dir_err == nil, "temp dir: %v", dir_err) {return false}
 	r.root = root
 	r.buffer_dir = join(root, "buffer")
-	r.clips_dir = join(root, "clips")
-	data_dir := join(root, "data")
-	defer delete(data_dir)
-	videos_dir := join(root, "videos")
-	defer delete(videos_dir)
-	r.paths = config.paths_at(data_dir, videos_dir)
+	r.cache_file = join(root, "probe_cache.json")
 	r.exe = own_exe_name()
 	r.notices = make([dynamic]string)
 
@@ -235,11 +226,8 @@ rig_start :: proc(
 		fake_obs.set_scene(&r.fake, "Empty", items)
 	}
 
-	watched := make([dynamic]string)
-	defer delete(watched)
-	append(&watched, r.exe)
-	cfg := rig_config(r, watched, auto_record)
-	r.service_started = recorder.service_start(&r.service, cfg, r.paths, host.Waker{}, options)
+	settings := rig_settings(r, {r.exe}, auto_record)
+	r.service_started = recorder.service_start(&r.service, settings, r.cache_file, host.Waker{}, options)
 	return testing.expect(t, r.service_started, "the recorder service did not start")
 }
 
@@ -256,9 +244,8 @@ rig_stop :: proc(t: ^testing.T, r: ^Rig) {
 	if r.root != "" {_ = os.remove_all(r.root)}
 	delete(r.root)
 	delete(r.buffer_dir)
-	delete(r.clips_dir)
+	delete(r.cache_file)
 	delete(r.exe)
-	config.paths_destroy(&r.paths)
 	for text in r.notices {delete(text)}
 	delete(r.notices)
 	delete(r.scene_name)
@@ -275,6 +262,7 @@ drain :: proc(t: ^testing.T, r: ^Rig) {
 		switch v in m {
 		case recorder.Snapshot:
 			r.snapshots += 1
+			if !v.obs.connected {r.disconnected_seen = true}
 			game_seen := strings.equal_fold(v.detected_game, r.exe)
 			if v.obs.connected && game_seen && v.auto.state == .Recording {r.recording_snapshot = true}
 			r.scene_check = v.scene_check
@@ -411,9 +399,10 @@ service_auto_records_splits_and_honours_manual_stop :: proc(t: ^testing.T) {
 		defer fake_obs.log_destroy(log, context.allocator)
 		starts_before = count_of(log, "StartRecord")
 	}
-	// Ten ticks with the game still running must not restart a recording the user stopped.
-	time.sleep(500 * time.Millisecond)
-	drain(t, &r)
+	// Ten ticks (each posts a snapshot) with the game still running must not restart a recording the user
+	// stopped.
+	r.mark = r.snapshots
+	testing.expect(t, wait_until(t, &r, ten_more_snapshots), "the loop stopped ticking")
 	testing.expect(t, !fake_obs.recording(&r.fake), "the recording restarted after a manual Stop")
 	testing.expect_value(t, recorder.service_auto(&r.service).state, recorder.Auto_State.Suppressed)
 	{
@@ -422,6 +411,11 @@ service_auto_records_splits_and_honours_manual_stop :: proc(t: ^testing.T) {
 		testing.expect_value(t, count_of(log, "StartRecord"), starts_before)
 	}
 	testing.expect(t, r.snapshots > 0, "no snapshots arrived")
+}
+
+@(private = "file")
+ten_more_snapshots :: proc(t: ^testing.T, r: ^Rig) -> bool {
+	return r.snapshots >= r.mark + 10
 }
 
 // After the first SplitRecordFile, a StopRecord, then two StartRecords (the first restart is made to
@@ -468,8 +462,8 @@ reconnected :: proc(t: ^testing.T, r: ^Rig) -> bool {
 }
 
 @(private = "file")
-disconnected_notice :: proc(t: ^testing.T, r: ^Rig) -> bool {
-	return has_notice(r, "Disconnected from OBS")
+saw_disconnected :: proc(t: ^testing.T, r: ^Rig) -> bool {
+	return r.disconnected_seen
 }
 
 @(private = "file")
@@ -508,8 +502,9 @@ service_commands_split_now_reconnect_and_reply :: proc(t: ^testing.T) {
 	recorder.service_post(&r.service, recorder.Cmd_Split_Now{})
 	testing.expect(t, wait_until(t, &r, has_split), "Cmd_Split_Now did not split the recording")
 
+	r.disconnected_seen = false
 	recorder.service_post(&r.service, recorder.Cmd_Disconnect{})
-	testing.expect(t, wait_until(t, &r, disconnected_notice), "Cmd_Disconnect posted no notice")
+	testing.expect(t, wait_until(t, &r, saw_disconnected), "Cmd_Disconnect did not disconnect")
 
 	recorder.service_post(&r.service, recorder.Cmd_Connect{})
 	testing.expect(t, wait_until(t, &r, connected_notice), "Cmd_Connect posted no success notice")
@@ -518,15 +513,14 @@ service_commands_split_now_reconnect_and_reply :: proc(t: ^testing.T) {
 	recorder.service_post(&r.service, recorder.Cmd_Delete_Range{start_ms = 0, end_ms = 1, title = "Mirage"})
 	testing.expect(t, wait_until(t, &r, buffer_replies), "Clear/Delete-range replies are missing")
 
-	before := r.snapshots
+	r.mark = r.snapshots
 	recorder.service_post(&r.service, recorder.Cmd_Rescan{})
-	drain(t, &r)
-	deadline := time.tick_now()
-	for r.snapshots <= before && time.tick_since(deadline) < 5 * time.Second {
-		time.sleep(10 * time.Millisecond)
-		drain(t, &r)
-	}
-	testing.expect(t, r.snapshots > before, "Cmd_Rescan posted no snapshot")
+	testing.expect(t, wait_until(t, &r, snapshot_after_mark), "Cmd_Rescan posted no snapshot")
+}
+
+@(private = "file")
+snapshot_after_mark :: proc(t: ^testing.T, r: ^Rig) -> bool {
+	return r.snapshots > r.mark
 }
 
 // Stops the service now (so the test can look at OBS afterwards); rig_stop then skips it.
@@ -581,12 +575,13 @@ is_auto_recording :: proc(t: ^testing.T, r: ^Rig) -> bool {
 service_stops_an_adopted_user_recording_after_the_game_exits :: proc(t: ^testing.T) {
 	testing.set_fail_timeout(t, 60 * time.Second)
 	r: Rig
-	// The first tick comes after the commands below, so the recording is the user's, not an auto start.
+	// Auto-record starts off, so the service's first tick, which runs at once, leaves OBS alone and the
+	// recording Cmd_Start makes is the user's.
 	options := recorder.Options {
 		tick        = 300 * time.Millisecond,
 		split_every = time.Hour,
 	}
-	if !rig_start(t, &r, options) {
+	if !rig_start(t, &r, options, auto_record = false) {
 		rig_stop(t, &r)
 		return
 	}
@@ -595,6 +590,7 @@ service_stops_an_adopted_user_recording_after_the_game_exits :: proc(t: ^testing
 	recorder.service_post(&r.service, recorder.Cmd_Connect{})
 	recorder.service_post(&r.service, recorder.Cmd_Start{})
 	if !testing.expect(t, wait_until(t, &r, is_recording), "Cmd_Start did not start OBS") {return}
+	recorder.service_post(&r.service, recorder.Cmd_Settings{rig_settings(&r, {r.exe}, true)})
 	testing.expect(t, wait_until(t, &r, is_auto_recording), "the user's recording was not adopted")
 	{
 		log := fake_obs.request_log(&r.fake, context.allocator)
@@ -603,14 +599,12 @@ service_stops_an_adopted_user_recording_after_the_game_exits :: proc(t: ^testing
 	}
 
 	// The game "exits": the watched list no longer names a running process.
-	watched := make([dynamic]string)
-	defer delete(watched)
-	append(&watched, "clipmos_not_running.exe")
 	exited := time.tick_now()
-	recorder.service_post(&r.service, recorder.Cmd_Config{config = rig_config(&r, watched, true, 1)})
+	settings := rig_settings(&r, {"clipmos_not_running.exe"}, true, 1)
+	recorder.service_post(&r.service, recorder.Cmd_Settings{settings})
 	stopped := wait_until(t, &r, is_stopped)
 	testing.expect(t, stopped, "the adopted recording was not stopped after the game exited")
-	// One second of grace, of which at most one tick may have passed before the config changed.
+	// One second of grace, of which at most one tick may have passed before the settings changed.
 	waited := time.tick_since(exited)
 	testing.expectf(t, waited >= 600 * time.Millisecond, "stopped after only %v", waited)
 	testing.expect_value(t, recorder.service_auto(&r.service).state, recorder.Auto_State.Idle)
@@ -647,20 +641,27 @@ service_warns_once_about_an_empty_obs_scene :: proc(t: ^testing.T) {
 	if !testing.expect(t, wait_until(t, &r, scene_is_empty), "the empty scene was not reported") {return}
 	testing.expect_value(t, r.scene_name, "Empty")
 	// Later checks find the same empty scene and stay quiet.
-	time.sleep(500 * time.Millisecond)
-	drain(t, &r)
+	r.mark = scene_checks(&r)
+	testing.expect(t, wait_until(t, &r, checked_three_more_times), "the scene was not checked again")
 	warnings := 0
 	for text in r.notices {
 		if text == EMPTY_SCENE_NOTICE {warnings += 1}
 	}
 	testing.expect_value(t, warnings, 1)
-	{
-		log := fake_obs.request_log(&r.fake, context.allocator)
-		defer fake_obs.log_destroy(log, context.allocator)
-		testing.expect(t, count_of(log, "GetSceneItemList") >= 2, "the scene was not checked again")
-	}
 
 	gameplay := []fake_obs.Scene_Item{{name = "Display Capture", kind = "monitor_capture", enabled = true}}
 	fake_obs.set_scene(&r.fake, "Gameplay", gameplay)
 	testing.expect(t, wait_until(t, &r, scene_is_ok), "the scene with a capture source was not seen")
+}
+
+@(private = "file")
+scene_checks :: proc(r: ^Rig) -> int {
+	log := fake_obs.request_log(&r.fake, context.allocator)
+	defer fake_obs.log_destroy(log, context.allocator)
+	return count_of(log, "GetSceneItemList")
+}
+
+@(private = "file")
+checked_three_more_times :: proc(t: ^testing.T, r: ^Rig) -> bool {
+	return scene_checks(r) >= r.mark + 3
 }

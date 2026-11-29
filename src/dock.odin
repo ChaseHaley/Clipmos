@@ -100,8 +100,8 @@ dock_bookmark_ms :: proc(a: ^App) -> i64 {
 	if ms, ok := viewer_current_ms(a); ok {
 		return ms
 	}
-	if a.has_snapshot && len(a.snapshot.buffer.segments) > 0 {
-		return a.snapshot.buffer.newest_ms
+	if len(services_segments(a)) > 0 {
+		return services_snapshot(a).buffer.newest_ms
 	}
 	return a.now_ms
 }

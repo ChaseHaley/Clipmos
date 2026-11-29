@@ -11,6 +11,7 @@ import "core:time"
 import "clipmos:buffer"
 import "clipmos:config"
 import "clipmos:montage"
+import "clipmos:recorder"
 import app "../../src"
 
 // The Editor preview cuts between montage parts of long-GOP footage (a keyframe every 250 frames, as OBS
@@ -70,10 +71,9 @@ run :: proc(t: ^testing.T, root, media: string) {
 	if !testing.expect(t, started, "Clipmos did not start") {return}
 	cache: buffer.Probe_Cache
 	now := time.time_to_unix_nano(time.now()) / i64(time.Millisecond)
-	a.snapshot = {buffer = buffer.scan(media, &cache, false, now), scanned_ms = now}
+	a.services.snapshot = recorder.Snapshot{buffer = buffer.scan(media, &cache, false, now), scanned_ms = now}
 	buffer.cache_destroy(&cache)
-	a.has_snapshot = true
-	segments := a.snapshot.buffer.segments[:]
+	segments := app.services_snapshot(a).buffer.segments[:]
 	if !testing.expectf(t, len(segments) == 1, "scanned %d segments", len(segments)) {return}
 
 	// Three parts, each starting seconds after the keyframe before it, one of them slowed down.

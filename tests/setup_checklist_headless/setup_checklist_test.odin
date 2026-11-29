@@ -7,6 +7,7 @@ import "core:testing"
 import "core:thread"
 import "core:time"
 import "clipmos:config"
+import "clipmos:recorder"
 import "cosmos:input"
 import "cosmos:platform"
 import app "../../src"
@@ -195,20 +196,19 @@ run :: proc(t: ^testing.T, root: string) {
 
 	// Everything ready: the "Armed & waiting" card.
 	a.setup.obs_installed, a.setup.websocket_ready, a.setup.ffmpeg_found = true, true, true
-	a.services.install.outcome, a.services.install.checked = .Installed, true
+	a.services.install.state = .Installed
 	pump(a, 2)
 	testing.expect(t, !a.setup.shown, "the checklist stays once everything is ready")
 
 	// Connected to a scene without a capture source: the checklist returns until a source is added.
-	a.snapshot = {
-		obs = {connected = true},
+	a.services.snapshot = recorder.Snapshot {
+		obs         = {connected = true},
 		scene_check = .Empty,
-		scene_name = strings.clone("Scene"),
+		scene_name  = strings.clone("Scene"),
 	}
-	a.has_snapshot = true
 	pump(a, 2)
 	testing.expect(t, a.setup.shown, "an empty scene shows no checklist")
-	a.snapshot.scene_check = .Ok
+	app.services_snapshot(a).scene_check = .Ok
 	pump(a, 2)
 	testing.expect(t, !a.setup.shown, "the checklist stays once the scene has a source")
 

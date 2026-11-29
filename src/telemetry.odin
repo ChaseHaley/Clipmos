@@ -291,7 +291,8 @@ telemetry_summary :: proc(a: ^App) {
 	handles: u32
 	_ = GetProcessHandleCount(process, &handles)
 	segments := len(services_segments(a))
-	gb := f64(a.snapshot.buffer.total_size) / 1e9 if a.has_snapshot else 0
+	snapshot := services_snapshot(a)
+	gb := f64(snapshot.buffer.total_size) / 1e9 if snapshot != nil else 0
 	log.infof(
 		"summary: %d frames (median %.1f ms, p95 %.1f ms, worst %.0f ms, %d slow); memory %d MB (peak %d MB), " +
 		"private %d MB, %d handles; buffer %d segments %.1f GB; %d events, %d sessions, %d kept",

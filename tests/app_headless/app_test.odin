@@ -16,6 +16,7 @@ import "clipmos:config"
 import "clipmos:events"
 import "clipmos:montage"
 import "clipmos:mpv"
+import "clipmos:recorder"
 import "clipmos:timeline"
 import "cosmos:host"
 import "cosmos:input"
@@ -680,7 +681,7 @@ windowed_cursor :: proc(t: ^testing.T, a: ^app.App, name: string) {
 		app.app_event(a, input.Mouse_Move_Event{window = a.window, x = i32(at.x), y = i32(at.y)})
 	}
 	app.viewer_set_playing(a, false)
-	defer a.config.cursor_hide_ms = config.DEFAULT_CURSOR_HIDE_MS
+	defer a.config.cursor_hide_ms = config.SETTINGS[.Cursor_Hide_Ms].number
 	a.config.cursor_hide_ms = 250
 	box := a.viewer.box
 	video := [2]f32{box.x + box.width / 2, box.y + box.height / 2}
@@ -986,8 +987,8 @@ fullscreen_panels :: proc(t: ^testing.T, a: ^app.App, name: string) {
 
 	// A volume key brings the dock out for the Settings' duration, here its 1 s minimum rather than the 3 s
 	// default.
-	defer a.config.fullscreen_flash_ms = config.DEFAULT_FULLSCREEN_FLASH_MS
-	a.config.fullscreen_flash_ms = config.FULLSCREEN_FLASH_MS_MIN
+	defer a.config.fullscreen_flash_ms = config.SETTINGS[.Fullscreen_Flash_Ms].number
+	a.config.fullscreen_flash_ms = config.SETTINGS[.Fullscreen_Flash_Ms].min
 	flashed := time.tick_now()
 	tap(a, .Arrow_Up)
 	shown = a.fullscreen.shown
@@ -1122,7 +1123,7 @@ settings_typing :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	}{{.Digit_4, "4"}, {.Digit_4, "4"}, {.Digit_5, "5"}, {.Digit_7, "7"}, {.Backspace, ""}, {.Digit_6, "6"}}
 	for k in keys {app.app_event(a, input.Key_Event{window = a.window, key = k.key, pressed = true, text = k.text})}
 	pump(a, 2, nil)
-	typed := app.field_text(&a.settings.copy_limit)
+	typed := app.field_text(&a.settings.text[.Copy_Limit_Mb])
 	testing.expectf(t, typed == "4456", "%s: the clipboard limit field holds %q after typing 4456", name, typed)
 
 	s := &a.settings.scroll
@@ -1200,8 +1201,7 @@ load_scene :: proc(t: ^testing.T, a: ^app.App, media: string) -> bool {
 		buffer.summary_destroy(&summary)
 		return false
 	}
-	a.snapshot = {buffer = summary, scanned_ms = now}
-	a.has_snapshot = true
+	a.services.snapshot = recorder.Snapshot{buffer = summary, scanned_ms = now}
 	base := summary.oldest_ms
 	Spec :: struct {
 		at:    i64,

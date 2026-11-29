@@ -2,7 +2,6 @@ package recorder
 
 import "base:runtime"
 import "clipmos:buffer"
-import "clipmos:config"
 import "clipmos:obs"
 import "clipmos:process"
 import "core:fmt"
@@ -12,13 +11,12 @@ import "core:thread"
 import "core:time"
 import "cosmos:host"
 
-// Spec-recording 3.3 defaults: the loop period, the prune period and the smallest split interval.
+// Spec-recording 3.3 defaults: the loop period and the prune period.
 DEFAULT_TICK :: 3 * time.Second
 DEFAULT_PRUNE_EVERY :: 15 * time.Second
 // How often the scene OBS outputs is checked for a capture source while connected (it is also checked
 // on every connect).
 DEFAULT_SCENE_CHECK_EVERY :: 30 * time.Second
-MIN_SPLIT_SECS :: 15
 // OBS is launched at most once per cooldown.
 LAUNCH_COOLDOWN :: 30 * time.Second
 // When SplitRecordFile fails the recording is stopped and restarted; OBS needs a moment to finalize the
@@ -27,18 +25,35 @@ SPLIT_FALLBACK_SLEEP :: 450 * time.Millisecond
 RESTART_ATTEMPTS :: 4
 RESTART_RETRY_SLEEP :: 250 * time.Millisecond
 
+/*
+The settings the recorder works by, already kept within their ranges (config.config_clamp). The service
+owns a copy; whoever builds one for `service_start` or Cmd_Settings may borrow every string.
+*/
+Settings :: struct {
+	obs_host:                string,
+	obs_port:                int,
+	obs_password:            string,
+	obs_exe_path:            string,
+	buffer_dir:              string,
+	rolling_minutes:         int,
+	segment_seconds:         int,
+	auto_record:             bool,
+	auto_launch_obs:         bool,
+	use_clipmos_obs_profile: bool,
+	auto_stop_delay_secs:    int,
+	// Trimmed and not empty.
+	watched_games:           []string,
+}
+
 Cmd_Connect :: struct {}
 // Drops the OBS connection; auto-record may reconnect on a later tick while it wants OBS.
 Cmd_Disconnect :: struct {}
 Cmd_Start :: struct {}
 Cmd_Stop :: struct {}
-// Sets the service's `auto_record`; enabling always clears a suppression (spec-recording 1.4).
-Cmd_Set_Auto :: struct {
-	enabled: bool,
-}
-// Replaces the service's config from the next tick; a false->true `auto_record` edge clears a suppression.
-Cmd_Config :: struct {
-	config: config.Config,
+// Replaces the service's settings from the next tick; a false->true `auto_record` edge clears a suppression
+// (spec-recording 1.4).
+Cmd_Settings :: struct {
+	settings: Settings,
 }
 Cmd_Clear_Buffer :: struct {}
 // Deletes the finished segments lying entirely within [start_ms, end_ms] (buffer.delete_range); `title`
@@ -56,25 +71,18 @@ Cmd_Set_Kept :: struct {
 	kept: []buffer.Kept,
 }
 
-// What the UI asks the service to do; `service_post` copies the strings and config it carries.
+// What the UI asks the service to do; `service_post` copies the strings and settings it carries.
 Command :: union {
 	Cmd_Connect,
 	Cmd_Disconnect,
 	Cmd_Start,
 	Cmd_Stop,
-	Cmd_Set_Auto,
-	Cmd_Config,
+	Cmd_Settings,
 	Cmd_Clear_Buffer,
 	Cmd_Delete_Range,
 	Cmd_Split_Now,
 	Cmd_Rescan,
 	Cmd_Set_Kept,
-}
-
-Notice_Kind :: enum {
-	Info,
-	Success,
-	Error,
 }
 
 // Whether OBS's program scene has a video source; named here because Snapshot's `obs` field hides the
@@ -95,10 +103,10 @@ Snapshot :: struct {
 	scanned_ms:          i64,
 }
 
-// A toast text for the UI.
+// A toast text for the UI: what a command did, or why it failed.
 Notice :: struct {
-	kind: Notice_Kind,
-	text: string,
+	failed: bool,
+	text:   string,
 }
 
 // The buffer was pruned: events older than `oldest_ms` (the oldest kept segment) should be dropped.
@@ -149,9 +157,9 @@ message_destroy :: proc(m: ^Message) {
 }
 
 /*
-Timing of the loop. A zero field takes the spec default: `tick` 3 s, `split_every`
-`max(segment_seconds, 15)` seconds of the current config, `prune_every` 15 s, `scene_check_every` 30 s.
-Tests shorten them; the grace period after a game exits is still counted in real seconds.
+Timing of the loop. A zero field takes the spec default: `tick` 3 s, `split_every` the settings'
+segment_seconds, `prune_every` 15 s, `scene_check_every` 30 s. Tests shorten them; the grace period after a
+game exits is still counted in real seconds.
 */
 Options :: struct {
 	tick:              time.Duration,
@@ -161,7 +169,7 @@ Options :: struct {
 }
 
 /*
-The recorder service: one thread that owns the OBS client, the probe cache and its own config copy,
+The recorder service: one thread that owns the OBS client, the probe cache and its own settings copy,
 and runs spec-recording 3.3 every tick plus the UI's commands in between. Only `service_post`,
 `service_inbox` and `service_auto` may be used from other threads while it runs.
 */
@@ -180,7 +188,7 @@ Service :: struct {
 	state_mutex:         sync.Mutex,
 	auto:                Auto,
 	// Owned by the service thread.
-	cfg:                 config.Config,
+	cfg:                 Settings,
 	cache_path:          string,
 	client:              obs.Client,
 	cache:               buffer.Probe_Cache,
@@ -200,16 +208,16 @@ Service :: struct {
 }
 
 /*
-Starts the service thread with a copy of `cfg` and of the `kept` ranges it spares from pruning, loading
-the probe cache from `paths.probe_cache_file`. Messages are allocated with `context.allocator`, which must
+Starts the service thread with a copy of `settings` and of the `kept` ranges it spares from pruning,
+loading the probe cache from `probe_cache_file`. Messages are allocated with `context.allocator`, which must
 stay usable until `service_stop`; the waker is run after each post. Returns false (and owns nothing) when
 the thread cannot start.
 */
 @(require_results)
 service_start :: proc(
 	s: ^Service,
-	cfg: config.Config,
-	paths: config.Paths,
+	settings: Settings,
+	probe_cache_file: string,
 	waker: host.Waker,
 	options: Options = {},
 	kept: []buffer.Kept = nil,
@@ -220,8 +228,8 @@ service_start :: proc(
 	if s.options.tick <= 0 {s.options.tick = DEFAULT_TICK}
 	if s.options.prune_every <= 0 {s.options.prune_every = DEFAULT_PRUNE_EVERY}
 	if s.options.scene_check_every <= 0 {s.options.scene_check_every = DEFAULT_SCENE_CHECK_EVERY}
-	s.cfg = config.config_clone(cfg)
-	s.cache_path = strings.clone(paths.probe_cache_file)
+	s.cfg = settings_clone(settings, s.allocator)
+	s.cache_path = strings.clone(probe_cache_file)
 	s.kept = make([dynamic]buffer.Kept)
 	for k in kept {append(&s.kept, buffer.Kept{start_ms = k.start_ms, end_ms = k.end_ms})}
 	s.queue = make([dynamic]Command)
@@ -235,7 +243,7 @@ service_start :: proc(
 	return true
 }
 
-// Queues `cmd` for the service thread; the strings and config it carries are copied.
+// Queues `cmd` for the service thread; the strings and settings it carries are copied.
 service_post :: proc(s: ^Service, cmd: Command) {
 	owned := command_clone(cmd, s.allocator)
 	sync.mutex_lock(&s.queue_mutex)
@@ -283,7 +291,7 @@ service_free :: proc(s: ^Service) {
 	host.inbox_destroy(&s.inbox, message_destroy)
 	obs.client_destroy(&s.client)
 	buffer.cache_destroy(&s.cache)
-	config.config_destroy(&s.cfg)
+	settings_destroy(&s.cfg, s.allocator)
 	delete(s.cache_path)
 	delete(s.kept)
 	delete(s.detected_game)
@@ -294,14 +302,37 @@ service_free :: proc(s: ^Service) {
 @(private)
 command_clone :: proc(cmd: Command, allocator: runtime.Allocator) -> Command {
 	#partial switch v in cmd {
-	case Cmd_Config:
-		return Cmd_Config{config = config.config_clone(v.config, allocator)}
+	case Cmd_Settings:
+		return Cmd_Settings{settings = settings_clone(v.settings, allocator)}
 	case Cmd_Delete_Range:
 		return Cmd_Delete_Range{start_ms = v.start_ms, end_ms = v.end_ms, title = strings.clone(v.title, allocator)}
 	case Cmd_Set_Kept:
 		return Cmd_Set_Kept{kept = kept_ranges(v.kept, allocator)}
 	}
 	return cmd
+}
+
+@(private)
+settings_clone :: proc(settings: Settings, allocator: runtime.Allocator) -> Settings {
+	copied := settings
+	copied.obs_host = strings.clone(settings.obs_host, allocator)
+	copied.obs_password = strings.clone(settings.obs_password, allocator)
+	copied.obs_exe_path = strings.clone(settings.obs_exe_path, allocator)
+	copied.buffer_dir = strings.clone(settings.buffer_dir, allocator)
+	copied.watched_games = make([]string, len(settings.watched_games), allocator)
+	for name, i in settings.watched_games {copied.watched_games[i] = strings.clone(name, allocator)}
+	return copied
+}
+
+@(private)
+settings_destroy :: proc(settings: ^Settings, allocator: runtime.Allocator) {
+	delete(settings.obs_host, allocator)
+	delete(settings.obs_password, allocator)
+	delete(settings.obs_exe_path, allocator)
+	delete(settings.buffer_dir, allocator)
+	for name in settings.watched_games {delete(name, allocator)}
+	delete(settings.watched_games, allocator)
+	settings^ = {}
 }
 
 // Copies the ranges of `kept` without their ids, which the service does not need.
@@ -315,8 +346,8 @@ kept_ranges :: proc(kept: []buffer.Kept, allocator: runtime.Allocator) -> []buff
 @(private)
 command_destroy :: proc(cmd: ^Command) {
 	#partial switch &v in cmd^ {
-	case Cmd_Config:
-		config.config_destroy(&v.config)
+	case Cmd_Settings:
+		settings_destroy(&v.settings, context.allocator)
 	case Cmd_Delete_Range:
 		delete(v.title)
 	case Cmd_Set_Kept:
@@ -468,22 +499,21 @@ run_command :: proc(s: ^Service, cmd: ^Command) {
 	case Cmd_Connect:
 		err := connect_obs(s)
 		if err == .None {
-			notice(s, .Success, "Connected to OBS WebSocket")
+			notice(s, "Connected to OBS WebSocket")
 		} else {
-			notice(s, .Error, "OBS error: %s", s.client.status.last_error)
+			failure(s, "OBS error: %s", s.client.status.last_error)
 		}
 	case Cmd_Disconnect:
 		obs.client_disconnect(&s.client)
-		notice(s, .Info, "Disconnected from OBS")
 	case Cmd_Start:
 		sync.mutex_lock(&s.state_mutex)
 		auto_on_manual_start(&s.auto)
 		err := obs.start_recording(&s.client, s.cfg.buffer_dir)
 		sync.mutex_unlock(&s.state_mutex)
 		if err == .None {
-			notice(s, .Success, "Started rolling buffer")
+			notice(s, "Started rolling buffer")
 		} else {
-			notice(s, .Error, "Recording error: %s", s.client.status.last_error)
+			failure(s, "Recording error: %s", s.client.status.last_error)
 		}
 	case Cmd_Stop:
 		sync.mutex_lock(&s.state_mutex)
@@ -491,23 +521,16 @@ run_command :: proc(s: ^Service, cmd: ^Command) {
 		err := obs.stop_recording(&s.client)
 		sync.mutex_unlock(&s.state_mutex)
 		if err == .None {
-			notice(s, .Success, "Stopped rolling buffer")
+			notice(s, "Stopped rolling buffer")
 		} else {
-			notice(s, .Error, "Recording error: %s", s.client.status.last_error)
+			failure(s, "Recording error: %s", s.client.status.last_error)
 		}
-	case Cmd_Set_Auto:
-		s.cfg.auto_record = c.enabled
-		if c.enabled {
-			sync.mutex_lock(&s.state_mutex)
-			auto_on_enabled(&s.auto)
-			sync.mutex_unlock(&s.state_mutex)
-		}
-	case Cmd_Config:
+	case Cmd_Settings:
 		was_enabled := s.cfg.auto_record
-		config.config_destroy(&s.cfg)
-		// The command's config moves into the service; the emptied command is then destroyed safely.
-		s.cfg = c.config
-		c.config = {}
+		settings_destroy(&s.cfg, s.allocator)
+		// The command's settings move into the service; the emptied command is then destroyed safely.
+		s.cfg = c.settings
+		c.settings = {}
 		if !was_enabled && s.cfg.auto_record {
 			sync.mutex_lock(&s.state_mutex)
 			auto_on_enabled(&s.auto)
@@ -516,7 +539,7 @@ run_command :: proc(s: ^Service, cmd: ^Command) {
 	case Cmd_Clear_Buffer:
 		deleted := buffer.clear(s.cfg.buffer_dir, &s.cache, s.client.status.recording, now_ms(), s.kept[:])
 		post(s, Cleared{deleted = deleted})
-		notice(s, .Success, "Cleared buffer (%d segments deleted)", deleted)
+		notice(s, "Cleared buffer (%d segments deleted)", deleted)
 	case Cmd_Delete_Range:
 		deleted := buffer.delete_range(
 			s.cfg.buffer_dir,
@@ -535,13 +558,13 @@ run_command :: proc(s: ^Service, cmd: ^Command) {
 				title = strings.clone(c.title, s.allocator),
 			},
 		)
-		notice(s, .Success, `Deleted "%s" (%d segments removed)`, c.title, deleted)
+		notice(s, `Deleted "%s" (%d segments removed)`, c.title, deleted)
 	case Cmd_Split_Now:
 		if observe_recording(s) {
 			split_recording(s)
 			s.since_split = 0
 			if !s.client.status.recording {
-				notice(s, .Error, "Recording error: %s", s.client.status.last_error)
+				failure(s, "Recording error: %s", s.client.status.last_error)
 			}
 		}
 	case Cmd_Rescan:
@@ -552,9 +575,9 @@ run_command :: proc(s: ^Service, cmd: ^Command) {
 }
 
 /*
-Finds the watched game and whether OBS runs (spec-recording 3.5): watched entries are trimmed and
-compared case-insensitively with each whole process name, and the first matching process wins.
-A failed process scan reports neither. Returns whether a watched game runs.
+Finds the watched game and whether OBS runs (spec-recording 3.5): watched entries are compared
+case-insensitively with each whole process name, and the first matching process wins. A failed process
+scan reports neither. Returns whether a watched game runs.
 */
 @(private)
 scan_processes :: proc(s: ^Service) -> (game_running: bool) {
@@ -566,9 +589,8 @@ scan_processes :: proc(s: ^Service) -> (game_running: bool) {
 			if obs.is_obs_process(name) {obs_running = true}
 			if game != "" {continue}
 			for entry in s.cfg.watched_games {
-				trimmed := strings.trim_space(entry)
-				if trimmed != "" && strings.equal_fold(trimmed, name) {
-					game = trimmed
+				if strings.equal_fold(entry, name) {
+					game = entry
 					break
 				}
 			}
@@ -616,7 +638,7 @@ check_scene :: proc(s: ^Service) {
 	name, check, err := obs.check_program_scene(&s.client, context.temp_allocator)
 	if err != .None {return}
 	if check == .Empty && s.scene_check != .Empty {
-		notice(s, .Error, "OBS scene '%s' has no capture source", name)
+		failure(s, "OBS scene '%s' has no capture source", name)
 	}
 	s.scene_check = check
 	if name != s.scene_name {
@@ -636,7 +658,7 @@ observe_recording :: proc(s: ^Service) -> bool {
 @(private)
 split_interval :: proc(s: ^Service) -> time.Duration {
 	if s.options.split_every > 0 {return s.options.split_every}
-	return time.Duration(max(s.cfg.segment_seconds, MIN_SPLIT_SECS)) * time.Second
+	return time.Duration(s.cfg.segment_seconds) * time.Second
 }
 
 /*
@@ -682,8 +704,13 @@ post_snapshot :: proc(s: ^Service, probe := true) {
 }
 
 @(private)
-notice :: proc(s: ^Service, kind: Notice_Kind, format: string, args: ..any) {
-	post(s, Notice{kind = kind, text = fmt.aprintf(format, ..args, allocator = s.allocator)})
+notice :: proc(s: ^Service, format: string, args: ..any) {
+	post(s, Notice{text = fmt.aprintf(format, ..args, allocator = s.allocator)})
+}
+
+@(private)
+failure :: proc(s: ^Service, format: string, args: ..any) {
+	post(s, Notice{failed = true, text = fmt.aprintf(format, ..args, allocator = s.allocator)})
 }
 
 // Pushes `m` to the inbox; if the push fails the message is freed here.

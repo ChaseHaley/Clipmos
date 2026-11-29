@@ -33,7 +33,7 @@ event_filter_set :: proc(a: ^App, hidden: events.Hidden) {
 	}
 	a.buf.hidden_events = hidden
 	names := &a.config.hidden_event_categories
-	allocator := a.config.watched_games.allocator
+	allocator := a.config.allocator
 	for name in names {
 		delete(name, allocator)
 	}

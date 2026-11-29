@@ -18,27 +18,12 @@ chosen in Settings, Vibrancy by default.
 Each style sets the accent, selection, focus and text-selection colours of the theme and palette, so every
 view and Cosmos widget follows it; event colours keep the theme's accent in Palette.event_accent.
 */
-Accent_Style :: enum u8 {
-	Vibrancy,
-	Aurora,
-}
-
-ACCENT_STYLE_NAMES := [Accent_Style]string {
-	.Vibrancy = config.GLASS_ACCENT_VIBRANCY,
-	.Aurora   = config.GLASS_ACCENT_AURORA,
-}
-
-// The Glassy accent style a config name stands for; Vibrancy for any other.
-accent_style_from_name :: proc(name: string) -> Accent_Style {
-	return .Aurora if name == config.GLASS_ACCENT_AURORA else .Vibrancy
-}
 
 // The accent style showing now: Aurora under Opaque, else the Glassy choice, from the Settings draft while
 // Settings is open so a change previews at once.
-accent_style :: proc(a: ^App) -> Accent_Style {
+accent_style :: proc(a: ^App) -> config.Glass_Accent {
 	if glass_is_opaque(a) {return .Aurora}
-	if a.settings.open {return a.settings.glass_accent}
-	return accent_style_from_name(a.config.glass_accent)
+	return settings_shown(a).glass_accent
 }
 
 // Brings the theme and palette to the accent style showing now; cheap when it has not changed.

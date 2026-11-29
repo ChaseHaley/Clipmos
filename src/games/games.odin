@@ -102,6 +102,32 @@ is_watched :: proc(watched_text, exe: string) -> bool {
 	return false
 }
 
+// Whether the watched games list names `exe`, ignoring case.
+watches :: proc(watched: []string, exe: string) -> bool {
+	for name in watched {
+		if strings.equal_fold(name, exe) {return true}
+	}
+	return false
+}
+
+// The watched games as the field shows them: the names joined by ", ", allocated with `allocator`.
+@(require_results)
+watched_format :: proc(watched: []string, allocator: runtime.Allocator) -> string {
+	return strings.join(watched, ", ", allocator)
+}
+
+// The names the comma-separated `watched_text` lists, trimmed, empty ones dropped. The names are borrowed
+// from `watched_text`; the slice is allocated with `allocator`.
+@(require_results)
+watched_parse :: proc(watched_text: string, allocator: runtime.Allocator) -> []string {
+	list := make([dynamic]string, allocator)
+	rest := watched_text
+	for entry in strings.split_iterator(&rest, ",") {
+		if name := strings.trim_space(entry); name != "" {append(&list, name)}
+	}
+	return list[:]
+}
+
 /*
 The watched games text with `exe` added after a ", ": spaces and stray commas at the end of `text` go first,
 and empty text becomes `exe` alone. Text that already lists `exe` (ignoring case and spaces) comes back as

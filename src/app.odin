@@ -5,9 +5,7 @@ import "clipmos:audiolib"
 import "clipmos:buffer"
 import "clipmos:config"
 import "clipmos:events"
-import "clipmos:gsi"
 import "clipmos:montage"
-import "clipmos:recorder"
 import "clipmos:timeline"
 import "cosmos:font"
 import "cosmos:glyphs"
@@ -56,7 +54,7 @@ App :: struct {
 	clock:            host.Clock,
 	// Built by accent_update for the accent style showing, `accent`; `accent_set` once it has been.
 	theme:            ui.Theme,
-	accent:           Accent_Style,
+	accent:           config.Glass_Accent,
 	accent_set:       bool,
 	fonts:            ^font.System,
 	cache:            glyphs.Cache,
@@ -80,16 +78,8 @@ App :: struct {
 	paths:            config.Paths,
 	config:           config.Config,
 	options:          App_Options,
-	recorder_service: recorder.Service,
-	recorder_running: bool,
-	gsi_server:       gsi.Server,
-	gsi_running:      bool,
-	// The latest recorder snapshot, owned (a deep copy); valid when has_snapshot.
-	snapshot:         recorder.Snapshot,
-	has_snapshot:     bool,
-	gsi_status:       gsi.Status,
 	event_store:      events.Store,
-	// Rebuilt by services_derive when the events or the buffer change.
+	// Rebuilt by services_rebuild_sessions when the events or the buffer change.
 	sessions:         [dynamic]events.Session_Block,
 	// The sessions kept out of the rolling buffer (buffer.Kept, ids owned), saved in kept.json.
 	kept:             [dynamic]buffer.Kept,

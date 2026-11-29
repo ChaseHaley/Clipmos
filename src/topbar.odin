@@ -106,22 +106,21 @@ topbar_draw :: proc(a: ^App, r: Rect) {
 	left_w := pad_x + brand_btn_w + gap + seg_w + pad_x
 
 	// Measure the centre pill: Auto-Record + OBS connect button with live dot + Record/Stop.
+	snapshot := services_snapshot(a)
 	auto_label := "Auto"
-	if a.config.auto_record {
-		if game := a.has_snapshot ? a.snapshot.detected_game : ""; game != "" {
-			auto_label = fmt.tprintf("Auto: %s", game)
-		}
+	if a.config.auto_record && snapshot != nil && snapshot.detected_game != "" {
+		auto_label = fmt.tprintf("Auto: %s", snapshot.detected_game)
 	}
 	auto_w := button_width(a, auto_label, .Gamepad)
-	connected := a.has_snapshot && a.snapshot.obs.connected
-	recording := connected && a.snapshot.obs.recording
+	connected := snapshot != nil && snapshot.obs.connected
+	recording := connected && snapshot.obs.recording
 	obs_dot := Dot.Ok if connected else Dot.Muted
 	if recording {obs_dot = .Danger}
 	obs_label := "OBS"
 	obs_w := pill_width(a, obs_label, obs_dot)
 	record_label, record_glyph, record_kind := "Record", Glyph.Record, Button_Kind.Primary
 	if recording {
-		record_label = fmt.tprintf("Stop %s", a.snapshot.obs.record_timecode)
+		record_label = fmt.tprintf("Stop %s", snapshot.obs.record_timecode)
 		record_glyph, record_kind = .Stop, .Danger
 	}
 	record_w := button_width(a, record_label, record_glyph, record_kind)
@@ -129,7 +128,7 @@ topbar_draw :: proc(a: ^App, r: Rect) {
 
 	// Measure the right pill: live game/GSI readout (only when active or errored), the event filter and the
 	// Settings gear.
-	status := a.gsi_status
+	status := a.services.gsi_status
 	gsi_fresh := status.last_packet_ms > 0 && a.now_ms - status.last_packet_ms < TOPBAR_GSI_FRESH_MS
 	gsi_dot := Dot.Muted
 	gsi_label := ""
@@ -234,14 +233,14 @@ topbar_draw :: proc(a: ^App, r: Rect) {
 	x += auto_w + gap
 
 	obs_tip := "Disconnect OBS" if connected else "Connect OBS"
-	if a.has_snapshot && a.snapshot.obs.last_error != "" {obs_tip = a.snapshot.obs.last_error}
+	if snapshot != nil && snapshot.obs.last_error != "" {obs_tip = snapshot.obs.last_error}
 	obs_r := Rect{x, y, obs_w, h}
 	obs_clicked, obs_face, obs_ink := button_face(
 		a,
 		id_of("topbar.connect"),
 		obs_r,
 		.Normal,
-		enabled = a.recorder_running,
+		enabled = a.services.recorder_running,
 		tooltip = obs_tip,
 	)
 	topbar_dot_label(a, obs_face, obs_label, obs_dot, obs_ink)

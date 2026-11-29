@@ -178,7 +178,7 @@ jobs_poll :: proc(a: ^App) {
 	j := &a.jobs
 	if j.waiting {
 		now := services_now_ms(a)
-		if a.has_snapshot && a.snapshot.scanned_ms > j.wait_after_scan_ms &&
+		if snapshot := services_snapshot(a); snapshot != nil && snapshot.scanned_ms > j.wait_after_scan_ms &&
 		   !jobs_touches_active(j.plan.parts[:], services_segments(a), now) {
 			j.waiting = false
 			jobs_launch(a)
@@ -325,10 +325,10 @@ jobs_start :: proc(a: ^App, plan: Jobs_Plan) {
 	j.fraction = 0
 	j.cancel = false
 	now := services_now_ms(a)
-	if a.recorder_running && jobs_touches_active(plan.parts[:], services_segments(a), now) {
+	if a.services.recorder_running && jobs_touches_active(plan.parts[:], services_segments(a), now) {
 		j.waiting = true
 		j.wait_since_ms = now
-		j.wait_after_scan_ms = a.has_snapshot ? a.snapshot.scanned_ms : 0
+		j.wait_after_scan_ms = services_snapshot(a).scanned_ms
 		jobs_set_stage(a, JOBS_FINALIZING_STAGE)
 		services_split_now(a)
 		return
@@ -399,7 +399,9 @@ jobs_launch :: proc(a: ^App) {
 		plan = j.plan,
 	}
 	j.plan = {}
-	if a.has_snapshot {request.summary = buffer.summary_clone(a.snapshot.buffer)}
+	if snapshot := services_snapshot(a); snapshot != nil {
+		request.summary = buffer.summary_clone(snapshot.buffer)
+	}
 	verb := request.plan.target == .Copy ? "Copying" : "Exporting"
 	jobs_set_stage(a, fmt.tprintf("%s clip", verb) if request.plan.kind == .Export_Clip else verb)
 	jobs_submit(a, request)

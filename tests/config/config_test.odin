@@ -4,6 +4,7 @@ import "core:os"
 import "core:strings"
 import "core:testing"
 import "clipmos:config"
+import "clipmos:obs"
 
 // Every test works in a temporary folder of its own: its data folder and videos root sit inside it, so no
 // test reads or writes the user's real %LOCALAPPDATA%\Clipmos or Videos folder.
@@ -53,54 +54,19 @@ read_config_file :: proc(t: ^testing.T, f: Fixture) -> (text: string, ok: bool) 
 
 @(private = "file")
 expect_same_config :: proc(t: ^testing.T, got, want: config.Config) {
-	testing.expect_value(t, got.obs_host, want.obs_host)
-	testing.expect_value(t, got.obs_port, want.obs_port)
-	testing.expect_value(t, got.obs_password, want.obs_password)
-	testing.expect_value(t, got.obs_exe_path, want.obs_exe_path)
-	testing.expect_value(t, got.buffer_dir, want.buffer_dir)
-	testing.expect_value(t, got.clips_dir, want.clips_dir)
-	testing.expect_value(t, got.rolling_minutes, want.rolling_minutes)
-	testing.expect_value(t, got.segment_seconds, want.segment_seconds)
-	testing.expect_value(t, got.gsi_port, want.gsi_port)
-	testing.expect_value(t, got.auto_record, want.auto_record)
-	testing.expect_value(t, got.auto_launch_obs, want.auto_launch_obs)
-	testing.expect_value(t, got.use_clipmos_obs_profile, want.use_clipmos_obs_profile)
-	testing.expect_value(t, got.obs_recording_quality, want.obs_recording_quality)
-	testing.expect_value(t, got.auto_stop_delay_secs, want.auto_stop_delay_secs)
-	expect_games(t, got, want.watched_games[:])
-	testing.expect_value(t, got.multikill_window_secs, want.multikill_window_secs)
-	testing.expect_value(t, got.buffer_volume, want.buffer_volume)
-	testing.expect_value(t, got.buffer_muted, want.buffer_muted)
-	testing.expect_value(t, got.editor_volume, want.editor_volume)
-	testing.expect_value(t, got.editor_muted, want.editor_muted)
-	testing.expect_value(t, got.copy_limit_mb, want.copy_limit_mb)
-	testing.expect_value(t, got.minimize_to_tray, want.minimize_to_tray)
-	testing.expect_value(t, got.auto_clip_bounds, want.auto_clip_bounds)
-	testing.expect_value(t, got.fullscreen_dock_pinned, want.fullscreen_dock_pinned)
-	expect_names(t, "hidden_event_categories", got.hidden_event_categories[:], want.hidden_event_categories[:])
-	jumps, want_jumps := got.jump_skipped_event_categories[:], want.jump_skipped_event_categories[:]
-	expect_names(t, "jump_skipped_event_categories", jumps, want_jumps)
-	testing.expect_value(t, got.appearance_style, want.appearance_style)
-	testing.expect_value(t, got.glass_accent, want.glass_accent)
-	testing.expect_value(t, got.ambient_brightness, want.ambient_brightness)
-	testing.expect_value(t, got.ambient_softness, want.ambient_softness)
-	testing.expect_value(t, got.glass_frost, want.glass_frost)
-	testing.expect_value(t, got.cursor_hide_ms, want.cursor_hide_ms)
-	testing.expect_value(t, got.fullscreen_flash_ms, want.fullscreen_flash_ms)
+	got, want := got, want
+	for s in config.Setting {
+		testing.expectf(t, config.setting_equal(&got, &want, s), "%s differs", config.SETTINGS[s].key)
+	}
 }
 
 @(private = "file")
 expect_games :: proc(t: ^testing.T, c: config.Config, want: []string) {
-	expect_names(t, "watched_games", c.watched_games[:], want)
-}
-
-@(private = "file")
-expect_names :: proc(t: ^testing.T, key: string, got, want: []string) {
-	if !testing.expectf(t, len(got) == len(want), "%s %v, want %v", key, got, want) {
+	if !testing.expectf(t, len(c.watched_games) == len(want), "watched_games %v, want %v", c.watched_games, want) {
 		return
 	}
 	for name, i in want {
-		testing.expect_value(t, got[i], name)
+		testing.expect_value(t, c.watched_games[i], name)
 	}
 }
 
@@ -150,7 +116,7 @@ test_defaults_when_file_missing :: proc(t: ^testing.T) {
 	testing.expect_value(t, c.auto_record, true)
 	testing.expect_value(t, c.auto_launch_obs, true)
 	testing.expect_value(t, c.use_clipmos_obs_profile, false)
-	testing.expect_value(t, c.obs_recording_quality, "high")
+	testing.expect_value(t, c.obs_recording_quality, obs.Recording_Quality.High)
 	testing.expect_value(t, c.auto_stop_delay_secs, 15)
 	expect_games(t, c, {"cs2.exe"})
 	testing.expect_value(t, c.multikill_window_secs, 12)
@@ -200,11 +166,17 @@ test_save_load_round_trip :: proc(t: ^testing.T) {
 
 	c := config.config_default(f.paths)
 	defer config.config_destroy(&c)
-	delete(c.obs_host, c.watched_games.allocator)
+	delete(c.obs_host, c.allocator)
 	c.obs_host = strings.clone("192.168.1.20")
-	delete(c.obs_password, c.watched_games.allocator)
+	delete(c.obs_password, c.allocator)
 	// Quotes, backslashes, control characters and non-ASCII text must all survive the file.
 	c.obs_password = strings.clone("p\"a\\ss\n\t\x01é")
+	delete(c.obs_exe_path, c.allocator)
+	c.obs_exe_path = strings.clone(`D:\OBS\bin\64bit\obs64.exe`)
+	delete(c.buffer_dir, c.allocator)
+	c.buffer_dir = strings.concatenate({f.root, `\rec\buffer`})
+	delete(c.clips_dir, c.allocator)
+	c.clips_dir = strings.concatenate({f.root, `\rec\clips`})
 	c.obs_port = 4460
 	c.rolling_minutes = 30
 	c.segment_seconds = 45
@@ -212,8 +184,7 @@ test_save_load_round_trip :: proc(t: ^testing.T) {
 	c.auto_record = false
 	c.auto_launch_obs = false
 	c.use_clipmos_obs_profile = true
-	delete(c.obs_recording_quality, c.watched_games.allocator)
-	c.obs_recording_quality = strings.clone("compact")
+	c.obs_recording_quality = .Compact
 	c.auto_stop_delay_secs = 0
 	append(&c.watched_games, strings.clone("valorant.exe"))
 	c.multikill_window_secs = 20
@@ -223,11 +194,24 @@ test_save_load_round_trip :: proc(t: ^testing.T) {
 	c.editor_muted = true
 	c.copy_limit_mb = 20
 	c.minimize_to_tray = false
+	c.frame_hold_speed_pct = 50
+	c.auto_clip_bounds = false
 	c.fullscreen_dock_pinned = true
 	append(&c.hidden_event_categories, strings.clone("deaths"), strings.clone("rounds"))
 	append(&c.jump_skipped_event_categories, strings.clone("deaths"), strings.clone("bomb"))
-	delete(c.glass_accent, c.watched_games.allocator)
-	c.glass_accent = strings.clone("aurora")
+	c.appearance_style = .Opaque
+	c.glass_accent = .Aurora
+	c.ambient_brightness = 10
+	c.ambient_softness = 20
+	c.glass_frost = 90
+	c.cursor_hide_ms = 500
+	c.fullscreen_flash_ms = 9000
+	// Every setting differs from its default, so a decode or encode mistake for any of them shows.
+	defaults := config.config_default(f.paths)
+	defer config.config_destroy(&defaults)
+	for s in config.Setting {
+		testing.expectf(t, !config.setting_equal(&c, &defaults, s), "%s is its default", config.SETTINGS[s].key)
+	}
 
 	message, saved := config.config_save(c, f.paths)
 	if !testing.expectf(t, saved, "save failed: %s", message) {
@@ -315,6 +299,7 @@ test_invalid_files_give_whole_defaults :: proc(t: ^testing.T) {
 		`{"obs_host": "10.0.0.2", "rolling_minutes": 30.0}`,
 		`{"obs_host": "10.0.0.2", "watched_games": "cs2.exe"}`,
 		`{"obs_host": "10.0.0.2", "watched_games": ["cs2.exe", 1]}`,
+		`{"obs_host": "10.0.0.2", "glass_accent": 1}`,
 		`{"obs_host": 7}`,
 		// Out of range for the field's type.
 		`{"obs_host": "10.0.0.2", "obs_port": 65536}`,
@@ -345,7 +330,7 @@ test_missing_keys_default_and_unknown_keys_ignored :: proc(t: ^testing.T) {
 	defer config.config_destroy(&got)
 	want := config.config_default(f.paths)
 	defer config.config_destroy(&want)
-	delete(want.obs_host, want.watched_games.allocator)
+	delete(want.obs_host, want.allocator)
 	want.obs_host = strings.clone("10.0.0.2")
 	want.auto_record = false
 	want.minimize_to_tray = false
@@ -384,7 +369,8 @@ test_load_clamps_values :: proc(t: ^testing.T) {
 	testing.expect_value(t, c.multikill_window_secs, 3)
 	testing.expect_value(t, c.buffer_volume, 100)
 	testing.expect_value(t, c.editor_volume, 100)
-	testing.expect_value(t, c.glass_accent, "vibrancy")
+	// An unknown name gives the default.
+	testing.expect_value(t, c.glass_accent, config.Glass_Accent.Vibrancy)
 }
 
 @(test)
@@ -534,13 +520,46 @@ test_clone_is_deep :: proc(t: ^testing.T) {
 	p := config.paths_at(`C:\data`, `C:\videos`)
 	defer config.paths_destroy(&p)
 	c := config.config_default(p)
+	defer config.config_destroy(&c)
 	copied := config.config_clone(c)
-	config.config_destroy(&c)
 	defer config.config_destroy(&copied)
 
-	testing.expect_value(t, copied.obs_host, "127.0.0.1")
-	testing.expect_value(t, copied.buffer_dir, `C:\videos\buffer`)
-	expect_games(t, copied, {"cs2.exe"})
+	expect_same_config(t, copied, c)
+	testing.expect(t, raw_data(copied.obs_host) != raw_data(c.obs_host), "obs_host is shared")
+	testing.expect(t, raw_data(copied.buffer_dir) != raw_data(c.buffer_dir), "buffer_dir is shared")
+	testing.expect(t, raw_data(copied.watched_games) != raw_data(c.watched_games), "watched_games is shared")
+	testing.expect(t, raw_data(copied.watched_games[0]) != raw_data(c.watched_games[0]), "a game is shared")
+}
+
+// A typed number is rounded and clamped, an empty or invalid one keeps the current value (E15), and a path
+// is trimmed.
+@(test)
+test_setting_parse :: proc(t: ^testing.T) {
+	p := config.paths_at(`C:\data`, `C:\videos`)
+	defer config.paths_destroy(&p)
+	current := config.config_default(p)
+	defer config.config_destroy(&current)
+	c := config.config_clone(current)
+	defer config.config_destroy(&c)
+
+	config.setting_parse(&c, .Segment_Seconds, " 42.6 ", &current)
+	testing.expect_value(t, c.segment_seconds, 43)
+	config.setting_parse(&c, .Segment_Seconds, "3", &current)
+	testing.expect_value(t, c.segment_seconds, 15)
+	config.setting_parse(&c, .Segment_Seconds, "1e9", &current)
+	testing.expect_value(t, c.segment_seconds, 600)
+	text := config.setting_text(&c, .Segment_Seconds)
+	defer delete(text)
+	testing.expect_value(t, text, "600")
+	for typed in ([]string{"", "  ", "abc", "nan", "inf"}) {
+		c.segment_seconds = 600
+		config.setting_parse(&c, .Segment_Seconds, typed, &current)
+		testing.expectf(t, c.segment_seconds == current.segment_seconds, "%q gave %d", typed, c.segment_seconds)
+	}
+	config.setting_parse(&c, .Buffer_Dir, `  D:\rec  `, &current)
+	testing.expect_value(t, c.buffer_dir, `D:\rec`)
+	config.setting_parse(&c, .Obs_Password, " secret ", &current)
+	testing.expect_value(t, c.obs_password, " secret ")
 }
 
 @(test)
