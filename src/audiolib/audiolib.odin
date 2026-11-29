@@ -1,13 +1,13 @@
 #+build windows
 /*
-The Clipmos audio library: the music tracks a montage can use. The library is nothing but the files
-in the audio cache directory (%LOCALAPPDATA%\Clipmos\audio_cache), each named "<uuid v4>_<name>", so
-it survives montages and restarts without an index. Tracks come in as copies of local files or as
-MP3s that yt-dlp extracts from YouTube.
+The Clipmos audio library: the audio files a montage's audio clips can play. The library is nothing but
+the files in the audio cache directory (%LOCALAPPDATA%\Clipmos\audio_cache), each named
+"<uuid v4>_<name>", so it survives montages and restarts without an index. Tracks come in as copies of
+local files or as MP3s that yt-dlp extracts from YouTube.
 
 Every library proc takes the cache directory, creates it when it reads or writes the library, and
 touches no file outside it. yt-dlp itself is not bundled: the procs in ytdlp.odin download and update
-it in the tools folder they are given (config.Paths.tools_dir in the app).
+it in the tools folder of the process.Tools they are given, where ytdlp_locate looks for it.
 */
 package audiolib
 

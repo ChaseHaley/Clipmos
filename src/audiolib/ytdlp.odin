@@ -53,19 +53,20 @@ ytdlp_locate :: proc(tools: ^process.Tools) -> Ytdlp_Location {
 }
 
 /*
-Downloads yt-dlp from exe_url into bin_dir\yt-dlp.exe, creating bin_dir, after checking it against the
-SHA-256 that the checksum list at sums_url gives for yt-dlp.exe. Both downloads run Windows' own
-curl.exe, which also reads file:// URLs. The file is written as yt-dlp.exe.partial and renamed into
-place only once verified, so a failed or cancelled install leaves any earlier copy as it was and no
-partial file behind. Reports progress through `progress` (may be nil) and stops when `cancel` (may be
-nil) becomes true; blocks, so it belongs on a worker thread. Call process.tools_refresh afterwards so
-imports use the new copy.
+Downloads yt-dlp from exe_url into yt-dlp.exe in the tools folder of `tools`, creating the folder, after
+checking it against the SHA-256 that the checksum list at sums_url gives for yt-dlp.exe. Both downloads
+run Windows' own curl.exe, which also reads file:// URLs. The file is written as yt-dlp.exe.partial and
+renamed into place only once verified, so a failed or cancelled install leaves any earlier copy as it
+was and no partial file behind. Reports progress through `progress` (may be nil) and stops when `cancel`
+(may be nil) becomes true; blocks, so it belongs on a worker thread. Call process.tools_refresh
+afterwards so imports use the new copy.
 
 The error's detail is allocated with `allocator`.
 */
 @(require_results)
 ytdlp_install :: proc(
-	bin_dir, exe_url, sums_url: string,
+	tools: ^process.Tools,
+	exe_url, sums_url: string,
 	progress: Progress_Proc,
 	user: rawptr,
 	cancel: ^bool,
@@ -73,14 +74,14 @@ ytdlp_install :: proc(
 ) -> (
 	err: Error,
 ) {
-	if os_error := os.make_directory_all(bin_dir); os_error != nil {
+	if os_error := os.make_directory_all(tools.bin_dir); os_error != nil {
 		return {failure = .File, os_error = os_error}
 	}
-	target := join(bin_dir, YTDLP_FILE, context.allocator)
+	target := join(tools.bin_dir, YTDLP_FILE, context.allocator)
 	defer delete(target)
 	partial := strings.concatenate({target, ".partial"}, context.allocator)
 	defer delete(partial)
-	sums_path := join(bin_dir, "SHA2-256SUMS.partial", context.allocator)
+	sums_path := join(tools.bin_dir, "SHA2-256SUMS.partial", context.allocator)
 	defer delete(sums_path)
 	defer {_ = os.remove(sums_path)}
 	// Gone already once the install succeeds, since it was renamed into place.
@@ -112,22 +113,23 @@ ytdlp_install :: proc(
 }
 
 /*
-Runs `bin_dir\yt-dlp.exe -U`, yt-dlp's self-update, which fetches and checks the latest release itself.
-Only the copy ytdlp_install manages should be updated this way; a copy on PATH belongs to whoever put
-it there. Blocks, so it belongs on a worker thread, and stops when `cancel` (may be nil) becomes true.
-`said` is yt-dlp's last word on success (such as "yt-dlp is up to date ..."); a failure's detail is its
-last line on stderr, or on stdout when stderr is empty. Both are allocated with `allocator`.
+Runs yt-dlp.exe -U in the tools folder of `tools`, yt-dlp's self-update, which fetches and checks the
+latest release itself. Only the copy ytdlp_install manages should be updated this way; a copy on PATH
+belongs to whoever put it there. Blocks, so it belongs on a worker thread, and stops when `cancel` (may be
+nil) becomes true. `said` is yt-dlp's last word on success (such as "yt-dlp is up to date ..."); a
+failure's detail is its last line on stderr, or on stdout when stderr is empty. Both are allocated with
+`allocator`.
 */
 @(require_results)
 ytdlp_update :: proc(
-	bin_dir: string,
+	tools: ^process.Tools,
 	cancel: ^bool,
 	allocator := context.allocator,
 ) -> (
 	said: string,
 	err: Error,
 ) {
-	exe := join(bin_dir, YTDLP_FILE, context.allocator)
+	exe := join(tools.bin_dir, YTDLP_FILE, context.allocator)
 	defer delete(exe)
 	argv := [?]string{exe, "-U"}
 	result, spawn := process.run(argv[:], {timeout = YTDLP_TIMEOUT, cancel = cancel}, context.allocator)

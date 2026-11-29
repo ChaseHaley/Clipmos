@@ -93,10 +93,10 @@ Jobs_Import :: struct {
 	tools:    ^process.Tools,
 }
 
-// A yt-dlp download (Ytdlp_Install) or self-update (Ytdlp_Update) in the tools folder `bin_dir`, owned.
+// A yt-dlp download (Ytdlp_Install) or self-update (Ytdlp_Update) in the tools folder of `tools`.
 Jobs_Ytdlp :: struct {
-	kind:    Job_Kind,
-	bin_dir: string,
+	kind:  Job_Kind,
+	tools: ^process.Tools,
 }
 
 // A job handed to the worker, which owns everything in it.
@@ -370,7 +370,7 @@ jobs_submit :: proc(a: ^App, request: Jobs_Request) {
 jobs_start_ytdlp :: proc(a: ^App, kind: Job_Kind, stage: string) {
 	if jobs_busy(a) {return}
 	jobs_begin(a, kind, stage)
-	jobs_submit(a, Jobs_Ytdlp{kind = kind, bin_dir = strings.clone(a.paths.tools_dir)})
+	jobs_submit(a, Jobs_Ytdlp{kind = kind, tools = &a.tools})
 }
 
 // Applies a finished job: an export toasts its outcome, and a saved one shows the Clips tab with the new
@@ -546,9 +546,9 @@ jobs_run :: proc(w: ^Jobs_Worker, request: ^Jobs_Request) {
 		done.kind = r.kind
 		if r.kind == .Ytdlp_Install {
 			exe, sums := audiolib.YTDLP_EXE_URL, audiolib.YTDLP_SUMS_URL
-			done.failure = audiolib.ytdlp_install(r.bin_dir, exe, sums, jobs_progress, &run, &w.cancel)
+			done.failure = audiolib.ytdlp_install(r.tools, exe, sums, jobs_progress, &run, &w.cancel)
 		} else {
-			done.said, done.failure = audiolib.ytdlp_update(r.bin_dir, &w.cancel)
+			done.said, done.failure = audiolib.ytdlp_update(r.tools, &w.cancel)
 		}
 	}
 	worker_post(w, Jobs_Message(done))
@@ -599,7 +599,6 @@ jobs_request_destroy :: proc(request: ^Jobs_Request) {
 		delete(r.dir)
 		delete(r.url)
 	case Jobs_Ytdlp:
-		delete(r.bin_dir)
 	}
 	request^ = nil
 }
