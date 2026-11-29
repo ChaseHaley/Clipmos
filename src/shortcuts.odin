@@ -17,7 +17,7 @@ shortcuts_frame :: proc(a: ^App) {
 	if a.mode != .Buffer || text_focused(a) || modal_open(a) {
 		// A held frame key or Space stops once the keys go elsewhere.
 		viewer_frame_key(a, 0, 0)
-		_ = viewer_fast_hold(a, &a.viewer.space_hold, false, false)
+		_ = viewer_space_key(a, false, false)
 		return
 	}
 	if key_pressed(a, .Escape) {
@@ -36,7 +36,7 @@ shortcuts_frame :: proc(a: ^App) {
 	}
 	if key_pressed(a, .F) || key_pressed(a, .F11) {app_toggle_fullscreen(a)}
 	// Space toggles play on release, or plays at 2x while held; K toggles at once.
-	space_tapped := viewer_fast_hold(a, &a.viewer.space_hold, key_pressed(a, .Space), key_held(a, .Space))
+	space_tapped := viewer_space_key(a, key_pressed(a, .Space), key_held(a, .Space))
 	if space_tapped || key_pressed(a, .K) {viewer_toggle_play(a)}
 	if key_pressed(a, .Arrow_Left) {shortcuts_seek_by(a, -SEEK_STEP_MS)}
 	if key_pressed(a, .Arrow_Right) {shortcuts_seek_by(a, SEEK_STEP_MS)}

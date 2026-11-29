@@ -12,6 +12,7 @@ import "core:time"
 import "clipmos:buffer"
 import "clipmos:events"
 import "clipmos:config"
+import "clipmos:mpv"
 import "clipmos:timeline"
 import "cosmos:input"
 import "cosmos:ui"
@@ -54,13 +55,44 @@ viewer_edges :: proc(t: ^testing.T) {
 	thread.destroy(worker)
 }
 
+// Absolute time maps onto a buffer EDL and back: a time in a gap goes to the next part's start, a part's end
+// is inside it, an EDL position on a boundary belongs to the later part, and times outside go to the ends.
+@(test)
+buffer_edl_maps_absolute_time :: proc(t: ^testing.T) {
+	parts := []app.Buffer_Part{{path = "a", start_ms = 10_000, length = 2}, {path = "b", start_ms = 15_000, length = 3}}
+	Case :: struct {
+		ms:     i64,
+		secs:   f64,
+		inside: bool,
+	}
+	cases := [?]Case {
+		{9_000, 0, false},
+		{10_000, 0, true},
+		{11_500, 1.5, true},
+		{12_000, 2, true},
+		{13_000, 2, false},
+		{16_000, 3, true},
+		{20_000, 5, false},
+	}
+	for c in cases {
+		secs, inside := app.buffer_parts_secs(parts, c.ms)
+		testing.expectf(t, secs == c.secs && inside == c.inside, "%d ms: got %v s, inside %v", c.ms, secs, inside)
+	}
+	testing.expect_value(t, app.buffer_parts_ms(parts, 1), i64(11_000))
+	testing.expect_value(t, app.buffer_parts_ms(parts, 2), i64(15_000))
+	testing.expect_value(t, app.buffer_parts_ms(parts, 9), i64(18_000))
+	testing.expect_value(t, app.buffer_parts_index(parts, 13_000), 1)
+	testing.expect_value(t, app.buffer_parts_index(parts, 30_000), 1)
+	testing.expect_value(t, app.buffer_parts_total(parts), 5.0)
+}
+
 @(private = "file")
 run :: proc(t: ^testing.T, root, media: string) {
 	data, _ := os.join_path({root, "data"}, context.temp_allocator)
 	videos, _ := os.join_path({root, "videos"}, context.temp_allocator)
 	a := new(app.App)
 	defer free(a)
-	started := app.app_init(a, .Warp, {paths = config.paths_at(data, videos), services = false})
+	started := app.app_init(a, .Warp, {paths = config.paths_at(data, videos), services = false, silent = true})
 	defer app.app_destroy(a)
 	if !testing.expect(t, started, "Clipmos did not start") {return}
 	cache: buffer.Probe_Cache
@@ -94,8 +126,8 @@ run :: proc(t: ^testing.T, root, media: string) {
 @(private = "file")
 check_speed :: proc(t: ^testing.T, a: ^app.App) {
 	app.viewer_set_speed(a, 0.1)
-	pump(a, 100, proc(a: ^app.App) -> bool {return abs(a.viewer.player.state.speed - 0.1) < 1e-6})
-	speed := a.viewer.player.state.speed
+	pump(a, 100, proc(a: ^app.App) -> bool {return abs(mpv_double(a, "speed") - 0.1) < 1e-6})
+	speed := mpv_double(a, "speed")
 	testing.expectf(t, abs(speed - 0.1) < 1e-6, "mpv speed %v", speed)
 	app.viewer_set_speed(a, 1)
 }
@@ -168,7 +200,7 @@ check_alt_drag :: proc(t: ^testing.T, a: ^app.App) {
 check_video_clicks :: proc(t: ^testing.T, a: ^app.App) {
 	app.viewer_set_playing(a, false)
 	pump(a, 3, nil)
-	box := a.viewer.box
+	box := app.viewer_box(a)
 	at := [2]f32{box.x + box.width / 2, box.y + box.height / 2}
 	move(a, at)
 	click(a, at, 1_000_000_000)
@@ -184,22 +216,18 @@ check_video_clicks :: proc(t: ^testing.T, a: ^app.App) {
 	testing.expect(t, !app.app_fullscreen(a), "fullscreen did not end")
 }
 
-// The dock's Start clip button with no range starts it at the playhead and ends it 30 s later. The button is
-// found as the dock lays it out: after the speaker button (and the inline volume slider when it shows).
+// The dock's Start clip button with no range starts it at the playhead and ends it 30 s later.
 @(private = "file")
 check_start_button :: proc(t: ^testing.T, a: ^app.App) {
 	segs := a.snapshot.buffer.segments
 	app.clear_range(a)
 	app.viewer_seek_ms(a, segs[0].start_ms + 2000)
-	pump(a, 300, shows)
+	if !testing.expect(t, pump(a, 300, shows), "the seek showed no frame") {return}
 	pump(a, 40, nil)
 	playhead, _ := app.viewer_current_ms(a)
-	speaker := a.menu.volume_anchor
-	slider := a.menu.volume_slider
-	left := speaker.x + speaker.width if slider.width == 0 else slider.x + slider.width
-	h := speaker.height
-	x := left + app.dp(a, 5) + app.button_width(a, "Start clip") / 2
-	at := [2]f32{x, speaker.y + h / 2}
+	start, found := region(a, "dock.start_clip")
+	if !testing.expect(t, found, "the dock drew no Start clip button") {return}
+	at := [2]f32{start.x + start.width / 2, start.y + start.height / 2}
 	move(a, at)
 	click(a, at, 8_000_000_000)
 	testing.expect(t, a.buf.has_in && a.buf.has_out, "Start clip opened no range")
@@ -222,27 +250,31 @@ check_volume :: proc(t: ^testing.T, a: ^app.App) {
 	click(a, at, 20_000_000_000)
 	testing.expectf(t, abs(app.viewer_volume(a) - 30) <= 1, "the slider set %d%%", app.viewer_volume(a))
 	reaches :: proc(a: ^app.App) -> bool {
-		return abs(a.viewer.player.state.volume - f64(app.viewer_volume(a))) < 0.5
+		return abs(mpv_double(a, "volume") - f64(app.viewer_volume(a))) < 0.5
 	}
-	testing.expectf(t, pump(a, 100, reaches), "mpv's volume is %v", a.viewer.player.state.volume)
+	testing.expectf(t, pump(a, 100, reaches), "mpv's volume is %v", mpv_double(a, "volume"))
 
 	// A clip preview and the buffer reload after it keep the level.
 	segs := a.snapshot.buffer.segments
 	app.viewer_preview_clip(a, buffer.Clip{filename = "segment_1.mp4", path = segs[0].path})
 	pump(a, 300, shows)
 	pump(a, 10, nil)
-	testing.expectf(t, reaches(a), "after the preview load mpv's volume is %v", a.viewer.player.state.volume)
+	testing.expectf(t, reaches(a), "after the preview load mpv's volume is %v", mpv_double(a, "volume"))
 	app.viewer_exit_preview(a)
 	pump(a, 300, shows)
 	pump(a, 10, nil)
-	testing.expectf(t, reaches(a), "after the buffer reload mpv's volume is %v", a.viewer.player.state.volume)
+	testing.expectf(t, reaches(a), "after the buffer reload mpv's volume is %v", mpv_double(a, "volume"))
 
 	speaker := a.menu.volume_anchor
 	centre := [2]f32{speaker.x + speaker.width / 2, speaker.y + speaker.height / 2}
 	move(a, centre)
 	click(a, centre, 23_000_000_000)
 	testing.expect(t, app.viewer_muted(a), "the speaker button did not mute")
-	muted :: proc(a: ^app.App) -> bool {return a.viewer.player.state.muted}
+	muted :: proc(a: ^app.App) -> bool {
+		flag: b32
+		_ = mpv.lib.get_property(a.viewer.player.handle, "mute", .Flag, &flag)
+		return bool(flag)
+	}
 	testing.expect(t, pump(a, 100, muted), "mpv was not muted")
 	click(a, centre, 26_000_000_000)
 	testing.expect(t, !app.viewer_muted(a), "the speaker button did not unmute")
@@ -454,7 +486,8 @@ check_reload_cadence :: proc(t: ^testing.T, a: ^app.App) {
 	removed := segs[0]
 	ordered_remove(segs, 0)
 	pump(a, 1, nil)
-	testing.expect(t, a.viewer.frame_ready, "the picture was dropped during the reload")
+	_, _, kept := app.viewer_video_image(a)
+	testing.expect(t, kept, "the picture was dropped during the reload")
 	pump(a, 300, shows)
 	testing.expectf(t, a.viewer.loads == loads + 1, "removal reloaded %d times", a.viewer.loads - loads)
 	for s in ([2]buffer.Segment{pruned, removed}) {
@@ -514,7 +547,25 @@ pump :: proc(a: ^app.App, frames: int, done: proc(a: ^app.App) -> bool) -> bool 
 
 @(private = "file")
 shows :: proc(a: ^app.App) -> bool {
-	return a.viewer.frame_ready && !a.viewer.pending && a.viewer.player.state.restarted
+	_, _, shown := app.viewer_video_image(a)
+	return shown && !mpv.player_busy(&a.viewer.player)
+}
+
+// The number property `name` of the viewer's player, as mpv has it now.
+@(private = "file")
+mpv_double :: proc(a: ^app.App, name: cstring) -> f64 {
+	value: f64
+	_ = mpv.lib.get_property(a.viewer.player.handle, name, .Double, &value)
+	return value
+}
+
+// Where the widget `key` was laid out last frame.
+@(private = "file")
+region :: proc(a: ^app.App, key: string) -> (r: app.Rect, found: bool) {
+	for g in a.ui.regions {
+		if g.id == app.id_of(key) {return g.rect, true}
+	}
+	return
 }
 
 // Writes SEGMENTS 30 fps test-pattern segments into `dir`, each created SEGMENT_MS after the last from

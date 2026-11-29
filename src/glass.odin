@@ -75,18 +75,9 @@ glass_backdrop :: proc(a: ^App, full: Rect) {
 glass_ambient_source :: proc(a: ^App) -> (key: u64, size: [2]int, ok: bool) {
 	switch a.mode {
 	case .Buffer:
-		v := &a.viewer
-		media := len(a.track.items) > 0 || v.preview
-		ready := media && v.source != .None && v.frame_ready && v.texture != nil
-		if ready && v.target_size.x > 0 && v.target_size.y > 0 {
-			return VIEWER_IMAGE_KEY, v.target_size, true
-		}
+		return viewer_video_image(a)
 	case .Editor:
-		ep := &a.editor.player
-		ready := len(a.montage.parts) > 0 && ep.video_ok && ep.has_frame && ep.target != nil
-		if ready && ep.target_size.x > 0 && ep.target_size.y > 0 {
-			return EDITOR_VIDEO_KEY, ep.target_size, true
-		}
+		return editor_video_image(a)
 	}
 	return 0, {}, false
 }

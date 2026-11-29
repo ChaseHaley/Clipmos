@@ -69,6 +69,7 @@ run_tray :: proc(t: ^testing.T, root: string) {
 	options := app.App_Options {
 		paths     = paths_under(root),
 		minimized = true,
+		silent    = true,
 	}
 	started := app.app_init(a, .Warp, options)
 	defer app.app_destroy(a)
@@ -136,7 +137,7 @@ run_tray_off :: proc(t: ^testing.T, root: string) {
 
 	a := new(app.App)
 	defer free(a)
-	started := app.app_init(a, .Warp, {paths = paths, minimized = true})
+	started := app.app_init(a, .Warp, {paths = paths, minimized = true, silent = true})
 	defer app.app_destroy(a)
 	if !testing.expect(t, started, "Clipmos did not start") {return}
 	pump(a, 3)

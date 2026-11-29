@@ -36,6 +36,8 @@ App_Options :: struct {
 	hidden:    bool,
 	// Starts hidden in the tray, or minimized when there is no tray icon (`--minimized`).
 	minimized: bool,
+	// Every player plays to mpv's null audio output, so no sound reaches a device, as the tests need.
+	silent:    bool,
 }
 
 // The whole application. The UI thread owns every field; the services' threads only reach it through their
