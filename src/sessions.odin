@@ -23,15 +23,15 @@ sessions_current :: proc(a: ^App) -> int {
 
 /*
 Deletes the sessions with the given ids (unknown ids are skipped): their events go at once, their footage
-on the recorder thread. Adjacent sessions are deleted as one range, so footage lying across their shared
-boundary goes too. Events are removed over [start_ms, end_ms), since the next block opens at a block's
-end_ms with a packet whose events share that millisecond; a range ending with the last block takes every
-later event with it. Only segments lying entirely within a range are deleted (buffer.delete_range), so
-footage shared with a kept neighbour stays. A clip range with a bound inside a deleted range is cleared
-(E18), and the marked sessions are unmarked.
+on the recorder thread (without a running recorder Clipmos sees no footage, so only the events go).
+Adjacent sessions are deleted as one range, so footage lying across their shared boundary goes too. Events
+are removed over [start_ms, end_ms), since the next block opens at a block's end_ms with a packet whose
+events share that millisecond; a range ending with the last block takes every later event with it. Only
+segments lying entirely within a range are deleted (buffer.delete_range), so footage shared with a kept
+neighbour stays. A clip range with a bound inside a deleted range is cleared (E18), and the marked sessions
+are unmarked.
 */
 sessions_delete :: proc(a: ^App, ids: []string) {
-	if !a.services.recorder_running {return}
 	for run in sessions_runs(a, ids) {
 		first, last := a.sessions[run[0]], a.sessions[run[1]]
 		start_ms, end_ms := first.start_ms, last.end_ms
@@ -42,6 +42,7 @@ sessions_delete :: proc(a: ^App, ids: []string) {
 			sessions_keep(a, session.id, false)
 		}
 		timeline.range_clear_if_touching(&a.buf.range, start_ms, events_end)
+		if !services_recorder_running(a) {continue}
 		count := run[1] - run[0] + 1
 		title := first.title if count == 1 else fmt.tprintf("%d sessions", count)
 		a.services.deletes_pending += 1
@@ -92,7 +93,7 @@ sessions_kept_changed :: proc(a: ^App) {
 		notify(a, .Error, "Could not save the kept sessions")
 	}
 	events.store_set_kept(&a.event_store, sessions_kept_spans(a))
-	if a.services.recorder_running {
+	if services_recorder_running(a) {
 		recorder.service_post(&a.services.recorder_service, recorder.Cmd_Set_Kept{a.kept[:]})
 	}
 }
@@ -197,7 +198,7 @@ sessions_unmark_all :: proc(a: ^App) {
 sessions_add_bookmark :: proc(a: ^App, ms: i64) {
 	clock_buf: [16]u8
 	clock := timeline.format_clock(ms, clock_buf[:])
-	map_name := a.services.gsi_status.current_map
+	map_name := services_gsi_status(a).current_map
 	events.store_add_bookmark(&a.event_store, ms, fmt.tprintf("Bookmark @ %s", clock), map_name)
 	a.services.sessions_dirty = true
 	notify(a, .Success, fmt.tprintf("Bookmarked %s", clock))

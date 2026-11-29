@@ -5,7 +5,6 @@ package main
 // change the same set, which config.json keeps between runs.
 
 import "core:fmt"
-import "core:strings"
 import "clipmos:events"
 
 // What each category is called on the chips and in the popup.
@@ -30,15 +29,8 @@ event_filter_set :: proc(a: ^App, hidden: events.Hidden) {
 		return
 	}
 	a.buf.hidden_events = hidden
-	names := &a.config.hidden_event_categories
-	for name in names {
-		delete(name, names.allocator)
-	}
-	clear(names)
-	for name in events.hidden_to_names(hidden, context.temp_allocator) {
-		append(names, strings.clone(name, names.allocator))
-	}
-	services_config_changed(a)
+	names := events.hidden_to_names(hidden, context.temp_allocator)
+	services_set_setting(a, .Hidden_Event_Categories, names[:])
 }
 
 event_filter_shows_all :: proc(a: ^App) -> bool {

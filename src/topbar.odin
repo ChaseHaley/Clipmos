@@ -112,7 +112,7 @@ topbar_draw :: proc(a: ^App, r: Rect) {
 	record_w := button_width(a, record_label, record_glyph, record_kind)
 	center_w := pad_x + auto_w + gap + obs_w + gap + record_w + pad_x
 
-	status := a.services.gsi_status
+	status := services_gsi_status(a)
 	gsi_fresh := status.last_packet_ms > 0 && a.now_ms - status.last_packet_ms < TOPBAR_GSI_FRESH_MS
 	gsi_dot := Dot.Muted
 	gsi_label := ""
@@ -213,7 +213,7 @@ topbar_draw :: proc(a: ^App, r: Rect) {
 		id_of("topbar.connect"),
 		obs_r,
 		.Normal,
-		enabled = a.services.recorder_running,
+		enabled = services_recorder_running(a),
 		tooltip = obs_tip,
 	)
 	dot_label(a, obs_face, obs_label, obs_dot, obs_ink)

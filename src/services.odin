@@ -14,8 +14,9 @@ import "clipmos:recorder"
 import "clipmos:timeline"
 import "cosmos:host"
 
-// Edits to events.json, montage.json and config.json are written once they have been quiet this long, so a
-// burst of GSI events or slider drags costs one write.
+// How long montage.json and config.json wait for their edits to be quiet before they are written, so a slider
+// drag costs one write; events.json is written this long after its first unsaved event instead, since GSI
+// events can keep arriving less than a second apart for a whole round and would put a quiet wait off.
 SERVICES_SAVE_DEBOUNCE_MS :: 1000
 // How often the saved-clips folder is listed again (spec-buffer-ui 8: the prototype polled every 3 s).
 SERVICES_CLIPS_EVERY_MS :: 3000
@@ -43,9 +44,9 @@ debounce_due :: proc(d: ^Debounced, now: i64) -> bool {
 The background services and the UI thread's side of them: the recorder thread and the GSI server (started
 only when the app runs with services; headless tests run without them), the latest recorder snapshot and GSI
 status, the inbox batches drained each pass, the debounced saves of the JSON files, the clips refresh timer,
-and the CS2 GSI installer, which runs on a worker of its own because finding Steam reads the registry and
-the disk. The installer runs once at startup when cs2.exe is watched (writing the cfg only when missing or
-stale) and again on every click of Install.
+and the CS2 GSI installer, which runs as a task of its own because finding Steam reads the registry and the
+disk. The installer runs once at startup when cs2.exe is watched (writing the cfg only when missing or stale)
+and again on every click of Install.
 */
 Services :: struct {
 	waker:            host.Waker,
@@ -84,25 +85,24 @@ Gsi_Install_State :: enum {
 	Failed,
 }
 
-Gsi_Install_Worker :: Worker(Gsi_Install_Request, Gsi_Install_Result)
-
-// The installer's worker while a run goes, and what Clipmos knows of the cfg. `auto` marks the startup run,
-// which only writes a missing or stale cfg and stays quiet when there is nothing to do.
+// The installer's task while a run goes, and what Clipmos knows of the cfg.
 Services_Install :: struct {
-	worker: ^Gsi_Install_Worker,
-	auto:   bool,
-	state:  Gsi_Install_State,
+	task:  Task(Gsi_Install_Request, Gsi_Install_Result),
+	state: Gsi_Install_State,
 }
 
+// `auto` marks the startup run, which only writes a missing or stale cfg and stays quiet when there is
+// nothing to do.
 Gsi_Install_Request :: struct {
 	port: int,
 	auto: bool,
 }
 
-// The installer's outcome and its toast text (owned).
+// The installer's outcome and its toast text (owned); `quiet` when the text is not toasted.
 Gsi_Install_Result :: struct {
 	message: string,
 	outcome: gsi.Ensure_Outcome,
+	quiet:   bool,
 }
 
 /*
@@ -138,7 +138,7 @@ services_init :: proc(a: ^App) {
 	if !gsi.server_start(&s.gsi_server, a.config.gsi_port, a.config.multikill_window_secs, s.waker) {
 		log.error("could not start the GSI listener thread")
 	}
-	if games.watches(a.config.watched_games[:], config.DEFAULT_WATCHED_GAME) {
+	if games.watches(a.config.watched_games[:], gsi.CS2_EXE) {
 		services_install_gsi(a, auto = true)
 	}
 }
@@ -157,8 +157,7 @@ services_destroy :: proc(a: ^App) {
 		recorder.service_stop(&s.recorder_service)
 		s.recorder_running = false
 	}
-	worker_destroy(s.install.worker)
-	obs_setup_destroy(a)
+	task_destroy(&s.install.task)
 	if a.event_store.changed {_ = events.store_save(&a.event_store)}
 	if a.montage.revision != s.montage_saved {_ = montage.montage_save(a.montage, a.paths.montage_file)}
 	if s.config_save.pending {_, _ = config.config_save(a.config, a.paths)}
@@ -232,10 +231,31 @@ services_poll :: proc(a: ^App) {
 	}
 }
 
-// Called after a config field that only the UI uses changes (the Buffer view's volume and mute, the event
-// filter): config.json is written silently once changes stop for a second.
+// Schedules the silent config.json write of a UI-only setting, once changes stop for a second. Writers other
+// than the players' volumes go through services_set_setting.
 services_config_changed :: proc(a: ^App) {
 	debounce_touch(&a.services.config_save, services_now_ms(a))
+}
+
+// A UI-only setting's value: a count, a flag or a list of names.
+Setting_Value :: union {
+	int,
+	bool,
+	[]string,
+}
+
+// Sets `s`, a setting only the UI uses (no service reads it, so it skips services_apply_config), and writes
+// config.json silently once such changes stop for a second.
+services_set_setting :: proc(a: ^App, s: config.Setting, value: Setting_Value) {
+	switch v in value {
+	case int:
+		config.number(&a.config, s)^ = v
+	case bool:
+		config.flag(&a.config, s)^ = v
+	case []string:
+		config.set_names(&a.config, s, v)
+	}
+	services_config_changed(a)
 }
 
 /*
@@ -293,6 +313,17 @@ services_recorder_settings :: proc(c: ^config.Config) -> recorder.Settings {
 services_snapshot :: proc(a: ^App) -> ^recorder.Snapshot {
 	if snapshot, ok := &a.services.snapshot.?; ok {return snapshot}
 	return nil
+}
+
+// Whether the recorder service runs, so commands for it are heard.
+services_recorder_running :: proc(a: ^App) -> bool {
+	return a.services.recorder_running
+}
+
+// The GSI server's latest status, its strings borrowed until the next; the zero value before the first or
+// without services.
+services_gsi_status :: proc(a: ^App) -> gsi.Status {
+	return a.services.gsi_status
 }
 
 // Connect OBS when it is offline, otherwise disconnect; the recorder answers a connect with the toast.
@@ -432,23 +463,17 @@ is nothing to do; otherwise the cfg is always written. A call while an install r
 */
 services_install_gsi :: proc(a: ^App, auto: bool) {
 	install := &a.services.install
-	if install.worker != nil {return}
-	install.worker = worker_create(
-		Gsi_Install_Request,
-		Gsi_Install_Result,
-		services_install_run,
-		proc(_: ^Gsi_Install_Request) {},
-		services_install_result_destroy,
-		.Fifo,
-		a.services.waker,
-	)
-	if install.worker == nil {
+	if task_running(&install.task) {return}
+	request := Gsi_Install_Request {
+		port = a.config.gsi_port,
+		auto = auto,
+	}
+	run, destroy := services_install_run, services_install_result_destroy
+	if !task_start(&install.task, request, run, nil, destroy, a.services.waker) {
 		notify(a, .Error, "Could not start the CS2 GSI installer")
 		return
 	}
-	install.auto = auto
 	install.state = .Running
-	worker_submit(install.worker, Gsi_Install_Request{port = a.config.gsi_port, auto = auto})
 }
 
 @(private = "file")
@@ -509,29 +534,22 @@ services_snapshot_drop :: proc(a: ^App) {
 	a.services.snapshot = nil
 }
 
-// Toasts the installer's result and lets its worker go. A startup run that found no CS2 or an up-to-date
-// cfg is not toasted.
+// Toasts the installer's result unless it is quiet.
 @(private = "file")
 services_install_poll :: proc(a: ^App) {
 	install := &a.services.install
-	if install.worker == nil {return}
-	results := make([dynamic]Gsi_Install_Result, context.temp_allocator)
-	if !worker_take(install.worker, &results) {return}
-	for &result in results {
-		switch result.outcome {
-		case .No_Cs2:
-			install.state = .No_Cs2
-		case .Up_To_Date, .Installed:
-			install.state = .Installed
-		case .Failed:
-			install.state = .Failed
-		}
-		quiet := install.auto && (result.outcome == .No_Cs2 || result.outcome == .Up_To_Date)
-		if !quiet {notify(a, .Error if result.outcome == .Failed else .Success, result.message)}
-		services_install_result_destroy(&result)
+	result, done := task_poll(&install.task)
+	if !done {return}
+	switch result.outcome {
+	case .No_Cs2:
+		install.state = .No_Cs2
+	case .Up_To_Date, .Installed:
+		install.state = .Installed
+	case .Failed:
+		install.state = .Failed
 	}
-	worker_destroy(install.worker)
-	install.worker = nil
+	if !result.quiet {notify(a, .Error if result.outcome == .Failed else .Success, result.message)}
+	services_install_result_destroy(&result)
 }
 
 @(private = "file")
@@ -539,16 +557,14 @@ services_install_result_destroy :: proc(result: ^Gsi_Install_Result) {
 	delete(result.message)
 }
 
-// The installer's run: writes the cfg (or, for the startup run, ensures it) and posts what gsi found with
-// its message (the installed path or the error).
+// The installer's run: writes the cfg (or, for the startup run, ensures it, quiet when it found no CS2 or an
+// up-to-date cfg) and returns what gsi found with its message (the installed path or the error).
 @(private = "file")
-services_install_run :: proc(w: ^Gsi_Install_Worker, request: ^Gsi_Install_Request) {
-	result: Gsi_Install_Result
+services_install_run :: proc(request: ^Gsi_Install_Request) -> Gsi_Install_Result {
 	if request.auto {
-		result.outcome, result.message = gsi.ensure_cs2_cfg(request.port)
-	} else {
-		message, ok := gsi.install_cs2_cfg(request.port)
-		result = {message, .Installed if ok else .Failed}
+		outcome, message := gsi.ensure_cs2_cfg(request.port)
+		return {message, outcome, outcome == .No_Cs2 || outcome == .Up_To_Date}
 	}
-	worker_post(w, result)
+	message, ok := gsi.install_cs2_cfg(request.port)
+	return {message, .Installed if ok else .Failed, false}
 }

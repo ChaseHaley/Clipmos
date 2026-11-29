@@ -285,7 +285,7 @@ jobs_start :: proc(a: ^App, e: Jobs_Export) {
 	jobs_begin(a, e.kind, "")
 	j.status.target = e.target
 	now := services_now_ms(a)
-	if a.services.recorder_running && jobs_touches_active(e.request, services_segments(a), now) {
+	if services_recorder_running(a) && jobs_touches_active(e.request, services_segments(a), now) {
 		j.waiting = true
 		j.wait_since_ms = now
 		j.wait_after_scan_ms = services_snapshot(a).scanned_ms
