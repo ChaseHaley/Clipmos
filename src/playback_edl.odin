@@ -17,16 +17,14 @@ Buffer_Part :: struct {
 	length:    f64,
 }
 
-// The EDL of the whole buffer now: every segment with media, the one still being written at the length
-// already on disk. Paths are borrowed from the snapshot; the slice is frame scratch.
+// The EDL of the whole buffer now: every segment with media, the one OBS is still writing at the length the
+// last scan gave it (the wall clock since its creation, never less than its footage on disk). Paths are
+// borrowed from the snapshot; the slice is frame scratch.
 buffer_parts :: proc(a: ^App) -> []Buffer_Part {
 	segments := services_segments(a)
 	parts := make([dynamic]Buffer_Part, 0, len(segments), context.temp_allocator)
 	for s in segments {
 		length := s.duration_secs
-		if s.is_active {
-			length = max(length, f64(s.modified_ms - s.start_ms) / 1000)
-		}
 		if !(length > 0) || math.is_inf(length) {
 			continue
 		}
