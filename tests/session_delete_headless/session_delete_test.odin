@@ -81,6 +81,8 @@ run :: proc(t: ^testing.T, h: ^harness.Rig, mode: Delete_Mode) {
 	c.auto_launch_obs = false
 	c.obs_port = 1
 	c.gsi_port = 0
+	// No startup GSI installer may inspect or write the owner's Steam installation.
+	clear(&c.watched_games)
 	_ = os.make_directory_all(options.paths.data_dir)
 	_, saved := config.config_save(c, options.paths)
 	base := footage.now_ms() - BUFFER_AGE_MS

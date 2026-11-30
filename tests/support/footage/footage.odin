@@ -56,6 +56,8 @@ test reports.
 */
 @(require_results)
 segments :: proc(t: ^testing.T, spec: Spec, base_ms: i64) -> (dir: string, ok: bool) {
+	// A warm media cache must not turn a missing FFmpeg into a passing setup.
+	if !ffmpeg(t, "-version") {return "", false}
 	key := fmt.tprintf("%dx%ds_%dfps_%s_g%d", spec.segments, spec.secs, spec.fps, spec.tone ? "tone" : "mute",
 		spec.keyint)
 	dir, _ = os.join_path({CACHE, key}, context.allocator)
