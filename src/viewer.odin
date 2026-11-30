@@ -79,6 +79,9 @@ Viewer :: struct {
 	// parts keep mapping EDL time to absolute time even after the buffer pruned or grew around them.
 	parts:           [dynamic]Buffer_Part,
 	parts_length:    f64,
+	// The recorder scan the loaded parts came from: the live segment only counts as grown past the loaded end
+	// once a later scan saw it on disk, so playing at the live edge reloads at most once per scan.
+	parts_scan_ms:   i64,
 	// The buffer's segments differ from `parts` (it added, finalized or pruned a segment; the live one
 	// growing does not count). That alone never reloads: only reaching the loaded end, seeking outside it or
 	// losing the playhead's segment does.
@@ -327,11 +330,13 @@ viewer_poll :: proc(a: ^App) {
 		viewer_load_buffer(a, viewer_target_ms(a), v.playing, "playhead segment removed")
 		return
 	}
+	snapshot := services_snapshot(a)
 	at_end := !busy && (p.state.eof || (p.state.loaded && p.state.time_pos >= v.parts_length - VIEWER_END_SLACK))
 	if v.playing && at_end {
 		secs, _ := buffer_parts_secs(desired, v.position_ms)
 		total := buffer_parts_total(desired)
-		grown := v.stale || total >= v.parts_length + VIEWER_MORE_SECS
+		rescanned := snapshot != nil && snapshot.scanned_ms != v.parts_scan_ms
+		grown := v.stale || (rescanned && total >= v.parts_length + VIEWER_MORE_SECS)
 		if grown && secs < total - VIEWER_MORE_SECS {
 			// The buffer grew past the loaded end: reload and keep playing (E26).
 			viewer_load_buffer(a, v.position_ms, true, "reached the loaded end")
@@ -858,6 +863,8 @@ viewer_load_buffer :: proc(a: ^App, target_ms: i64, play: bool, reason: string) 
 	}
 	buffer_parts_take(&v.parts, desired)
 	v.parts_length = buffer_parts_total(v.parts[:])
+	v.parts_scan_ms = 0
+	if snapshot := services_snapshot(a); snapshot != nil {v.parts_scan_ms = snapshot.scanned_ms}
 	v.stale = false
 	secs, _ := buffer_parts_secs(v.parts[:], target_ms)
 	v.position_ms, v.has_position = buffer_parts_ms(v.parts[:], secs), true
