@@ -24,7 +24,6 @@ import "cosmos:host"
 import "cosmos:render"
 import "clipmos:mpv"
 
-// The picture's width; its height follows at 16:9.
 @(private = "file")
 THUMBNAIL_WIDTH_DIPS :: 240
 
@@ -35,8 +34,7 @@ THUMBNAIL_REST_MS :: 120
 // px/s dropped 19 to 44 viewer frames in 12 s with no limit and 1 with this one.
 THUMBNAIL_SEGMENT_SWITCH_MS :: 500
 
-// Timeline_Thumbnail is the hover thumbnail's player and state. The player stays at one address inside App,
-// as mpv's callbacks require.
+// The player stays at one address inside App, as mpv's callbacks require.
 Timeline_Thumbnail :: struct {
 	player:        mpv.Player,
 	player_ready:  bool,
@@ -72,13 +70,8 @@ thumbnail_destroy :: proc(a: ^App) {
 	t^ = {}
 }
 
-// thumbnail_poll takes mpv's news and, while hovered, brings the player to the hovered time: a load when its
-// EDL does not cover it, else a keyframe seek for a new time and an exact one once it rests, each once the
-// last is shown and, into another segment, once the segment switch interval has passed. A time less than
-// half a track pixel from the last one asked for is the same time: the recording growing moves the time under
-// a resting pointer a little every frame. A time that far past the end of the loaded EDL, which the live
-// segment grew into, loads again once the segment switch interval has passed. Once mpv shows the time asked
-// for, its picture is asked for, and a new picture is drawn.
+// A time less than half a track pixel from the last one asked for is the same time: the recording growing
+// moves the time under a resting pointer a little every frame.
 thumbnail_poll :: proc(a: ^App) {
 	t := &a.thumbnail
 	if t.player_ready {
@@ -134,10 +127,9 @@ thumbnail_poll :: proc(a: ^App) {
 	}
 }
 
-// thumbnail_render makes the player's newest picture an image, between frames on the UI thread; after an
-// eviction or a device loss it is made again. Until the first picture arrives there is none. An upload
-// blanks the picture the viewer drew before it (see app_frame), also in an earlier frame while the viewer
-// waits paused on one picture, so the viewer draws it again.
+// Runs between frames on the UI thread. An upload blanks the picture the viewer drew before it (see
+// app_frame), also in an earlier frame while the viewer waits paused on one picture, so the viewer draws it
+// again.
 thumbnail_render :: proc(a: ^App) {
 	t := &a.thumbnail
 	picture := &t.player.picture
@@ -151,8 +143,6 @@ thumbnail_render :: proc(a: ^App) {
 	}
 }
 
-// thumbnail_wants_frames keeps the polls coming while the hovered picture is on its way, the exact frame or
-// a segment switch waiting among them.
 thumbnail_wants_frames :: proc(a: ^App) -> bool {
 	t := &a.thumbnail
 	if _, hovered := timeline_hover(a); !t.player_ready || !hovered {
@@ -166,9 +156,6 @@ thumbnail_wants_frames :: proc(a: ^App) -> bool {
 	)
 }
 
-// thumbnail_draw draws the thumbnail while the timeline has the pointer on its bare track (timeline_hover),
-// over every view: a raised card centred on the pointer just above the timeline, kept inside the window,
-// with the picture (black until the first arrives) and the hovered moment's clock below it.
 thumbnail_draw :: proc(a: ^App) {
 	t := &a.thumbnail
 	hover, hovered := timeline_hover(a)
@@ -192,8 +179,7 @@ thumbnail_draw :: proc(a: ^App) {
 	picture_radius := dp(a, CARD_RADIUS)
 	fill(a, picture, pal.video_bg, picture_radius)
 	if image := &t.player.picture; image.serial != 0 {
-		// The picture fits the box with its aspect kept, centred; one from before a DPI change is scaled
-		// until the next arrives.
+		// A picture from before a DPI change is scaled until the next arrives.
 		fit := min(picture_w / f32(image.width), picture_h / f32(image.height))
 		w, h := math.round(f32(image.width) * fit), math.round(f32(image.height) * fit)
 		left, top := math.round((picture_w - w) / 2), math.round((picture_h - h) / 2)
@@ -207,7 +193,6 @@ thumbnail_draw :: proc(a: ^App) {
 	text(a, label, timeline_clock_text(hover.ms), .Small, pal.text, .Center)
 }
 
-// The picture's size in physical pixels: THUMBNAIL_WIDTH_DIPS wide at 16:9.
 @(private = "file")
 thumbnail_size :: proc(a: ^App) -> [2]int {
 	width := dp(a, THUMBNAIL_WIDTH_DIPS)
@@ -215,7 +200,6 @@ thumbnail_size :: proc(a: ^App) -> [2]int {
 	return {int(box.width), int(box.height)}
 }
 
-// thumbnail_ensure_player makes the silent, paused pictures player.
 @(private = "file")
 thumbnail_ensure_player :: proc(a: ^App) -> bool {
 	t := &a.thumbnail
@@ -237,8 +221,6 @@ thumbnail_ensure_player :: proc(a: ^App) -> bool {
 	return true
 }
 
-// thumbnail_load loads an EDL of `desired`, the buffer's current segments, starting exactly at the hovered
-// time `ms`.
 @(private = "file")
 thumbnail_load :: proc(a: ^App, desired: []Buffer_Part, ms: i64) {
 	t := &a.thumbnail
@@ -250,8 +232,7 @@ thumbnail_load :: proc(a: ^App, desired: []Buffer_Part, ms: i64) {
 	t.part, t.switched_ms = buffer_parts_index(t.parts[:], ms), a.now_ms
 }
 
-// thumbnail_seek asks for the hovered time `ms`, `secs` into the EDL; until its picture comes, the last one
-// stays.
+// Until its picture comes, the last one stays.
 @(private = "file")
 thumbnail_seek :: proc(a: ^App, ms: i64, secs: f64, exact: bool) {
 	t := &a.thumbnail

@@ -2,9 +2,8 @@ package main
 
 // The Buffer view's video viewer: one mpv player that plays the whole rolling buffer as a single EDL of every
 // segment (so EDL time runs back to back like `a.track` and the joins are seamless), or one saved clip while
-// previewing it. mpv renders into a render.image_target between frames; viewer_draw shows that texture in a
-// strict 16:9 box. The playhead is kept as an absolute time, so pruning, which shifts every timeline
-// position, never moves what the user is looking at (spec-buffer-ui E1).
+// previewing it. The playhead is kept as an absolute time, so pruning, which shifts every timeline position,
+// never moves what the user is looking at (spec-buffer-ui E1).
 
 import "core:fmt"
 import "core:log"
@@ -19,7 +18,6 @@ import "clipmos:games"
 import "clipmos:mpv"
 import "clipmos:timeline"
 
-// VIEWER_SPEEDS are the playback speeds the dock's speed chips and the `[`/`]` shortcuts step through.
 VIEWER_SPEEDS :: [?]f64{0.1, 0.25, 0.5, 1, 2, 4, 8}
 
 // How close to the loaded end, in seconds, counts as having reached it.
@@ -51,15 +49,14 @@ VIEWER_BACKWARD_STEP_SECS :: 3
 VIEWER_HOLD_MS :: 300
 VIEWER_FAST_SPEED :: 2.0
 
-// Viewer_Source is what the player has loaded.
 Viewer_Source :: enum {
 	None,
 	Buffer,
 	Preview,
 }
 
-// Viewer is the viewer's state. `playing` is the user's intent (mpv's own pause flag follows it); the player
-// stays at one address inside App, as mpv's callbacks require.
+// `playing` is the user's intent (mpv's own pause flag follows it); the player stays at one address inside
+// App, as mpv's callbacks require.
 Viewer :: struct {
 	player:          mpv.Player,
 	player_ready:    bool,
@@ -169,16 +166,11 @@ hold_update :: proc(
 	return false, false, true
 }
 
-// A press that plays fast while held, and the play state to return to on release.
 Viewer_Fast_Hold :: struct {
 	hold:        Hold,
 	was_playing: bool,
 }
 
-/*
-Runs one fast-play press each frame. A short press reports `tapped` on release, for the caller to toggle
-play; held, it plays at VIEWER_FAST_SPEED, and the release puts the speed and the play state from before back.
-*/
 @(private = "file")
 viewer_fast_hold :: proc(a: ^App, h: ^Viewer_Fast_Hold, pressed, held: bool) -> (tapped: bool) {
 	v := &a.viewer
@@ -200,24 +192,18 @@ viewer_fast_hold :: proc(a: ^App, h: ^Viewer_Fast_Hold, pressed, held: bool) -> 
 	return
 }
 
-// The keys that run the viewer's holds this frame: Space, and the previous/next frame keys as
-// viewer_frame_key takes them.
 Viewer_Hold_Keys :: struct {
 	space_pressed, space_held: bool,
 	frame_pressed, frame_held: int,
 }
 
-// Hands the holds this frame's keys; a frame that hands none, as when the keys go elsewhere, lets go of
-// every held key.
+// A frame that hands none, as when the keys go elsewhere, lets go of every held key.
 viewer_set_hold_keys :: proc(a: ^App, keys: Viewer_Hold_Keys) {
 	a.viewer.hold_keys = keys
 }
 
-/*
-Runs every hold once a frame, after the views drew: Space and the frame keys from viewer_set_hold_keys, and
-the press on the video viewer_draw saw. A frame that drew no press (a modal is open, the video is not shown)
-lets go of it. A tap of Space or of the video toggles play.
-*/
+// Runs once a frame, after the views drew. A frame that drew no press (a modal is open, the video is not
+// shown) lets go of it.
 viewer_holds_update :: proc(a: ^App) {
 	v := &a.viewer
 	keys, click_pressed, click_held := v.hold_keys, v.click_pressed, v.click_held
@@ -246,8 +232,8 @@ viewer_destroy :: proc(a: ^App) {
 	v^ = {}
 }
 
-// viewer_device_lost drops the player and its texture, which belong to the lost device; the next poll makes
-// a new player on the new device and reloads the source at the remembered position and play state.
+// The player and its texture belong to the lost device; the next poll makes a new player on the new device
+// and reloads the source at the remembered position and play state.
 viewer_device_lost :: proc(a: ^App) {
 	v := &a.viewer
 	if v.player_ready {
@@ -263,8 +249,7 @@ viewer_device_lost :: proc(a: ^App) {
 	v.hold_audio_off, v.hold_software = false, false
 }
 
-// viewer_poll takes mpv's news: notes failed loads, follows the playhead, keeps the loaded EDL in step with
-// the buffer under the reload policy (contract §6, E7-E9, E26) and creates the player lazily.
+// Keeps the loaded EDL in step with the buffer under the reload policy (contract §6, E7-E9, E26).
 viewer_poll :: proc(a: ^App) {
 	v := &a.viewer
 	desired := buffer_parts(a)
@@ -347,8 +332,7 @@ viewer_poll :: proc(a: ^App) {
 	}
 }
 
-// viewer_render lets mpv draw its current frame into the viewer's texture, between frames on the UI thread;
-// the texture follows the box size viewer_draw last laid out.
+// Between frames on the UI thread; the texture follows the box size viewer_draw last laid out.
 viewer_render :: proc(a: ^App) {
 	v := &a.viewer
 	if !v.player_ready || v.suspended || a.mode != .Buffer || a.device == nil {
@@ -372,20 +356,18 @@ viewer_redraw :: proc(a: ^App) {
 	if a.viewer.player_ready {mpv.player_retarget(&a.viewer.player)}
 }
 
-// The viewer's picture for the ambient backdrop: its image key and size, when it has one.
 viewer_video_image :: proc(a: ^App) -> (key: u64, size: [2]int, ok: bool) {
 	v := &a.viewer
 	if !viewer_has_media(a) || v.source == .None || !v.target.has_frame {return}
 	return v.target.key, v.target.size, true
 }
 
-// The video box as of the last viewer_draw, in window pixels.
+// In window pixels.
 viewer_box :: proc(a: ^App) -> Rect {
 	return a.viewer.box
 }
 
-// viewer_draw lays out the strict 16:9 box centred in `slot` (spec-buffer-ui 2.2) and draws the video, its
-// outline, the clip preview badge or the empty-state card.
+// The box is strict 16:9 (spec-buffer-ui 2.2).
 viewer_draw :: proc(a: ^App, slot: Rect) {
 	v := &a.viewer
 	pal := palette(a)
@@ -436,7 +418,6 @@ viewer_draw :: proc(a: ^App, slot: Rect) {
 	}
 }
 
-// Whether the cursor hides now: it has rested on the video for the Hide Cursor setting.
 viewer_cursor_hidden :: proc(a: ^App) -> bool {
 	delay, ok := viewer_cursor_delay(a)
 	return ok && time.tick_diff(a.ui.pointer_moved, a.ui.now) >= delay
@@ -471,8 +452,7 @@ viewer_wants_frames :: proc(a: ^App) -> bool {
 	return v.source != .None && v.box_size != v.target.size
 }
 
-// viewer_current_ms is the playhead as an absolute time, kept on the buffer (the remembered position while
-// previewing a clip); without a playhead yet it is the buffer start. False when the buffer is empty.
+// While previewing a clip, the remembered buffer position; without a playhead yet the buffer start.
 viewer_current_ms :: proc(a: ^App) -> (ms: i64, ok: bool) {
 	if len(a.track.items) == 0 {
 		return 0, false
@@ -494,15 +474,13 @@ EVENT_PREROLL_MS :: 5000
 @(private = "file")
 EVENT_LEAD_IN_SLACK_MS :: 250
 
-// viewer_seek_event moves the playhead EVENT_PREROLL_MS before the event at `event_ms` and remembers the
-// event for viewer_seeked_event.
 viewer_seek_event :: proc(a: ^App, event_ms: i64) {
 	viewer_seek_ms(a, event_ms - EVENT_PREROLL_MS)
 	a.viewer.event_ms, a.viewer.has_event = event_ms, true
 }
 
-// viewer_seeked_event is the event the last event seek went to while the playhead is in its lead-in (a seek
-// clamped into the buffer lands later, but before the event) or at most `after_ms` past it.
+// While the playhead is in the event's lead-in (a seek clamped into the buffer lands later, but before the
+// event) or at most `after_ms` past it.
 viewer_seeked_event :: proc(a: ^App, after_ms: i64 = 0) -> (event_ms: i64, ok: bool) {
 	at := viewer_current_ms(a) or_return
 	v := &a.viewer
@@ -511,16 +489,13 @@ viewer_seeked_event :: proc(a: ^App, after_ms: i64 = 0) -> (event_ms: i64, ok: b
 	return v.event_ms, true
 }
 
-// viewer_event_anchor_ms is where the next and previous event are counted from: viewer_seeked_event, else
-// the playhead.
 viewer_event_anchor_ms :: proc(a: ^App) -> (ms: i64, ok: bool) {
 	if event, seeked := viewer_seeked_event(a); seeked {return event, true}
 	return viewer_current_ms(a)
 }
 
-// viewer_seek_ms moves the playhead to absolute time `ms`, leaving clip preview first, and lets the timeline
-// follow it again. A time in a gap goes to the next segment's start, one outside the buffer to its nearer end
-// (E22). Inexact seeks go to keyframes for live scrubbing; only a target outside the loaded EDL reloads.
+// A time in a gap goes to the next segment's start, one outside the buffer to its nearer end (E22). Inexact
+// seeks go to keyframes for live scrubbing; only a target outside the loaded EDL reloads.
 viewer_seek_ms :: proc(a: ^App, ms: i64, exact := true) {
 	v := &a.viewer
 	target, ok := timeline.snap_abs(a.track, ms)
@@ -552,7 +527,6 @@ viewer_playing :: proc(a: ^App) -> bool {
 	return a.viewer.playing
 }
 
-// Plays or pauses; in fullscreen the timeline comes out briefly.
 viewer_toggle_play :: proc(a: ^App) {
 	viewer_set_playing(a, !a.viewer.playing)
 	fullscreen_flash(a, .Bottom)
@@ -566,9 +540,6 @@ viewer_play_clip :: proc(a: ^App) {
 	a.viewer.playing_clip = true
 }
 
-// viewer_set_playing plays or pauses. Playing at the end of a clip preview starts it over; playing at the
-// loaded end of the buffer continues into newer footage when there is some (the next poll reloads). Starting
-// playback lets the timeline follow the playhead again.
 viewer_set_playing :: proc(a: ^App, playing: bool) {
 	v := &a.viewer
 	if !viewer_has_media(a) || v.suspended {
@@ -597,15 +568,14 @@ viewer_speed :: proc(a: ^App) -> f64 {
 	return a.viewer.speed
 }
 
-// viewer_set_speed sets the playback speed; it lasts across reloads, clip previews and view switches. A held
-// key keeps its own speed until it is let go.
+// The speed lasts across reloads, clip previews and view switches. A held key keeps its own speed until it is
+// let go.
 viewer_set_speed :: proc(a: ^App, speed: f64) {
 	v := &a.viewer
 	v.speed = clamp(speed, VIEWER_SPEEDS[0], VIEWER_SPEEDS[len(VIEWER_SPEEDS) - 1])
 	viewer_apply_speed(a)
 }
 
-// The speed mpv plays at: a held frame key's, else a held Space's or press's, else the chosen speed.
 @(private = "file")
 viewer_play_speed :: proc(a: ^App) -> f64 {
 	v := &a.viewer
@@ -633,9 +603,7 @@ viewer_apply_speed :: proc(a: ^App) {
 	mpv.player_refresh_seek(p)
 }
 
-// viewer_step_frame pauses, then shows exactly the next or previous frame (a held key plays instead, see
-// viewer_frame_key). The playhead follows the stepped frame through mpv's position reports on the next
-// polls.
+// The playhead follows the stepped frame through mpv's position reports on the next polls.
 viewer_step_frame :: proc(a: ^App, forward: bool) {
 	v := &a.viewer
 	if !v.player_ready || v.source == .None || v.suspended {
@@ -681,7 +649,6 @@ viewer_frame_key :: proc(a: ^App, pressed, held: int) {
 	if !v.frame_key.active {a.dirty = true}
 }
 
-// viewer_frame_key_playing reports slow playback from a held frame key, which the timeline follows.
 viewer_frame_key_playing :: proc(a: ^App) -> bool {
 	return a.viewer.frame_key.active
 }
@@ -746,8 +713,7 @@ viewer_hold_restore :: proc(a: ^App, now := false) {
 	mpv.player_set_audio(p, true)
 }
 
-// viewer_preview_clip shows a saved clip from its start in place of the buffer, keeping the play state and
-// the buffer position (spec-buffer-ui 5.3).
+// Keeps the play state and the buffer position (spec-buffer-ui 5.3).
 viewer_preview_clip :: proc(a: ^App, clip: buffer.Clip) {
 	v := &a.viewer
 	viewer_preview_free(v)
@@ -761,7 +727,7 @@ viewer_preview_clip :: proc(a: ^App, clip: buffer.Clip) {
 	}
 }
 
-// viewer_exit_preview returns to the buffer at the remembered position and play state (E8).
+// Returns to the buffer at the remembered position and play state (E8).
 viewer_exit_preview :: proc(a: ^App) {
 	v := &a.viewer
 	if !v.preview {
@@ -775,7 +741,7 @@ viewer_previewing :: proc(a: ^App) -> bool {
 	return a.viewer.preview
 }
 
-// viewer_suspend pauses for the Editor; the play state is dropped so returning does not resume (E10).
+// The play state is dropped so returning from the Editor does not resume (E10).
 viewer_suspend :: proc(a: ^App) {
 	v := &a.viewer
 	if v.suspended {
@@ -788,8 +754,7 @@ viewer_suspend :: proc(a: ^App) {
 	}
 }
 
-// viewer_resume shows the buffer again, paused where it was; a buffer that changed meanwhile reloads at the
-// same position on the next poll.
+// A buffer that changed meanwhile reloads at the same position on the next poll.
 viewer_resume :: proc(a: ^App) {
 	a.viewer.suspended = false
 }
@@ -799,8 +764,8 @@ viewer_has_media :: proc(a: ^App) -> bool {
 	return len(a.track.items) > 0 || a.viewer.preview
 }
 
-// viewer_target_ms is the remembered playhead, kept inside the buffer: a pruned position falls forward to the
-// oldest remaining segment, a gap to the next segment (spec-buffer-ui §10.7, E22).
+// A pruned position falls forward to the oldest remaining segment, a gap to the next segment
+// (spec-buffer-ui §10.7, E22).
 @(private = "file")
 viewer_target_ms :: proc(a: ^App) -> i64 {
 	v := &a.viewer
@@ -837,9 +802,8 @@ viewer_ensure_player :: proc(a: ^App) -> bool {
 	return true
 }
 
-// viewer_load replaces the player's source with `url`, starting at `secs` without first showing frame 0. The
-// previous picture stays in the target until the new source has a frame (viewer_render). Every load is
-// logged with its reason, so the reload cadence shows.
+// Starts at `secs` without first showing frame 0. The previous picture stays in the target until the new
+// source has a frame (viewer_render). Every load is logged with its reason, so the reload cadence shows.
 @(private = "file")
 viewer_load :: proc(a: ^App, source: Viewer_Source, url: string, secs: f64, play: bool, reason: string) {
 	v := &a.viewer
@@ -853,7 +817,6 @@ viewer_load :: proc(a: ^App, source: Viewer_Source, url: string, secs: f64, play
 	log.infof("viewer load #%d (%v at %.3f s): %s", v.loads, source, secs, reason)
 }
 
-// viewer_load_buffer loads an EDL of every current segment and starts it at absolute time `target_ms`.
 @(private = "file")
 viewer_load_buffer :: proc(a: ^App, target_ms: i64, play: bool, reason: string) {
 	v := &a.viewer
@@ -885,9 +848,8 @@ viewer_preview_free :: proc(v: ^Viewer) {
 	v.preview_path, v.preview_name, v.preview = "", "", false
 }
 
-// viewer_empty_card is the centred card shown while there is no footage (spec-buffer-ui 8, States): the setup
-// checklist while something recording needs is not ready, otherwise the "Armed & waiting" card. That one is
-// drawn top-down from the box centre, then moved up by half its measured height.
+// Shown while there is no footage (spec-buffer-ui 8, States). The "Armed & waiting" card is drawn top-down
+// from the box centre, then moved up by half its measured height.
 @(private = "file")
 viewer_empty_card :: proc(a: ^App, box: Rect) {
 	if setup_checklist_draw(a, box) {
@@ -916,8 +878,7 @@ viewer_empty_card :: proc(a: ^App, box: Rect) {
 	render.draw_translate(&a.list, mark, {0, -math.round(card.height / 2)}, box)
 }
 
-// viewer_preview_badge is the "Preview: <file>" badge with its "Back to Buffer" button, inset in the box's
-// top-left corner (spec-buffer-ui 5.3).
+// The preview badge of spec-buffer-ui 5.3.
 @(private = "file")
 viewer_preview_badge :: proc(a: ^App, box: Rect) {
 	pal := palette(a)

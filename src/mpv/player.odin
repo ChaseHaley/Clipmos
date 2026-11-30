@@ -17,7 +17,6 @@ Player_Kind :: enum {
 	Audio,
 }
 
-// How a player decodes, where its sound goes and where it keeps compiled shaders.
 Player_Options :: struct {
 	kind:             Player_Kind,
 	// mpv's hwdec: "d3d11va" decodes on the render device, which then needs render's Video option; "no"
@@ -192,8 +191,7 @@ OBSERVED_PROPERTIES :: [Observed]Observed_Property {
 
 // Makes a player that calls `waker` from mpv's threads whenever it has events or a frame, so the UI loop
 // wakes and calls player_poll and player_render. A Render player renders on `d3d_device`, an ID3D11Device
-// such as render.device_native_handles returns; the other kinds take none. Loads libmpv first. On failure
-// `p` is left empty.
+// such as render.device_native_handles returns; the other kinds take none. On failure `p` is left empty.
 @(require_results)
 player_create :: proc(
 	p: ^Player,
@@ -338,7 +336,6 @@ player_load :: proc(p: ^Player, url: string, start: f64 = 0) {
 	}
 }
 
-// Stops playing and unloads the file.
 player_stop :: proc(p: ^Player) {
 	if p.handle == nil {return}
 	_ = player_send(p, 0, "stop")
@@ -393,14 +390,11 @@ player_settling :: proc(p: ^Player) -> bool {
 	return player_busy(p) || time.tick_since(p.settle_since) < SETTLE
 }
 
-// How long one frame of the loaded footage lasts, in seconds; DEFAULT_FRAME_RATE's when its file states no
-// frame rate.
 player_frame_secs :: proc(p: ^Player) -> f64 {
 	rate := p.state.frame_rate
 	return 1 / (rate if rate > 0 else DEFAULT_FRAME_RATE)
 }
 
-// Pauses or plays; playing drops a frame step still waiting (player_step).
 player_set_pause :: proc(p: ^Player, paused: bool) {
 	if p.handle == nil {return}
 	if !paused {p.queued_step = 0}
@@ -426,7 +420,7 @@ player_set_speed :: proc(p: ^Player, speed: f64) -> (changed: bool) {
 	return true
 }
 
-// Sets the volume in percent, clamped to 0 to options.volume_max.
+// `volume` is in percent.
 player_set_volume :: proc(p: ^Player, volume: f64) {
 	level := clamp(volume, 0, p.volume_max)
 	if p.handle == nil || p.sent.volume == level {return}
@@ -482,7 +476,6 @@ player_request_picture :: proc(p: ^Player) {
 	p.picture_pending = player_send(p, PICTURE_REPLY, "screenshot-raw", "video", "rgba") == .Success
 }
 
-// Takes every event mpv has queued and updates p.state from them, without waiting.
 player_poll :: proc(p: ^Player) {
 	if p.handle == nil {return}
 	for {
@@ -541,9 +534,8 @@ player_poll :: proc(p: ^Player) {
 	}
 }
 
-// Renders the current frame into `texture`, an ID3D11Texture2D of width x height pixels from
-// render.image_target, when mpv has a new one due or the texture is not the one the last frame went to,
-// and returns whether it rendered. Call it on the thread that renders Cosmos frames, between frames.
+// `texture` is an ID3D11Texture2D from render.image_target. Call it on the thread that renders Cosmos
+// frames, between frames.
 player_render :: proc(p: ^Player, texture: rawptr, width, height: int) -> bool {
 	if p.render == nil || texture == nil || width < 1 || height < 1 {return false}
 	flags := lib.render_context_update(p.render)
@@ -565,7 +557,6 @@ player_retarget :: proc(p: ^Player) {
 	p.target = nil
 }
 
-// Handles the reply to a command sent with reply_userdata `id`.
 @(private)
 player_reply :: proc(p: ^Player, id: u64, err: Mpv_Error, command: ^Mpv_Event_Command) {
 	if err != .Success {log.warnf("an mpv command failed: %s", error_text(err))}
@@ -636,8 +627,8 @@ player_send_step :: proc(p: ^Player) {
 	p.settle_since = time.tick_now()
 }
 
-// Copies the RGBA image screenshot-raw returned into p.picture: a map of w, h, stride, format and data.
-// Video is opaque, so its RGBA is premultiplied as it is.
+// screenshot-raw returns a map of w, h, stride, format and data. Video is opaque, so its RGBA is
+// premultiplied as it is.
 @(private)
 player_take_picture :: proc(p: ^Player, result: ^Mpv_Node) {
 	if result.format != .Node_Map || result.u.list == nil {return}
@@ -706,8 +697,7 @@ player_set :: proc(p: ^Player, name, value: string, seeks := false) {
 	_ = player_send(p, reply, "set", name, value)
 }
 
-// Queues the mpv command `args` without waiting for it, its reply tagged `reply`. A failure to queue is
-// returned; one to run arrives later as a Command_Reply event, which player_poll logs.
+// A failure to queue is returned; one to run arrives later as a Command_Reply event, which player_poll logs.
 @(private)
 player_send :: proc(p: ^Player, reply: u64, args: ..string) -> Mpv_Error {
 	argv := make([]cstring, len(args) + 1, context.temp_allocator)
@@ -717,7 +707,7 @@ player_send :: proc(p: ^Player, reply: u64, args: ..string) -> Mpv_Error {
 	return err
 }
 
-// Records an observed property's new value; an unavailable property reads as zero or false.
+// An unavailable property reads as zero or false.
 @(private)
 player_property :: proc(p: ^Player, which: Observed, property: ^Mpv_Event_Property) {
 	switch which {

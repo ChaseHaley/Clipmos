@@ -1,24 +1,19 @@
 package main
 
-// What the Buffer viewer, the timeline thumbnail and the Editor preview share about playing video with mpv:
-// the players' options, the textures they render into under one table of image keys, the 16:9 box video is
-// shown in, and the volume settings.
-
 import "core:log"
 import "core:math"
 import "cosmos:render"
 import "clipmos:mpv"
 
-// The image keys video is drawn under. Render targets carry IMAGE_KEY_TARGET; the thumbnail's uploaded
-// pictures take THUMBNAIL_IMAGE_KEY plus their serial, so an upload never names different pixels.
+// The thumbnail's uploaded pictures take THUMBNAIL_IMAGE_KEY plus their serial, so an upload never names
+// different pixels.
 VIEWER_IMAGE_KEY :: render.IMAGE_KEY_TARGET | 0x5649
 EDITOR_VIDEO_KEY :: render.IMAGE_KEY_TARGET | 0x20
 EDITOR_WARM_KEY :: render.IMAGE_KEY_TARGET | 0x21
 THUMBNAIL_IMAGE_KEY :: u64(0x0054_484d_0000_0000)
 
-// The options a player of `kind` starts with: video decodes on the device where it was made with Video,
-// which device_make never gives WARP, else in software; a Pictures player, which has no device of the app's,
-// decodes on a copy of the device mpv makes itself. Every player is silent with App_Options.silent.
+// Video decodes on the device only where it was made with Video, which device_make never gives WARP. A
+// Pictures player has no device of the app's, so it decodes on a copy of the device mpv makes itself.
 playback_options :: proc(a: ^App, kind: mpv.Player_Kind) -> mpv.Player_Options {
 	video := .Video in a.device_options
 	options := mpv.Player_Options {
@@ -37,8 +32,7 @@ playback_options :: proc(a: ^App, kind: mpv.Player_Kind) -> mpv.Player_Options {
 	return options
 }
 
-// A texture a player renders into, under image key `key`, `size` pixels; `has_frame` once it holds a
-// picture worth showing.
+// `has_frame` once the texture holds a picture worth showing.
 Video_Target :: struct {
 	key:       u64,
 	texture:   rawptr,
@@ -46,8 +40,7 @@ Video_Target :: struct {
 	has_frame: bool,
 }
 
-// Makes the texture `size` pixels when it is missing or another size, which empties it. False when it cannot
-// be made; the error is logged as the `what` texture's.
+// Remaking the texture at another size empties it.
 video_target_ensure :: proc(a: ^App, t: ^Video_Target, size: [2]int, what: string) -> bool {
 	if t.texture != nil && t.size == size {return true}
 	texture, err := render.image_target(a.device, t.key, size.x, size.y)
@@ -70,8 +63,7 @@ video_target_lost :: proc(t: ^Video_Target) {
 	t.texture, t.size, t.has_frame = nil, {}, false
 }
 
-// The largest 16:9 box centred in `slot`, its width even and its edges on whole pixels, so video scales into
-// it evenly. Zero-sized when `slot` holds none.
+// Its width is even and its edges on whole pixels, so video scales into it evenly.
 video_box :: proc(slot: Rect) -> Rect {
 	h := min(slot.height, slot.width * 9 / 16)
 	w := max(math.floor(h * 16 / 9 / 2) * 2, 0)
@@ -79,15 +71,13 @@ video_box :: proc(slot: Rect) -> Rect {
 	return {math.round(slot.x + (slot.width - w) / 2), math.round(slot.y + (slot.height - h) / 2), w, h}
 }
 
-// A volume the config keeps: a 0-100 level and a mute flag.
+// `level` is 0-100.
 Volume :: struct {
 	level: int,
 	muted: bool,
 }
 
-// The factor a player's volume is multiplied by: 0 when muted. A player's mpv volume is 100 times this
-// (times whatever else scales it), so a muted Volume never uses mpv's own mute, which the Editor keeps for
-// its parts.
+// A muted Volume gives 0 rather than using mpv's own mute, which the Editor keeps for its parts.
 volume_gain :: proc(v: Volume) -> f64 {
 	if v.muted {return 0}
 	return f64(v.level) / 100

@@ -272,7 +272,6 @@ Library :: struct {
 // The library once `load` succeeded; every field is set then.
 lib: Library
 
-// Why `load` failed: nil when it succeeded.
 Load_Error :: union {
 	Missing_Library,
 	Missing_Symbol,
@@ -282,12 +281,11 @@ Load_Error :: union {
 // libmpv-2.dll is not beside the executable, or Windows could not load it.
 Missing_Library :: struct {}
 
-// The library lacks the entry point `name`, its C name without the mpv_ prefix.
+// `name` is the entry point's C name without the mpv_ prefix.
 Missing_Symbol :: struct {
 	name: string,
 }
 
-// The library's client API is older than REQUIRED_API_VERSION.
 Too_Old :: struct {
 	major, minor: int,
 }
@@ -295,8 +293,8 @@ Too_Old :: struct {
 @(private)
 load_mutex: sync.Mutex
 
-// Opens libmpv-2.dll from the executable's directory and fills `lib`; once it succeeded, later calls do
-// nothing. Safe from any thread. On failure `lib` stays empty and the library is unloaded.
+// Once it succeeded, later calls do nothing. Safe from any thread. On failure `lib` stays empty and the
+// library is unloaded.
 @(require_results)
 load :: proc() -> Load_Error {
 	sync.guard(&load_mutex)
@@ -330,7 +328,7 @@ load :: proc() -> Load_Error {
 	return nil
 }
 
-// mpv's description of `error`, a static string.
+// The text is mpv's static string.
 error_text :: proc(error: Mpv_Error) -> string {
 	return string(lib.error_string(c.int(error)))
 }
