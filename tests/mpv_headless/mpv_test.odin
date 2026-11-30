@@ -1,6 +1,5 @@
 package mpv_headless_test
 
-import "core:log"
 import "core:os"
 import "core:testing"
 import "core:time"
@@ -8,6 +7,7 @@ import "core:thread"
 import "clipmos:mpv"
 import "cosmos:render"
 import d3d "vendor:directx/d3d11"
+import "../support/footage"
 
 // The generated clip's size, which the viewer's texture matches.
 WIDTH :: 320
@@ -24,24 +24,12 @@ player_renders_seeks_and_plays_an_edl_on_warp :: proc(t: ^testing.T) {
 	defer delete(directory)
 	defer {_ = os.remove_all(directory)}
 	clip, _ := os.join_path({directory, "clip.mp4"}, context.temp_allocator)
-	state, stdout, stderr, exec_error := os.process_exec(
-		{
-			command = {
-				"ffmpeg", "-hide_banner", "-loglevel", "error",
-				"-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30",
-				"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
-				"-t", "2", "-pix_fmt", "yuv420p", "-c:v", "libx264", "-c:a", "aac", clip,
-			},
-		},
-		context.allocator,
+	made := footage.ffmpeg(t,
+		"-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30",
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+		"-t", "2", "-pix_fmt", "yuv420p", "-c:v", "libx264", "-c:a", "aac", clip,
 	)
-	defer delete(stdout)
-	defer delete(stderr)
-	if exec_error != nil {
-		log.infof("skipped: ffmpeg could not run (%v), so it is probably not on PATH", exec_error)
-		return
-	}
-	if !testing.expectf(t, state.exit_code == 0, "ffmpeg failed: %s", string(stderr)) {return}
+	if !made {return}
 	awkward, _ := os.join_path({directory, "a,b;ü.mp4"}, context.temp_allocator)
 	if !testing.expect_value(t, os.copy_file(awkward, clip), nil) {return}
 
@@ -157,24 +145,12 @@ speed_changes_keep_the_sound_going_and_the_picture_in_step :: proc(t: ^testing.T
 	defer delete(directory)
 	defer {_ = os.remove_all(directory)}
 	clip, _ := os.join_path({directory, "clip.mp4"}, context.temp_allocator)
-	state, stdout, stderr, exec_error := os.process_exec(
-		{
-			command = {
-				"ffmpeg", "-hide_banner", "-loglevel", "error",
-				"-f", "lavfi", "-i", "testsrc2=size=320x180:rate=60",
-				"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
-				"-t", "8", "-pix_fmt", "yuv420p", "-c:v", "libx264", "-g", "120", "-c:a", "aac", clip,
-			},
-		},
-		context.allocator,
+	made := footage.ffmpeg(t,
+		"-f", "lavfi", "-i", "testsrc2=size=320x180:rate=60",
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+		"-t", "8", "-pix_fmt", "yuv420p", "-c:v", "libx264", "-g", "120", "-c:a", "aac", clip,
 	)
-	defer delete(stdout)
-	defer delete(stderr)
-	if exec_error != nil {
-		log.infof("skipped: ffmpeg could not run (%v), so it is probably not on PATH", exec_error)
-		return
-	}
-	if !testing.expectf(t, state.exit_code == 0, "ffmpeg failed: %s", string(stderr)) {return}
+	if !made {return}
 	worker := thread.create_and_start_with_poly_data2(t, clip, change_speeds, context)
 	thread.join(worker)
 	thread.destroy(worker)
