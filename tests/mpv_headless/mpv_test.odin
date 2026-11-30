@@ -3,11 +3,11 @@ package mpv_headless_test
 import "core:os"
 import "core:testing"
 import "core:time"
-import "core:thread"
 import "clipmos:mpv"
 import "cosmos:render"
 import d3d "vendor:directx/d3d11"
 import "../support/footage"
+import "../support/harness"
 
 // The generated clip's size, which the viewer's texture matches.
 WIDTH :: 320
@@ -19,27 +19,22 @@ TARGET_KEY :: render.IMAGE_KEY_TARGET | 1
 // the clip without a device and plays no louder than its volume_max.
 @(test)
 player_renders_seeks_and_plays_an_edl_on_warp :: proc(t: ^testing.T) {
-	directory, temp_error := os.make_directory_temp("", "clipmos-mpv-*", context.allocator)
-	if !testing.expect_value(t, temp_error, nil) {return}
-	defer delete(directory)
-	defer {_ = os.remove_all(directory)}
-	clip, _ := os.join_path({directory, "clip.mp4"}, context.temp_allocator)
+	harness.run(t, run_player)
+}
+
+@(private = "file")
+run_player :: proc(t: ^testing.T, h: ^harness.Rig) {
+	clip, _ := os.join_path({h.root, "clip.mp4"}, context.temp_allocator)
 	made := footage.ffmpeg(t,
 		"-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30",
 		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
 		"-t", "2", "-pix_fmt", "yuv420p", "-c:v", "libx264", "-c:a", "aac", clip,
 	)
 	if !made {return}
-	awkward, _ := os.join_path({directory, "a,b;ü.mp4"}, context.temp_allocator)
+	awkward, _ := os.join_path({h.root, "a,b;ü.mp4"}, context.temp_allocator)
 	if !testing.expect_value(t, os.copy_file(awkward, clip), nil) {return}
 
-	// While it starts, mpv's Direct3D 11 renderer runs Windows code that throws and catches C++ exceptions
-	// internally. The test runner's vectored exception handler stops a test at the first such exception
-	// raised on the test's own thread, even one that is caught, so the player runs on a thread of its own
-	// and the test waits for it.
-	worker := thread.create_and_start_with_poly_data3(t, clip, awkward, play, context)
-	thread.join(worker)
-	thread.destroy(worker)
+	play(t, clip, awkward)
 }
 
 // The playing half of player_renders_seeks_and_plays_an_edl_on_warp, on a thread of its own.
@@ -140,20 +135,19 @@ at 1x from the frame shown instead of hurrying.
 */
 @(test)
 speed_changes_keep_the_sound_going_and_the_picture_in_step :: proc(t: ^testing.T) {
-	directory, temp_error := os.make_directory_temp("", "clipmos-mpv-speed-*", context.allocator)
-	if !testing.expect_value(t, temp_error, nil) {return}
-	defer delete(directory)
-	defer {_ = os.remove_all(directory)}
-	clip, _ := os.join_path({directory, "clip.mp4"}, context.temp_allocator)
+	harness.run(t, run_speeds)
+}
+
+@(private = "file")
+run_speeds :: proc(t: ^testing.T, h: ^harness.Rig) {
+	clip, _ := os.join_path({h.root, "clip.mp4"}, context.temp_allocator)
 	made := footage.ffmpeg(t,
 		"-f", "lavfi", "-i", "testsrc2=size=320x180:rate=60",
 		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
 		"-t", "8", "-pix_fmt", "yuv420p", "-c:v", "libx264", "-g", "120", "-c:a", "aac", clip,
 	)
 	if !made {return}
-	worker := thread.create_and_start_with_poly_data2(t, clip, change_speeds, context)
-	thread.join(worker)
-	thread.destroy(worker)
+	change_speeds(t, clip)
 }
 
 @(private = "file")
