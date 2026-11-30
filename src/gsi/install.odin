@@ -84,18 +84,6 @@ find_cs2_cfg_dir :: proc(steam_roots: []string, allocator := context.allocator) 
 	return "", false
 }
 
-// Writes the Clipmos cfg into the CS2 cfg folder found from Steam. `message` is the status text for the UI
-// (the installed path, or the prototype's error strings), allocated with `allocator`.
-@(require_results)
-install_cs2_cfg :: proc(port: int, allocator := context.allocator) -> (message: string, ok: bool) {
-	roots := steam.roots(context.temp_allocator)
-	dir, found := find_cs2_cfg_dir(roots[:], context.temp_allocator)
-	if !found {
-		return strings.clone(NO_CFG_DIR_MESSAGE, allocator), false
-	}
-	return install_cs2_cfg_into(dir, port, allocator)
-}
-
 // Writes (always overwriting) `<cfg_dir>\gamestate_integration_clipmos.cfg`, then deletes the prototype's
 // leftover gamestate_integration_clipper.cfg in the same folder, which posts to the same port and would make
 // CS2 send every update twice. `message` is allocated with `allocator`.

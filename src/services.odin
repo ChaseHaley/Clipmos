@@ -458,7 +458,10 @@ services_install_poll :: proc(a: ^App) {
 	case .Failed:
 		install.state = .Failed
 	}
-	if !result.quiet {notify(a, .Error if result.outcome == .Failed else .Success, result.message)}
+	if !result.quiet {
+		failed := result.outcome == .Failed || result.outcome == .No_Cs2
+		notify(a, .Error if failed else .Success, result.message)
+	}
 	services_install_result_destroy(&result)
 }
 
@@ -469,10 +472,7 @@ services_install_result_destroy :: proc(result: ^Gsi_Install_Result) {
 
 @(private = "file")
 services_install_run :: proc(request: ^Gsi_Install_Request) -> Gsi_Install_Result {
-	if request.auto {
-		outcome, message := gsi.ensure_cs2_cfg(request.port)
-		return {message, outcome, outcome == .No_Cs2 || outcome == .Up_To_Date}
-	}
-	message, ok := gsi.install_cs2_cfg(request.port)
-	return {message, .Installed if ok else .Failed, false}
+	outcome, message := gsi.install_cs2_cfg(request.port, force = !request.auto)
+	quiet := request.auto && (outcome == .No_Cs2 || outcome == .Up_To_Date)
+	return {message, outcome, quiet}
 }

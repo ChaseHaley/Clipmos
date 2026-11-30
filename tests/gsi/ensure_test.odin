@@ -6,7 +6,7 @@ import "core:testing"
 import "clipmos:gsi"
 
 // The ensure tests work in a fresh temp folder standing in for CS2's cfg folder; they never call
-// ensure_cs2_cfg, which reads the registry and real Steam folders.
+// install_cs2_cfg, which reads the registry and real Steam folders.
 
 @(test)
 ensure_installs_only_when_missing_or_stale :: proc(t: ^testing.T) {
