@@ -81,8 +81,6 @@ segments_in_range :: proc(segments: []Segment, start_ms, end_ms: i64) -> (count:
 	return
 }
 
-// Whether a delete of [start_ms, end_ms] takes `segment`: it is not active and lies entirely within the
-// range widened by RANGE_SLACK_MS on both sides.
 segment_in_range :: proc(segment: Segment, start_ms, end_ms: i64) -> bool {
 	if segment.is_active {return false}
 	return start_ms - RANGE_SLACK_MS <= segment.start_ms && segment.end_ms <= end_ms + RANGE_SLACK_MS

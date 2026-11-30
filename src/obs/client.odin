@@ -251,7 +251,6 @@ client_disconnect :: proc(c: ^Client) {
 	reset_status(c)
 }
 
-// Disconnects and frees the status strings; the client is a zero value afterwards.
 client_destroy :: proc(c: ^Client) {
 	client_disconnect(c)
 	delete(c.status.last_error, c.allocator)
@@ -394,7 +393,6 @@ check_program_scene :: proc(
 	return strings.clone(name, allocator), check, .None
 }
 
-// Whether `kind` is one of OBS's audio-only capture input kinds, on any platform.
 @(private, require_results)
 is_audio_input_kind :: proc(kind: string) -> bool {
 	for audio in AUDIO_INPUT_KINDS {
@@ -514,7 +512,6 @@ request :: proc(
 	}
 }
 
-// The `d` object of an obs-websocket message whose `op` is `op`; false for anything else.
 @(private, require_results)
 message_data :: proc(value: json.Value, op: i64) -> (d: json.Object, ok: bool) {
 	root, is_object := value.(json.Object)
@@ -541,7 +538,6 @@ json_integer :: proc(value: json.Value) -> (number: i64, ok: bool) {
 	return 0, false
 }
 
-// Drops a broken connection without a close handshake and resets the status.
 @(private)
 lose_connection :: proc(c: ^Client) {
 	websocket.destroy(&c.conn)
@@ -556,7 +552,6 @@ reset_status :: proc(c: ^Client) {
 	set_string(c, &c.status.record_timecode, "")
 }
 
-// Records the failure text in last_error and returns `err`.
 @(private)
 fail :: proc(c: ^Client, err: Error, format: string, args: ..any) -> Error {
 	allocator := client_allocator(c)

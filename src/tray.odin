@@ -61,18 +61,15 @@ tray_sync :: proc(a: ^App) {
 	}
 }
 
-// Tries a failed icon again once its retry is due.
 tray_tick :: proc(a: ^App, now: time.Tick) {
 	if at, due := tray_deadline(a); due && time.tick_diff(at, now) >= 0 {tray_sync(a)}
 }
 
-// When a tray icon that failed to appear is tried again, while minimize_to_tray wants one.
 tray_deadline :: proc(a: ^App) -> (time.Tick, bool) {
 	t := &a.tray
 	return t.retry_at, a.config.minimize_to_tray && !t.shown && t.retry_at != {}
 }
 
-// Whether the window may draw: not while it is hidden in the tray.
 tray_drawable :: proc(a: ^App) -> bool {
 	return !a.tray.hidden
 }

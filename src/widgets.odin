@@ -62,12 +62,10 @@ dp :: proc(a: ^App, dips: f32) -> f32 {
 	return math.round(dips * a.scale)
 }
 
-// `r` shrunk by `dx` on the left and right and `dy` on the top and bottom, never below empty.
 rect_inset :: proc(r: Rect, dx, dy: f32) -> Rect {
 	return {r.x + dx, r.y + dy, max(0, r.width - 2 * dx), max(0, r.height - 2 * dy)}
 }
 
-// Takes `w` pixels off the left of `r` and returns them; `r` keeps the rest.
 cut_left :: proc(r: ^Rect, w: f32) -> Rect {
 	cut := clamp(w, 0, r.width)
 	taken := Rect{r.x, r.y, cut, r.height}
@@ -76,14 +74,12 @@ cut_left :: proc(r: ^Rect, w: f32) -> Rect {
 	return taken
 }
 
-// Takes `w` pixels off the right of `r` and returns them; `r` keeps the rest.
 cut_right :: proc(r: ^Rect, w: f32) -> Rect {
 	cut := clamp(w, 0, r.width)
 	r.width -= cut
 	return {r.x + r.width, r.y, cut, r.height}
 }
 
-// Takes `h` pixels off the top of `r` and returns them; `r` keeps the rest.
 cut_top :: proc(r: ^Rect, h: f32) -> Rect {
 	cut := clamp(h, 0, r.height)
 	taken := Rect{r.x, r.y, r.width, cut}
@@ -92,7 +88,6 @@ cut_top :: proc(r: ^Rect, h: f32) -> Rect {
 	return taken
 }
 
-// Takes `h` pixels off the bottom of `r` and returns them; `r` keeps the rest.
 cut_bottom :: proc(r: ^Rect, h: f32) -> Rect {
 	cut := clamp(h, 0, r.height)
 	r.height -= cut
@@ -104,7 +99,6 @@ rect_contains :: proc(r: Rect, p: [2]f32) -> bool {
 	return render.rect_contains(r, p.x, p.y)
 }
 
-// `r` cut to `clip`; ok is false when nothing of `r` is inside it.
 rect_clip :: proc(r, clip: Rect) -> (visible: Rect, ok: bool) {
 	visible = render.rect_intersect(r, clip)
 	return visible, visible.width > 0 && visible.height > 0
@@ -118,7 +112,6 @@ color_alpha :: proc(c: [4]f32, k: f32) -> [4]f32 {
 	return {c.r, c.g, c.b, c.a * k}
 }
 
-// `t` = 0 gives `x`, 1 gives `y`.
 color_mix :: proc(x, y: [4]f32, t: f32) -> [4]f32 {
 	return x + (y - x) * t
 }
@@ -178,7 +171,6 @@ palette_from :: proc(t: ui.Theme, opaque: bool) -> Palette {
 	}
 }
 
-// Fills `r` on the current layer.
 fill :: proc(a: ^App, r: Rect, color: [4]f32, radius: f32 = 0) {
 	if r.width <= 0 || r.height <= 0 || color.a <= 0 {return}
 	_ = render.push_rect(&a.list, {rect = r, color = color, radius = radius})
@@ -284,19 +276,16 @@ text :: proc(a: ^App, r: Rect, s: string, kind: Text_Kind, color: [4]f32, align:
 	_ = ui.draw_text(t, &a.list, shown, math.round(x), baseline, color, r.width + 1)
 }
 
-// How wide one line of `s` is in `kind`, in pixels.
 text_width :: proc(a: ^App, s: string, kind: Text_Kind) -> f32 {
 	t := &a.ui.styles[kind]
 	shown := ui.clip_bytes(s, ui.CLIP_BYTES)
 	return ui.text_width(t, shown)
 }
 
-// Draws `s` wrapped at spaces to the width of `r`, from its top, and returns the height the lines take.
 text_wrap :: proc(a: ^App, r: Rect, s: string, kind: Text_Kind, color: [4]f32) -> f32 {
 	return text_lines(a, r, s, kind, color, true)
 }
 
-// The height `s` takes wrapped to `width` pixels, without drawing it.
 text_wrap_height :: proc(a: ^App, width: f32, s: string, kind: Text_Kind) -> f32 {
 	return text_lines(a, {0, 0, width, 0}, s, kind, {}, false)
 }
@@ -471,7 +460,6 @@ ui_destroy :: proc(a: ^App) {
 	strings.builder_destroy(&u.key_text)
 }
 
-// Gathers one platform event's input for the next build.
 ui_event :: proc(a: ^App, event: platform.Event) {
 	u := &a.ui
 	#partial switch e in event {
@@ -578,7 +566,6 @@ ui_frame_end :: proc(a: ^App) {
 	for id in stale {delete_key(&u.motions, id)}
 }
 
-// The earliest moment the widget layer needs a frame without input: a tooltip due or the caret's flip.
 ui_deadline :: proc(a: ^App) -> (deadline: time.Tick, found: bool) {
 	tip := &a.ui.tooltip
 	if tip.id != 0 && tip.length > 0 && !tooltip_due(a) {
@@ -588,7 +575,6 @@ ui_deadline :: proc(a: ^App) -> (deadline: time.Tick, found: bool) {
 	return
 }
 
-// Advances the widget layer's timers; true when something they show changed.
 ui_tick :: proc(a: ^App, now: time.Tick) -> bool {
 	u := &a.ui
 	u.now = now
@@ -630,7 +616,6 @@ modal_leave :: proc(a: ^App, id: Id) {
 	u.modal_count = kept
 }
 
-// Whether a modal surface is open.
 modal_open :: proc(a: ^App) -> bool {
 	return a.ui.modal_count > 0
 }
@@ -661,7 +646,6 @@ popup_close :: proc(a: ^App) {
 	a.ui.popup = 0
 }
 
-// Opens the popup of `anchor`, or closes it when it is the one open.
 popup_toggle :: proc(a: ^App, anchor: Id) {
 	if popup_is_open(a, anchor) {popup_close(a)} else {popup_open(a, anchor)}
 }
@@ -682,13 +666,11 @@ popup_anchor_rect :: proc(a: ^App) -> (at: Rect, ok: bool) {
 	return ui_region_prev(a, a.ui.popup)
 }
 
-// Which side of its anchor a popup opens on.
 Popup_Side :: enum {
 	Below,
 	Above,
 }
 
-// Which edge of its anchor a popup lines up with: the left or the right.
 Popup_Align :: enum {
 	Start,
 	End,
@@ -744,7 +726,6 @@ popup_begin_over :: proc(a: ^App, anchor: Id, panel: Rect) -> (shown: Rect, ok: 
 	return popup_show(a, anchor, panel, at, false)
 }
 
-// Ends the popup popup_begin started.
 popup_end :: proc(a: ^App) {
 	layer_pop(a)
 }
@@ -813,13 +794,10 @@ MENU_CHECK :: 14
 @(private = "file")
 MENU_SHORTCUT_GAP :: 24
 
-// The width of a menu whose rows' content is `content` wide.
 menu_panel_width :: proc(a: ^App, content: f32) -> f32 {
 	return math.ceil(2 * dp(a, MENU_PAD) + 2 * dp(a, MENU_INSET) + content)
 }
 
-// The width a menu needs to show `label` on one of its rows, after a glyph or check mark when `mark`, with
-// `shortcut` at its end.
 menu_width :: proc(a: ^App, label: string, mark := false, shortcut := "") -> f32 {
 	content := text_width(a, label, .Body)
 	if mark {content += dp(a, MENU_MARK) + dp(a, MENU_MARK_GAP)}
@@ -827,7 +805,6 @@ menu_width :: proc(a: ^App, label: string, mark := false, shortcut := "") -> f32
 	return menu_panel_width(a, content)
 }
 
-// The height of a menu of `rows` rows.
 menu_height :: proc(a: ^App, rows: int) -> f32 {
 	return 2 * dp(a, MENU_PAD) + f32(rows) * dp(a, MENU_ROW)
 }
@@ -1048,13 +1025,10 @@ slide_step :: proc(a: ^App, m: ^ui.Motion, target: f32) -> f32 {
 @(private = "file")
 SEGMENT_PAD :: 2
 
-// The width of a segment_pair group whose halves are `left_w` and `right_w` wide.
 segment_pair_width :: proc(a: ^App, left_w, right_w: f32) -> f32 {
 	return left_w + right_w + 3 * dp(a, SEGMENT_PAD)
 }
 
-// Draws a pill-shaped 2-option segmented button group in `group`, its left half `left_w` wide and the right
-// half the rest, whose accent pill smoothly slides between options.
 segment_pair :: proc(
 	a: ^App,
 	group: Rect,
@@ -1098,7 +1072,6 @@ segment_pair :: proc(
 	return
 }
 
-// The width a button needs to show `label` and `glyph` whole.
 button_width :: proc(a: ^App, label: string, glyph: Glyph = .None, kind: Button_Kind = .Normal) -> f32 {
 	padding := f32(kind == .Chip ? CHIP_PADDING : BUTTON_PADDING)
 	w := 2 * padding * a.scale
@@ -1149,7 +1122,6 @@ button_face :: proc(
 	return enabled && it.clicked, face, ink
 }
 
-// A button showing only `glyph`, with its tooltip.
 icon_button :: proc(
 	a: ^App,
 	id: Id,
@@ -1163,7 +1135,6 @@ icon_button :: proc(
 	return button(a, id, r, "", kind, glyph, enabled, selected, tooltip)
 }
 
-// Draws a button's surface for its kind and returns where the content goes and its ink.
 @(private = "file")
 button_surface :: proc(
 	a: ^App,
@@ -1244,7 +1215,6 @@ button_surface :: proc(
 	return
 }
 
-// Centres a glyph and a label in `face`, eliding the label when the face is too narrow.
 @(private = "file")
 button_content :: proc(a: ^App, face: Rect, label: string, glyph: Glyph, kind: Text_Kind, ink: [4]f32) {
 	if label == "" {
@@ -1320,7 +1290,6 @@ dot_label :: proc(a: ^App, r: Rect, label: string, dot: Dot, ink: [4]f32) {
 	text(a, {text_x, r.y, max(0, r.x + r.width - text_x), r.height}, label, .Small, ink)
 }
 
-// The width a pill or a button needs to show a status dot and `label`.
 pill_width :: proc(a: ^App, label: string) -> f32 {
 	return 2 * dp(a, BUTTON_PADDING) + dot_label_width(a, label)
 }
@@ -1334,7 +1303,6 @@ pill :: proc(a: ^App, id: Id, r: Rect, label: string, dot: Dot, tooltip: string)
 	dot_label(a, rect_inset(r, dp(a, BUTTON_PADDING), 0), label, dot, pal.text)
 }
 
-// A checkbox with its label; true when the click changed `value`.
 checkbox :: proc(a: ^App, id: Id, r: Rect, label: string, value: ^bool) -> bool {
 	it := interact(a, id, r)
 	box := ui.checkbox_rect(r.x, r.y, r.height, a.scale)
@@ -1405,7 +1373,6 @@ field_destroy :: proc(f: ^Field) {
 	f^ = {}
 }
 
-// The mark that stands for each character of a password.
 @(private = "file")
 PASSWORD_MARK :: "•"
 
@@ -1468,7 +1435,6 @@ text_field :: proc(
 	return
 }
 
-// Applies the frame's keys and typing to the focused field.
 @(private = "file")
 field_keys :: proc(a: ^App, f: ^Field, password, digits_only: bool) -> (changed, submitted: bool) {
 	u := &a.ui
@@ -1670,7 +1636,6 @@ tooltip_commit :: proc(a: ^App) {
 	tip.length = copy(tip.text[:], tip.next[:tip.next_len])
 }
 
-// Whether the tooltip has waited long enough to show.
 tooltip_due :: proc(a: ^App) -> bool {
 	tip := &a.ui.tooltip
 	return tip.id != 0 && tip.length > 0 && time.tick_diff(tip.since, a.ui.now) >= TOOLTIP_DELAY

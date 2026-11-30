@@ -34,7 +34,6 @@ history_destroy :: proc(a: ^App) {
 	h^ = {}
 }
 
-// Commits a pending edit once the gesture that made it is over.
 history_poll :: proc(a: ^App) {
 	if history_pending(a) && a.ui.mouse_down == {} && !text_focused(a) {history_commit(a)}
 }
@@ -49,7 +48,6 @@ history_undo :: proc(a: ^App) -> bool {
 	return true
 }
 
-// Makes the last undone edit again; false when there is none.
 history_redo :: proc(a: ^App) -> bool {
 	h := &a.history
 	if history_pending(a) || len(h.redo) == 0 {return false}
@@ -77,8 +75,6 @@ history_pending :: proc(a: ^App) -> bool {
 	return a.montage.revision != a.history.base.revision
 }
 
-// Records the montage as one step: what it was before the edit goes on the undo list, the redo list is
-// dropped, and the base moves to now.
 @(private = "file")
 history_commit :: proc(a: ^App) {
 	h := &a.history

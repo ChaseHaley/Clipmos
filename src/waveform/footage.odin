@@ -55,7 +55,6 @@ footage_destroy :: proc(f: ^Footage) {
 	f^ = {}
 }
 
-// The run's place in its file, in seconds, for decode.
 run_span :: proc(run: Run) -> (start_secs, length_secs: f64) {
 	return f64(run.first * CHUNK_SECS), f64(run.count * CHUNK_SECS)
 }
@@ -169,7 +168,6 @@ footage_fold :: proc(out: []f32, from, to, at: f64, f: ^Footage) {
 	}
 }
 
-// The chunks overlapping [from, to) seconds of file time, clamped to the file's start.
 @(private = "file")
 chunk_range :: proc(from, to: f64) -> (first, last: int) {
 	if to <= max(from, 0) {return 0, 0}

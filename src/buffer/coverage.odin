@@ -11,7 +11,6 @@ Span :: struct {
 	// Where the share starts in the file, and how long it lasts.
 	in_secs:     f64,
 	length_secs: f64,
-	// The range runs to the end of the file.
 	to_end:      bool,
 	// What the share takes in the file at the segment's average rate; 0 for a segment of unknown length.
 	bytes:       f64,
@@ -22,7 +21,6 @@ segment_end :: proc(segment: Segment, now_ms: i64) -> i64 {
 	return max(segment.end_ms, now_ms) if segment.is_active else segment.end_ms
 }
 
-// The time [start_ms, end_ms) shares with `segment`, as long as it is at `now_ms`; ok is false when none.
 overlap :: proc(segment: Segment, start_ms, end_ms, now_ms: i64) -> (from, to: i64, ok: bool) {
 	from, to = max(start_ms, segment.start_ms), min(end_ms, segment_end(segment, now_ms))
 	return from, to, from < to

@@ -69,7 +69,6 @@ Packet :: struct {
 	weapon_type:  string,
 }
 
-// Frees the detector's state and returns it to the zero value.
 detector_destroy :: proc(d: ^Detector) {
 	context.allocator = d.allocator
 	if d.allocator.procedure != nil {
@@ -304,7 +303,6 @@ detect_kills :: proc(d: ^Detector, e: ^Emitter, window_ms: i64) {
 	if d.chain_id == "" {d.chain_id = strings.clone(id, d.allocator)}
 }
 
-// Ends the current kill chain, so the next kill starts a new one with its own event.
 @(private)
 chain_reset :: proc(d: ^Detector) {
 	clear(&d.recent_kill_times)
@@ -322,7 +320,6 @@ Emitter :: struct {
 	allocator: runtime.Allocator,
 }
 
-// Appends an event at the packet's time with a fresh id; see emit_at.
 @(private)
 emit :: proc(e: ^Emitter, kind: events.Kind, label: string) {
 	_ = emit_at(e, kind, label, "", e.now_ms, 0)

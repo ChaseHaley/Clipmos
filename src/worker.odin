@@ -92,7 +92,6 @@ worker_post :: proc(w: ^Worker($Req, $Res), result: Res) {
 	if host.inbox_push(&w.inbox, result) != nil {w.free_result(&result)}
 }
 
-// Moves the posted results to the end of `out`; false when there were none.
 worker_take :: proc(w: ^Worker($Req, $Res), out: ^[dynamic]Res) -> bool {
 	if !host.inbox_pending(&w.inbox) {return false}
 	return host.inbox_take(&w.inbox, out) == nil

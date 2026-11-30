@@ -52,7 +52,6 @@ library_destroy :: proc(a: ^App) {
 	lib^ = {}
 }
 
-// Reads the audio cache directory again.
 library_refresh :: proc(a: ^App) {
 	lib := &a.editor.library
 	audiolib.items_destroy(&lib.items)
@@ -67,7 +66,6 @@ library_item :: proc(a: ^App, serve_name: string) -> (item: audiolib.Item, found
 	return {}, false
 }
 
-// Opens the system dialog for a local audio file, unless one is open.
 library_pick_file :: proc(a: ^App) {
 	lib := &a.editor.library
 	if lib.pick != nil {return}
@@ -76,7 +74,6 @@ library_pick_file :: proc(a: ^App) {
 	if lib.pick == nil {notify(a, .Error, "Could not open the file dialog")}
 }
 
-// Takes the file dialog's choice and lets an unconfirmed Delete lapse.
 library_poll :: proc(a: ^App) {
 	lib := &a.editor.library
 	if lib.pick != nil {
@@ -179,8 +176,6 @@ library_failure_text :: proc(kind: Job_Kind, err: audiolib.Error) -> string {
 	return fmt.tprintf("yt-dlp update failed: %s", err.detail)
 }
 
-// Whether a YouTube import or yt-dlp download or update is running, which the panel shows in place of the
-// YouTube row.
 @(private = "file")
 library_job_running :: proc(a: ^App) -> bool {
 	kind := jobs_status(a).kind
@@ -203,7 +198,6 @@ library_add_clip :: proc(a: ^App, item: audiolib.Item, at: f64, track: u64) {
 	if id != 0 {editor_select(a, id)}
 }
 
-// Draws the panel into `r`: the header, the import controls and the track list.
 library_draw :: proc(a: ^App, r: Rect) {
 	lib := &a.editor.library
 	pal := palette(a)
@@ -261,7 +255,6 @@ library_import_local :: proc(a: ^App, path: string) {
 	notify(a, .Success, fmt.tprintf("Added %s at the playhead", item.filename))
 }
 
-// Starts a YouTube import of the URL in the field, or offers to download yt-dlp first when there is none.
 @(private = "file")
 library_youtube_start :: proc(a: ^App) {
 	lib := &a.editor.library
@@ -301,7 +294,6 @@ library_youtube_failed :: proc(a: ^App) {
 	}
 }
 
-// The offer under the YouTube row: why, and the button that downloads or updates yt-dlp on the jobs thread.
 @(private = "file")
 library_offer_draw :: proc(a: ^App, r: Rect) {
 	lib := &a.editor.library
@@ -319,7 +311,6 @@ library_offer_draw :: proc(a: ^App, r: Rect) {
 	if download {jobs_install_ytdlp(a)} else {jobs_update_ytdlp(a)}
 }
 
-// The running YouTube import or yt-dlp download or update: its progress bar and stage, and Cancel.
 @(private = "file")
 library_progress_draw :: proc(a: ^App, r: Rect) {
 	pal := palette(a)
@@ -340,7 +331,6 @@ library_progress_draw :: proc(a: ^App, r: Rect) {
 	if done.width > 0 {accent_bar(a, done, pal.accent, ui.pill_radius(done))}
 }
 
-// The tracks, newest first. A click on a row lays it at the playhead; Delete asks for a second click.
 @(private = "file")
 library_list_draw :: proc(a: ^App, r: Rect) {
 	lib := &a.editor.library

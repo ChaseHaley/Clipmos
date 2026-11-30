@@ -26,11 +26,11 @@ DOCK_PAD_BOTTOM :: 10
 @(private = "file")
 DOCK_PAD_X :: 10
 
-// The dock's height in DIPs: the sum of its rows.
+// The dock's height in DIPs.
 DOCK_ROWS ::
 	DOCK_PAD_TOP + DOCK_META + DOCK_ROW_GAP + DOCK_VIEWPORT + DOCK_ROW_GAP + DOCK_CONTROLS + DOCK_PAD_BOTTOM
 
-// dock_height is the dock's height in pixels.
+// The dock's height in pixels.
 dock_height :: proc(a: ^App) -> f32 {
 	return dp(a, DOCK_ROWS)
 }
@@ -59,7 +59,6 @@ dock_content :: proc(a: ^App, r: Rect) {
 	dock_controls_row(a, controls)
 }
 
-// dock_icon_action draws `action` as an icon button in `r` and runs it when clicked.
 @(private = "file")
 dock_icon_action :: proc(
 	a: ^App,
@@ -76,8 +75,6 @@ dock_icon_action :: proc(
 	return clicked
 }
 
-// dock_button_action draws `action` as a button labelled `label` (with its glyph unless `glyph` is false) in
-// `r` and runs it when clicked.
 @(private = "file")
 dock_button_action :: proc(
 	a: ^App,
@@ -142,7 +139,6 @@ dock_meta_row :: proc(a: ^App, r: Rect) {
 	}
 }
 
-// dock_status_text: "<clock>" when there is footage, plus the clip length when the range is valid.
 @(private = "file")
 dock_status_text :: proc(a: ^App) -> string {
 	status := ""
@@ -188,7 +184,6 @@ dock_controls_row :: proc(a: ^App, r: Rect) {
 	group_gap := dp(a, 12)
 	middle_icons := [?]Buffer_Action{.Bookmark, .Play_Clip, .Copy_Clip}
 
-	// The least folded layout that fits.
 	fold: Dock_Fold
 	left_w, middle_w, right_w: f32
 	for f in Dock_Fold {
@@ -225,7 +220,6 @@ dock_controls_row :: proc(a: ^App, r: Rect) {
 	_ = cut_left(&row, group_gap)
 	dock_transport(a, &left, fold)
 
-	// Middle, centred on the whole row where the left group leaves room.
 	x := clamp(math.round(r.x + (r.width - middle_w) / 2), row.x, max(row.x, row.x + row.width - middle_w))
 	middle := Rect{x, row.y, middle_w, row.height}
 	if fold >= .Icons {
@@ -270,7 +264,6 @@ dock_controls_row :: proc(a: ^App, r: Rect) {
 // How far the dock's controls row is folded to fit, least first; each step keeps the ones before it.
 @(private = "file")
 Dock_Fold :: enum {
-	// Everything at full size.
 	None,
 	// The volume slider folds into the speaker button's popup.
 	Volume_Popup,
@@ -284,7 +277,6 @@ Dock_Fold :: enum {
 	No_Speed,
 }
 
-// The Start clip and End clip buttons' labels at `fold`.
 @(private = "file")
 dock_range_labels :: proc(fold: Dock_Fold) -> (start, end: string) {
 	if fold >= .Short_Range {return "Start", "End"}
@@ -301,8 +293,6 @@ dock_speed_width :: proc(a: ^App) -> f32 {
 	return w
 }
 
-// The dock's left group in `row`: the transport (the skips unless folded away), the volume and, unless
-// folded away, the playback speed button, which shows the speed and opens the list of them.
 @(private = "file")
 dock_transport :: proc(a: ^App, row: ^Rect, fold: Dock_Fold) {
 	gap := dp(a, 5)
@@ -342,7 +332,6 @@ DOCK_SPEED :: "dock.speed_menu"
 @(private = "file")
 DOCK_SPEED_MENU_MIN_WIDTH :: 96
 
-// Draws the dock's open popup over everything: the volume popup or the speed popup.
 dock_popups_draw :: proc(a: ^App) {
 	volume_popup_draw(a, .Viewer)
 	dock_speed_menu_draw(a)

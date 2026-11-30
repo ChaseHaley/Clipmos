@@ -150,7 +150,6 @@ jobs_init :: proc(a: ^App) {
 	)
 }
 
-// Cancels a running job, joins the worker and frees everything.
 jobs_destroy :: proc(a: ^App) {
 	j := &a.jobs
 	worker_destroy(j.worker)
@@ -406,13 +405,11 @@ jobs_copy_limit :: proc(a: ^App) -> i64 {
 	return i64(a.config.copy_limit_mb) * 1_000_000
 }
 
-// Where an export to `target` goes: the clipboard folder or the clips folder.
 @(private = "file")
 jobs_dir :: proc(a: ^App, target: Export_Target) -> string {
 	return a.paths.clipboard_dir if target == .Copy else a.config.clips_dir
 }
 
-// How an export to `target` comes out at `compression`: a copy within the copy limit.
 @(private = "file")
 jobs_output :: proc(a: ^App, target: Export_Target, compression: export.Compression) -> export.Output {
 	return {compression = compression, limit_bytes = jobs_copy_limit(a) if target == .Copy else 0}
@@ -438,7 +435,6 @@ jobs_start :: proc(a: ^App, e: Jobs_Export) {
 	jobs_launch(a)
 }
 
-// Downloads a YouTube track's audio into the library on the worker; `url` is a YouTube URL.
 jobs_import_youtube :: proc(a: ^App, url: string) {
 	if jobs_busy(a) {return}
 	jobs_begin(a, .Youtube_Import, "Downloading...")
@@ -448,7 +444,6 @@ jobs_import_youtube :: proc(a: ^App, url: string) {
 	)
 }
 
-// Downloads yt-dlp into the tools folder on the worker.
 jobs_install_ytdlp :: proc(a: ^App) {
 	jobs_start_ytdlp(a, .Ytdlp_Install, "Downloading yt-dlp...")
 }
@@ -473,7 +468,6 @@ jobs_cancel :: proc(a: ^App) {
 	if j.worker != nil {worker_cancel(j.worker)}
 }
 
-// Marks a job of `kind` running from the start, at `stage`.
 @(private = "file")
 jobs_begin :: proc(a: ^App, kind: Job_Kind, stage: string) {
 	s := &a.jobs.status
@@ -483,7 +477,6 @@ jobs_begin :: proc(a: ^App, kind: Job_Kind, stage: string) {
 	jobs_set_stage(a, stage)
 }
 
-// Hands the captured export with a copy of the current segments to the worker.
 @(private = "file")
 jobs_launch :: proc(a: ^App) {
 	j := &a.jobs
@@ -606,7 +599,6 @@ jobs_failure_text :: proc(r: export.Result, montage: bool) -> string {
 	return ""
 }
 
-// Why a program could not be run.
 @(private = "file")
 jobs_spawn_text :: proc(err: process.Error) -> string {
 	switch err {
@@ -622,7 +614,6 @@ jobs_spawn_text :: proc(err: process.Error) -> string {
 	return ""
 }
 
-// "Copy" or "Export", for the messages about an export to `target`.
 @(private = "file")
 jobs_verb :: proc(target: Export_Target) -> string {
 	return target == .Copy ? "Copy" : "Export"
@@ -642,7 +633,6 @@ jobs_set_stage :: proc(a: ^App, stage: string) {
 	s.stage = strings.clone(stage)
 }
 
-// Whether any part of `request` reaches into the segment OBS is still writing, as long as it is at `now_ms`.
 @(private = "file")
 jobs_touches_active :: proc(request: export.Request, segments: []buffer.Segment, now_ms: i64) -> bool {
 	for part in request.parts {
