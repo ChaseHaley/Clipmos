@@ -19,8 +19,6 @@ Each style sets the accent, selection, focus and text-selection colours of the t
 view and Cosmos widget follows it; event colours keep the theme's accent in Palette.event_accent.
 */
 
-// The theme and palette the views draw with, built by accent_update for the accent style and the solid or
-// glass surfaces showing, and the ends of Aurora's gradient; `built` once they have been.
 Look :: struct {
 	theme:                  ui.Theme,
 	colors:                 Palette,
@@ -30,8 +28,7 @@ Look :: struct {
 	built:                  bool,
 }
 
-// Brings the theme and palette to the accent style and the surfaces showing now (appearance); cheap when
-// neither has changed.
+// Cheap when neither the accent style nor the surfaces showing have changed since the last call.
 accent_update :: proc(a: ^App) {
 	shown := appearance(a)
 	l := &a.look
@@ -40,7 +37,6 @@ accent_update :: proc(a: ^App) {
 	// No lift and no rim light: Clipmos hovers with a flat fill, as its window controls do.
 	t := ui.theme_from(theme.default(), 0, 0)
 	event_accent := t.accent
-	// Aurora runs from the theme's accent leaning toward the palette's pink to it leaning toward info blue.
 	l.aurora_from, l.aurora_to = color_mix(t.accent, AURORA_PINK, 0.55), color_mix(t.accent, t.info, 0.8)
 	switch shown.accent {
 	case .Aurora:
@@ -63,7 +59,6 @@ accent_update :: proc(a: ^App) {
 @(private = "file")
 AURORA_PINK :: [4]f32{0.878, 0.608, 0.941, 1}
 
-// Paints an accent surface over `r`: a filled button, a selected segment or a segmented pair's sliding pill.
 // `color` is the accent, or another colour such as Danger's, which tints the style's surface. `hover` and
 // `press` run from 0 to 1; `hero` is the one most important action on screen. Returns the ink for content on
 // it.
@@ -113,7 +108,6 @@ accent_surface :: proc(
 	return
 }
 
-// Fills a bar, line or handle in `color`; Aurora runs its gradient along an accent one's long side.
 accent_bar :: proc(a: ^App, r: Rect, color: [4]f32, radius: f32 = 0) {
 	pal := palette(a)
 	if a.look.accent != .Aurora || color.rgb != pal.accent.rgb {
@@ -124,7 +118,6 @@ accent_bar :: proc(a: ^App, r: Rect, color: [4]f32, radius: f32 = 0) {
 	accent_gradient(a, r, radius, color_alpha(from, color.a), color_alpha(to, color.a), r.height > r.width)
 }
 
-// Outlines `r` in `color`; Aurora runs its gradient across an accent outline from left to right, in slices.
 accent_outline :: proc(a: ^App, r: Rect, color: [4]f32, radius: f32 = 0, width: f32 = 1) {
 	pal := palette(a)
 	if a.look.accent != .Aurora || color.rgb != pal.accent.rgb {
@@ -145,8 +138,6 @@ accent_outline :: proc(a: ^App, r: Rect, color: [4]f32, radius: f32 = 0, width: 
 @(private = "file")
 OUTLINE_SLICES :: 8
 
-// Vibrancy's glass: blurs what is behind `r` and lifts its saturation, so the footage under it shows through
-// as colour, then lays `body` and a hairline over it.
 @(private = "file")
 accent_frosted :: proc(a: ^App, r: Rect, radius: f32, body: [4]f32) {
 	blurred := render.push_backdrop_blur(&a.list, r, dp(a, VIBRANCY_BLUR), radius, VIBRANCY_SATURATE) == .None
@@ -155,14 +146,12 @@ accent_frosted :: proc(a: ^App, r: Rect, radius: f32, body: [4]f32) {
 	if blurred {layer_resume(a)}
 }
 
-// Vibrancy's blur, in DIPs, and the saturation it adds to what it blurs.
+// The blur radius is in DIPs.
 @(private = "file")
 VIBRANCY_BLUR :: 14
 @(private = "file")
 VIBRANCY_SATURATE :: 1.4
 
-// Fills `r` with a gradient from `from` to `to`, top to bottom when `vertical`, else left to right, in
-// pixel-aligned strips on a layer clipped to the rounded shape.
 @(private = "file")
 accent_gradient :: proc(a: ^App, r: Rect, radius: f32, from, to: [4]f32, vertical: bool) {
 	if r.width <= 0 || r.height <= 0 {return}

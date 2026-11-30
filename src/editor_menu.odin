@@ -2,21 +2,19 @@ package main
 
 import "clipmos:montage"
 
-// What the Editor's right-click menu acts on.
 Editor_Menu_Kind :: enum {
 	Part,
 	Audio,
 	Track,
 }
 
-// The Editor's right-click menu: open at `pos` for the part, audio clip or track with id `id`.
 Editor_Menu :: struct {
 	kind: Editor_Menu_Kind,
 	id:   u64,
 	pos:  [2]f32,
 }
 
-// The menu's narrowest width, in DIPs.
+// In DIPs.
 @(private = "file")
 EDITOR_MENU_MIN_WIDTH :: 180
 
@@ -35,8 +33,7 @@ editor_menu_close :: proc(a: ^App) {
 	if popup_is_open(a, editor_menu_anchor()) {popup_close(a)}
 }
 
-// Draws the open menu over the Editor, with each item's shortcut, and runs the chosen item. It closes as
-// every popup does (popup_begin_at), and when its part, clip or track goes away.
+// Closes as every popup does (popup_begin_at), and when its part, clip or track goes away.
 editor_menu_draw :: proc(a: ^App) {
 	menu := &a.editor.menu
 	anchor := editor_menu_anchor()

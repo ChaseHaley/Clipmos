@@ -8,7 +8,6 @@ import "clipmos:process"
 import "clipmos:waveform"
 import "cosmos:host"
 
-// Where an audio file's analysis stands.
 Waveform_File_State :: enum {
 	Pending,
 	Ready,
@@ -16,7 +15,7 @@ Waveform_File_State :: enum {
 	Failed,
 }
 
-// An audio file's analysis: its peaks and exact duration once `state` is Ready.
+// The peaks and exact duration are set once `state` is Ready.
 Waveform_File :: struct {
 	state: Waveform_File_State,
 	peaks: waveform.Peaks,
@@ -62,7 +61,7 @@ Waveform_Result :: struct {
 	status:  waveform.Decode_Status,
 }
 
-// Starts the worker thread. Without it audio files show flat and footage silent.
+// Without the worker, audio files show flat and footage silent.
 waveform_init :: proc(a: ^App) {
 	s := &a.waveforms
 	s.tools = &a.tools
@@ -81,7 +80,6 @@ waveform_init :: proc(a: ^App) {
 	)
 }
 
-// Kills the running ffmpeg, joins the worker and frees everything.
 waveform_destroy :: proc(a: ^App) {
 	s := &a.waveforms
 	worker_destroy(s.worker)
@@ -102,15 +100,13 @@ waveform_destroy :: proc(a: ^App) {
 	s^ = {}
 }
 
-// An audio file whose duration its analysis just found; `path` is frame scratch.
+// `path` is frame scratch.
 Waveform_Duration :: struct {
 	path: string,
 	secs: f64,
 }
 
-// Drops the footage of segments that left the buffer when a new snapshot arrives, and takes the worker's
-// results into the caches, redrawing when any arrived. Returns the audio files whose durations became known,
-// in the temp allocator.
+// Returns the audio files whose durations became known, in the temp allocator.
 waveform_poll :: proc(a: ^App) -> []Waveform_Duration {
 	s := &a.waveforms
 	if snapshot := services_snapshot(a); snapshot != nil && snapshot.scanned_ms != s.pruned_scan_ms {
@@ -192,14 +188,12 @@ waveform_footage_columns :: proc(a: ^App, from_ms, to_ms: f64, out: []f32) {
 	}
 }
 
-// The duration of the audio file at `path`, once analysed; asks for its analysis on first use.
+// Asks for the file's analysis on first use.
 waveform_file_secs :: proc(a: ^App, path: string) -> (secs: f64, ok: bool) {
 	file := waveform_file(&a.waveforms, path)
 	return file.secs, file.state == .Ready
 }
 
-// The analysis of the audio file at `path`, asking the worker for it the first time; Failed when there is
-// no worker.
 @(private = "file")
 waveform_file :: proc(s: ^Waveform_Service, path: string) -> ^Waveform_File {
 	if file, ok := &s.files[path]; ok {return file}
@@ -214,7 +208,6 @@ waveform_file :: proc(s: ^Waveform_Service, path: string) -> ^Waveform_File {
 	return file
 }
 
-// The chunk cache of the segment file at `path`, made empty the first time.
 @(private = "file")
 waveform_footage :: proc(s: ^Waveform_Service, path: string) -> ^waveform.Footage {
 	if f, ok := s.footage[path]; ok {return f}
@@ -250,8 +243,7 @@ waveform_apply :: proc(s: ^Waveform_Service, result: ^Waveform_Result, now_ms: i
 	return false
 }
 
-// Drops the chunk caches of segment files no longer among `segments`; results still on their way for
-// them are ignored.
+// Results still on their way for the dropped segment files are ignored.
 @(private = "file")
 waveform_prune :: proc(s: ^Waveform_Service, segments: []buffer.Segment) {
 	stale := make([dynamic]string, context.temp_allocator)
@@ -269,7 +261,7 @@ waveform_prune :: proc(s: ^Waveform_Service, segments: []buffer.Segment) {
 	}
 }
 
-// Decodes one request on the worker thread.
+// Runs on the worker thread.
 @(private = "file")
 waveform_run :: proc(w: ^Waveform_Worker, request: ^Waveform_Request) {
 	start, length: f64

@@ -150,13 +150,12 @@ montage_load :: proc(m: ^Montage, path: string) {
 	}
 }
 
-// Returns v when it is above 0, else 0 (for values that are not numbers too).
+// Values that are not numbers give 0 too.
 @(private = "file")
 non_negative :: proc(v: f64) -> f64 {
 	return v if v > 0 else 0
 }
 
-// Writes the montage to path with fsx.write_atomic, which creates the directory if needed.
 @(require_results)
 montage_save :: proc(m: Montage, path: string) -> bool {
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()

@@ -29,7 +29,6 @@ Item :: struct {
 	serve_name: string,
 	// The name shown to the user: display_name of serve_name.
 	filename:   string,
-	// The full path of the file.
 	path:       string,
 	size:       i64,
 	// The file's modification time in Unix epoch milliseconds; 0 when Windows reports none.
@@ -42,7 +41,6 @@ Called while a YouTube import runs, on the thread that runs it, with the overall
 */
 Progress_Proc :: #type proc(fraction: f64, stage: string, user: rawptr)
 
-// Why a library or yt-dlp operation failed.
 Failure :: enum {
 	None,
 	Cancelled,
@@ -108,7 +106,6 @@ display_name :: proc(serve_name: string) -> string {
 	return serve_name
 }
 
-// Frees the strings of an item that came from import_file or import_youtube.
 item_destroy :: proc(item: Item, allocator := context.allocator) {
 	delete(item.serve_name, allocator)
 	delete(item.filename, allocator)
@@ -137,7 +134,7 @@ list :: proc(dir: string, allocator := context.allocator) -> [dynamic]Item {
 	return items
 }
 
-// Frees a list and every item in it, with the allocator the list was made with.
+// Uses the allocator the list was made with.
 items_destroy :: proc(items: ^[dynamic]Item) {
 	for item in items^ {item_destroy(item, items.allocator)}
 	delete(items^)
@@ -296,7 +293,6 @@ youtube_argv :: proc(
 	return argv
 }
 
-// Frees what youtube_argv returned.
 argv_destroy :: proc(argv: []string, allocator := context.allocator) {
 	for arg in argv {delete(arg, allocator)}
 	delete(argv, allocator)
@@ -406,7 +402,6 @@ is_youtube_url :: proc(url: string) -> bool {
 	return false
 }
 
-// Whether path is prefix followed by a non-empty id with no further path segment.
 @(private)
 path_id :: proc(path, prefix: string) -> bool {
 	if !strings.has_prefix(path, prefix) {return false}
@@ -414,7 +409,6 @@ path_id :: proc(path, prefix: string) -> bool {
 	return id != "" && !strings.contains_rune(id, '/')
 }
 
-// Whether a "?query#fragment" tail has a non-empty v parameter.
 @(private)
 has_video_param :: proc(tail: string) -> bool {
 	if !strings.has_prefix(tail, "?") {return false}
@@ -426,7 +420,6 @@ has_video_param :: proc(tail: string) -> bool {
 	return false
 }
 
-// The state a YouTube import's line callback reports progress through.
 @(private)
 Download :: struct {
 	progress: Progress_Proc,
@@ -452,7 +445,6 @@ report :: proc(download: ^Download, fraction: f64, stage: string) {
 	download.progress(download.fraction, stage, download.user)
 }
 
-// The last non-empty line of text, trimmed, or all of text trimmed when it has none.
 @(private)
 last_line :: proc(text: string) -> string {
 	rest := text
@@ -463,7 +455,6 @@ last_line :: proc(text: string) -> string {
 	return last if last != "" else strings.trim_space(text)
 }
 
-// Whether info is a regular file of the download with prefix id.
 @(private)
 is_download :: proc(info: os.File_Info, id: string) -> bool {
 	return info.type == .Regular && strings.has_prefix(info.name, id)
@@ -501,7 +492,7 @@ ensure_dir :: proc(dir: string) {
 	_ = os.make_directory_all(dir)
 }
 
-// dir\name, allocated with `allocator`.
+// Allocated with `allocator`.
 @(private)
 join :: proc(dir, name: string, allocator := context.allocator) -> string {
 	path, _ := os.join_path({dir, name}, allocator)

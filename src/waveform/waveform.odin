@@ -1,7 +1,6 @@
 // Audio peaks for the editor timeline's waveforms: ffmpeg decodes audio to mono 8 kHz 16-bit PCM, which
 // becomes one loudness byte per 10 ms bucket, and the timeline folds those buckets into the columns it
 // draws. Everything here runs on the calling thread; the app's waveform service runs decode on a worker.
-// Imported as `import "clipmos:waveform"`.
 package waveform
 
 import "base:runtime"
@@ -11,14 +10,12 @@ import "core:slice"
 import "core:time"
 import "clipmos:process"
 
-// How many buckets one second of audio makes.
 BUCKETS_PER_SEC :: 100
 // The rate ffmpeg resamples to, and so how many samples each bucket covers.
 SAMPLE_RATE :: 8000
 SAMPLES_PER_BUCKET :: SAMPLE_RATE / BUCKETS_PER_SEC
 // Buckets per block: a block's peak is kept so a column covering it whole reads one byte, not a thousand.
 BLOCK_BUCKETS :: 1000
-// How long one ffmpeg run may take before it is killed.
 DECODE_TIMEOUT :: 5 * time.Minute
 
 /*
@@ -30,7 +27,6 @@ Peaks :: struct {
 	blocks:  []u8,
 }
 
-// What a decode run came to.
 Decode_Status :: enum {
 	Ok,
 	// ffmpeg could not start, failed, or timed out.
@@ -38,7 +34,7 @@ Decode_Status :: enum {
 	Cancelled,
 }
 
-// The number of buckets `byte_count` bytes of PCM make; a trailing partial bucket counts.
+// A trailing partial bucket counts.
 bucket_count :: proc(byte_count: int) -> int {
 	samples := byte_count / 2
 	return (samples + SAMPLES_PER_BUCKET - 1) / SAMPLES_PER_BUCKET
@@ -63,7 +59,7 @@ extract :: proc(pcm: []u8, out: []u8) {
 	}
 }
 
-// Makes the peaks of a file from its buckets, which the result takes ownership of.
+// The result takes ownership of `buckets`.
 peaks_make :: proc(buckets: []u8, allocator := context.allocator) -> Peaks {
 	blocks := make([]u8, len(buckets) / BLOCK_BUCKETS, allocator)
 	for &block, i in blocks {
@@ -177,7 +173,6 @@ file_columns :: proc(out: []f32, from, to: f64, peaks: Peaks) {
 	fold(out, from, to, 0, peaks.buckets, peaks.blocks)
 }
 
-// The loudest bucket in buckets[b0:b1], reading a block's peak for every complete block inside.
 @(private = "file")
 range_peak :: proc(buckets, blocks: []u8, b0, b1: int) -> u8 {
 	peak: u8
@@ -195,13 +190,11 @@ range_peak :: proc(buckets, blocks: []u8, b0, b1: int) -> u8 {
 	return peak
 }
 
-// floor(x) clamped to [0, limit], safe for any x.
 @(private = "file")
 index_floor :: proc(x: f64, limit: int) -> int {
 	return int(clamp(math.floor(x), 0, f64(limit)))
 }
 
-// ceil(x) clamped to [0, limit], safe for any x.
 @(private = "file")
 index_ceil :: proc(x: f64, limit: int) -> int {
 	return int(clamp(math.ceil(x), 0, f64(limit)))

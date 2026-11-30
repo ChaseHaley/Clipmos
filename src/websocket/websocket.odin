@@ -528,7 +528,6 @@ fill :: proc(c: ^Conn, deadline: time.Tick) -> Error {
 		return .Timeout
 	}
 
-	// Parsed frames are gone; move the unparsed tail to the front before reading more.
 	if c.rx_start > 0 {
 		remaining := len(c.rx) - c.rx_start
 		copy(c.rx[:remaining], c.rx[c.rx_start:])
@@ -654,7 +653,6 @@ fail :: proc(c: ^Conn, code: u16) {
 	drop(c)
 }
 
-// Closes the socket without any handshake and marks the connection closed.
 @(private)
 drop :: proc(c: ^Conn) {
 	if c.socket_open {
@@ -665,7 +663,7 @@ drop :: proc(c: ^Conn) {
 	c.state = .Closed
 }
 
-// Builds a frame in tx and sends it. Client frames are masked with a fresh random key.
+// Client frames are masked with a fresh random key.
 @(private, require_results)
 write_frame :: proc(c: ^Conn, opcode: Opcode, payload: []u8, fin: bool) -> Error {
 	if !c.socket_open {

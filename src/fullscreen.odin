@@ -11,7 +11,6 @@ import "cosmos:ui"
 // frosted glass inset from the screen's edges, or briefly to show the effect of a key or button
 // (fullscreen_flash). The dock can be pinned: it then stays along the bottom and the video fits above it.
 
-// How long a panel slides in or out.
 @(private = "file")
 FULLSCREEN_SLIDE :: 150 * time.Millisecond
 // The space around and between the islands, which is also the pinned dock's padding above and below it, and
@@ -44,23 +43,20 @@ Fullscreen :: struct {
 	flash_only:  [Fullscreen_Panel]bool,
 }
 
-// Whether the Buffer view is fullscreen.
 app_fullscreen :: proc(a: ^App) -> bool {
 	return a.fullscreen.on
 }
 
-// Whether the dock stays along the bottom in fullscreen, kept between runs.
 fullscreen_dock_pinned :: proc(a: ^App) -> bool {
 	return a.config.fullscreen_dock_pinned
 }
 
-// Pins the fullscreen dock, or lets it float and hide again.
 fullscreen_toggle_pin :: proc(a: ^App) {
 	services_set_setting(a, .Fullscreen_Dock_Pinned, !a.config.fullscreen_dock_pinned)
 	a.dirty = true
 }
 
-// Covers the monitor with the Buffer view, or restores the window. Only the Buffer view goes fullscreen.
+// Only the Buffer view goes fullscreen.
 app_toggle_fullscreen :: proc(a: ^App) {
 	f := &a.fullscreen
 	if !f.on && a.mode != .Buffer {return}
@@ -128,7 +124,6 @@ fullscreen_update :: proc(a: ^App) {
 	}
 }
 
-// Whether `panel` should show now.
 @(private = "file")
 fullscreen_wanted :: proc(a: ^App, panel: Fullscreen_Panel) -> bool {
 	f := &a.fullscreen
@@ -183,7 +178,6 @@ fullscreen_panel_area :: proc(a: ^App, panel: Fullscreen_Panel) -> Rect {
 	return {}
 }
 
-// Where `panel` is at its current slide: its area, moved off its edge by the part not yet slid in.
 @(private = "file")
 fullscreen_panel_rect :: proc(a: ^App, panel: Fullscreen_Panel) -> Rect {
 	r := fullscreen_panel_area(a, panel)

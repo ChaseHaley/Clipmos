@@ -83,7 +83,6 @@ Editor_Drag_Kind :: enum {
 	Library,
 }
 
-// The drag under way and what it started from.
 Editor_Drag :: struct {
 	kind:       Editor_Drag_Kind,
 	// The part or audio clip dragged, and the edge a trim moves.
@@ -148,7 +147,6 @@ Editor_Timeline :: struct {
 	scale:        timeline.Scale,
 }
 
-// One row of the timeline: its header and lane, in window pixels.
 Editor_Row_Kind :: enum {
 	Clips,
 	Clip_Audio,
@@ -156,6 +154,7 @@ Editor_Row_Kind :: enum {
 	Add,
 }
 
+// `head` and `lane` are in window pixels.
 Editor_Row :: struct {
 	kind:       Editor_Row_Kind,
 	// The audio track's index, for Track rows.
@@ -163,7 +162,7 @@ Editor_Row :: struct {
 	head, lane: Rect,
 }
 
-// Where a part's block is drawn, in output seconds.
+// In output seconds.
 @(private = "file")
 Editor_Box :: struct {
 	at, length: f64,
@@ -182,7 +181,6 @@ editor_timeline_destroy :: proc(a: ^App) {
 	delete(tl.library_item)
 }
 
-// The height the timeline wants: its ruler, every row and the scrollbar.
 editor_timeline_height :: proc(a: ^App) -> f32 {
 	return dp(a, 16) + dp(a, EDITOR_RULER_H) + dp(a, 4) + editor_rows_height(a) + dp(a, 4) +
 		dp(a, EDITOR_SCROLLBAR_H)
@@ -206,7 +204,6 @@ editor_zoom :: proc(a: ^App, factor: f64, anchor: f64) {
 	tl.view.detached = true
 }
 
-// Shows the whole montage again.
 editor_zoom_fit :: proc(a: ^App) {
 	v := &a.editor.timeline.view
 	v.fit, v.detached = true, false
@@ -300,7 +297,6 @@ editor_timeline_draw :: proc(a: ^App, r: Rect) {
 	}
 	layer_pop(a)
 
-	// The playhead draws over the ruler and every row.
 	x := math.round(editor_x(tl, area, e.out_secs))
 	if x >= area.x - 1 && x <= area.x + area.width + 1 {
 		layer_push(a, Rect{area.x - dp(a, 4), ruler.y, area.width + dp(a, 8), view.height})
@@ -339,22 +335,18 @@ editor_view_update :: proc(a: ^App, width: f32) {
 	timeline.view_follow(&tl.view, tl.scale, a.editor.out_secs, following)
 }
 
-// The window x of output time `secs` on lanes starting at `lanes.x`.
 editor_x :: proc(tl: ^Editor_Timeline, lanes: Rect, secs: f64) -> f32 {
 	return lanes.x + timeline.view_x(tl.view, tl.scale, lanes.width, secs)
 }
 
-// The output time at window x on lanes starting at `lanes.x`.
 editor_secs_at :: proc(tl: ^Editor_Timeline, lanes: Rect, x: f32) -> f64 {
 	return timeline.view_sec(tl.view, tl.scale, lanes.width, x - lanes.x)
 }
 
-// How many pixels a second of output time takes on the lanes.
 editor_px_per_sec :: proc(tl: ^Editor_Timeline) -> f64 {
 	return timeline.view_px_per_sec(tl.view, tl.scale, tl.lanes.width)
 }
 
-// The height of every row and the gaps between them.
 @(private = "file")
 editor_rows_height :: proc(a: ^App) -> f32 {
 	gap := dp(a, EDITOR_LANE_GAP)
@@ -405,7 +397,6 @@ editor_timeline_wheel :: proc(a: ^App, heads, view: Rect, room: f32) {
 	timeline_wheel(a, view, view, &tl.view, tl.scale)
 }
 
-// The zoom out, zoom in and fit buttons in the corner over the track headers.
 @(private = "file")
 editor_zoom_buttons :: proc(a: ^App, corner: Rect) {
 	tl := &a.editor.timeline
@@ -429,7 +420,6 @@ editor_zoom_buttons :: proc(a: ^App, corner: Rect) {
 	}
 }
 
-// The ruler: labelled ticks at least EDITOR_TICK_MIN apart, and minor ticks between them.
 @(private = "file")
 editor_ruler_draw :: proc(a: ^App, ruler: Rect) {
 	tl := &a.editor.timeline
@@ -517,7 +507,6 @@ editor_part_layout :: proc(a: ^App) -> []Editor_Box {
 	return boxes
 }
 
-// A part as a trim under way shows it: with the trim's pending edge.
 @(private = "file")
 editor_shown_part :: proc(tl: ^Editor_Timeline, part: montage.Part) -> montage.Part {
 	shown := part
@@ -527,7 +516,6 @@ editor_shown_part :: proc(tl: ^Editor_Timeline, part: montage.Part) -> montage.P
 	return shown
 }
 
-// The rect of a block from output time `at` for `length` in `lane`, at least 2 pixels wide.
 @(private = "file")
 editor_block :: proc(a: ^App, lane: Rect, at, length: f64) -> Rect {
 	tl := &a.editor.timeline
@@ -536,7 +524,6 @@ editor_block :: proc(a: ^App, lane: Rect, at, length: f64) -> Rect {
 	return {x0, lane.y, max(x1 - x0, 2), lane.height}
 }
 
-// A block's hit rect: the block, widened to EDITOR_BLOCK_HIT_MIN_W when narrower.
 @(private = "file")
 editor_hit :: proc(a: ^App, block: Rect) -> Rect {
 	hit := block
@@ -548,7 +535,6 @@ editor_hit :: proc(a: ^App, block: Rect) -> Rect {
 	return hit
 }
 
-// Whether `block` reaches into the lane's visible span.
 @(private = "file")
 editor_visible :: proc(block, lane: Rect) -> bool {
 	return block.x + block.width >= lane.x && block.x <= lane.x + lane.width
@@ -630,7 +616,6 @@ editor_part_input :: proc(a: ^App, part: montage.Part, index: int, block: Rect, 
 	}
 }
 
-// A drag of part `index` as it was at the press.
 @(private = "file")
 editor_part_drag :: proc(
 	a: ^App,
@@ -932,7 +917,6 @@ editor_fade_handles :: proc(a: ^App, block: Rect, c: montage.Audio_Clip, track: 
 	}
 }
 
-// A drag of audio clip `c` on track `track` as it was at the press.
 @(private = "file")
 editor_audio_drag :: proc(a: ^App, kind: Editor_Drag_Kind, track: u64, c: montage.Audio_Clip) -> Editor_Drag {
 	tl := &a.editor.timeline
@@ -1016,7 +1000,6 @@ editor_add_lane :: proc(a: ^App, lane: Rect) {
 	stroke(a, lane, color_alpha(pal.text, 0.08), ui.RADIUS_CONTROL * a.scale)
 }
 
-// How many waveform columns `width` pixels hold.
 @(private = "file")
 editor_wave_columns :: proc(a: ^App, width: f32) -> int {
 	if width <= 0 {return 0}
@@ -1137,12 +1120,10 @@ editor_head_draw :: proc(a: ^App, row: Editor_Row) -> bool {
 	return false
 }
 
-// A gain as a whole percentage: "85%".
 editor_percent :: proc(volume: f64) -> string {
 	return fmt.tprintf("%d%%", int(math.round(volume * 100)))
 }
 
-// Starts moving the playhead with the pointer from output time `t`.
 @(private = "file")
 editor_scrub_start :: proc(a: ^App, t: f64) {
 	tl := &a.editor.timeline
@@ -1150,7 +1131,6 @@ editor_scrub_start :: proc(a: ^App, t: f64) {
 	editor_seek(a, clamp(t, 0, montage.total_out_secs(a.montage)), true)
 }
 
-// The horizontal scrollbar under the lanes, with the playhead's place marked (timeline_scrollbar).
 @(private = "file")
 editor_scrollbar :: proc(a: ^App, bar: Rect, modal: bool) {
 	tl := &a.editor.timeline
@@ -1180,7 +1160,6 @@ editor_snap :: proc(a: ^App, t: f64, exclude: u64) -> (snapped: f64, ok: bool) {
 	return best, best != t || best_d < reach
 }
 
-// Snaps a span `length` long starting at `at` by whichever of its ends lies nearer a snap point.
 @(private = "file")
 editor_snap_span :: proc(a: ^App, at, length: f64, exclude: u64) -> (start: f64, snap_at: f64, ok: bool) {
 	s0, ok0 := editor_snap(a, at, exclude)
@@ -1307,7 +1286,6 @@ editor_drag_update :: proc(a: ^App, rows: []Editor_Row, area: Rect) {
 	}
 }
 
-// Scrolls the view while a drag that edits holds the pointer near the lanes' left or right edge.
 @(private = "file")
 editor_edge_scroll :: proc(a: ^App, area: Rect, held: bool) {
 	tl := &a.editor.timeline
@@ -1427,7 +1405,6 @@ editor_audio_move_update :: proc(a: ^App, rows: []Editor_Row, t: f64, held: bool
 	d^ = {}
 }
 
-// Starts dragging the audio library item with serve name `serve_name` toward the timeline.
 editor_library_drag_start :: proc(a: ^App, serve_name: string) {
 	tl := &a.editor.timeline
 	if tl.drag.kind != .None {return}
@@ -1437,7 +1414,6 @@ editor_library_drag_start :: proc(a: ^App, serve_name: string) {
 	tl.drag.playhead = a.editor.out_secs
 }
 
-// Whether an audio library item is being dragged toward the timeline.
 editor_library_dragging :: proc(a: ^App) -> bool {
 	return a.editor.timeline.drag.kind == .Library
 }

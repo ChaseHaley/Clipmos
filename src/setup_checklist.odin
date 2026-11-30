@@ -66,7 +66,6 @@ Setup_Inputs :: struct {
 	gsi:             Gsi_Install_State,
 }
 
-// What a row's button does.
 Setup_Action :: enum {
 	None,
 	Download_Obs,
@@ -342,8 +341,6 @@ setup_checklist_draw :: proc(a: ^App, box: Rect) -> bool {
 	return true
 }
 
-// The checklist's inputs: the cached disk checks, the recorder's latest snapshot, the OBS setup, the
-// watched games and the CS2 GSI installer.
 setup_inputs :: proc(a: ^App) -> Setup_Inputs {
 	found := a.setup.found
 	inputs := Setup_Inputs {
@@ -364,7 +361,6 @@ setup_inputs :: proc(a: ^App) -> Setup_Inputs {
 	return inputs
 }
 
-// Runs the disk checks again once `probe_at` has passed.
 @(private = "file")
 setup_probe :: proc(a: ^App) {
 	s := &a.setup
@@ -394,7 +390,6 @@ setup_probe_disk :: proc(a: ^App) -> Setup_Probe {
 	return found
 }
 
-// The card's height for the rows that show, with or without their details.
 @(private = "file")
 setup_card_height :: proc(
 	a: ^App,
@@ -410,7 +405,6 @@ setup_card_height :: proc(
 	return height
 }
 
-// A row's height: its title, then its detail and its profile choice when shown.
 @(private = "file")
 setup_row_height :: proc(a: ^App, detail, choice: bool) -> f32 {
 	height := 2 * dp(a, SETUP_ROW_PAD) + dp(a, SETUP_TITLE_H)

@@ -11,13 +11,10 @@ import "clipmos:winreg"
 @(private)
 DEFAULT_ROOTS :: [?]string{`C:\Program Files (x86)\Steam`, `C:\Program Files\Steam`}
 
-// Where a Steam root keeps the list of its libraries.
 @(private)
 VDF_SUBPATH :: `\steamapps\libraryfolders.vdf`
 
-// Steam install folders: the registry's (HKCU SteamPath, HKLM WOW6432Node and native InstallPath, with
-// `/` turned into `\`) then the default folders, de-duplicated case-insensitively. The list and its strings
-// are allocated with `allocator`.
+// The registry's folders come first. The list and its strings are allocated with `allocator`.
 roots :: proc(allocator := context.allocator) -> [dynamic]string {
 	found := make([dynamic]string, allocator)
 	Registry_Value :: struct {
@@ -65,15 +62,13 @@ libraries :: proc(allocator := context.allocator) -> [dynamic]string {
 	return all
 }
 
-// A folder path with `/` turned into `\` and trailing separators and surrounding spaces removed, allocated
-// with the temp allocator.
+// Allocated with the temp allocator.
 normalize_dir :: proc(path: string) -> string {
 	replaced, _ := strings.replace_all(strings.trim_space(path), "/", `\`, context.temp_allocator)
 	return strings.trim_right(replaced, `\`)
 }
 
-// Appends a copy of `path` (with the list's allocator) unless it is empty or already listed, ignoring case as
-// Windows paths do.
+// Ignores case, as Windows paths do.
 add_unique :: proc(list: ^[dynamic]string, path: string) {
 	if path == "" {return}
 	for existing in list {

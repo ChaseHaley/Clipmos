@@ -83,20 +83,17 @@ editor_actions := [Editor_Action]Editor_Action_Info {
 	.Redo = {"Redo", .None, "Ctrl+Y", {{.Y, {.Control}}, {.Z, {.Control, .Shift}}, {}}, .None, false},
 }
 
-// An action's tooltip: its label, and its shortcut in brackets when it has one.
 editor_action_tip :: proc(action: Editor_Action) -> string {
 	info := editor_actions[action]
 	if info.shortcut == "" {return info.label}
 	return fmt.tprintf("%s (%s)", info.label, info.shortcut)
 }
 
-// The width of a `kind` button showing an action's label and glyph.
 editor_action_width :: proc(a: ^App, action: Editor_Action, kind := Button_Kind.Normal) -> f32 {
 	info := editor_actions[action]
 	return button_width(a, info.label, info.glyph, kind)
 }
 
-// Runs the actions whose keys were pressed.
 editor_action_keys :: proc(a: ^App) {
 	for info, action in editor_actions {
 		for chord in info.keys {
@@ -107,7 +104,6 @@ editor_action_keys :: proc(a: ^App) {
 	}
 }
 
-// Runs `action` on its Editor_Target, as the keys, the transport and the inspector do.
 editor_act :: proc(a: ^App, action: Editor_Action) {
 	target: u64
 	switch editor_actions[action].target {
@@ -120,8 +116,7 @@ editor_act :: proc(a: ^App, action: Editor_Action) {
 	editor_act_on(a, action, target)
 }
 
-// The Playhead target: the selected audio clip while the playhead is inside it, else the part under the
-// playhead; 0 when there is none.
+// 0 when there is none.
 @(private = "file")
 editor_playhead_target :: proc(a: ^App) -> u64 {
 	t := a.editor.out_secs
@@ -192,12 +187,12 @@ editor_act_on :: proc(a: ^App, action: Editor_Action, target: u64) {
 	editor_sync(a)
 }
 
-// Sets a part's speed rounded to two decimals; montage.set_speed keeps it in range.
+// montage.set_speed keeps the speed in range.
 editor_set_speed :: proc(a: ^App, id: u64, speed: f64) {
 	montage.set_speed(&a.montage, id, math.round(speed * 100) / 100)
 }
 
-// Moves one edge of a part by delta_ms, never past the footage the buffer holds; true when it moved.
+// Never past the footage the buffer holds; true when the edge moved.
 editor_trim_part :: proc(a: ^App, id: u64, edge: montage.Edge, delta_ms: i64) -> bool {
 	index, ok := montage.find_part(a.montage, id)
 	if !ok {return false}

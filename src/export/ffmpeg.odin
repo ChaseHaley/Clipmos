@@ -25,10 +25,7 @@ TWO_PASS_PRESET :: "slow"
 @(private)
 DEFAULT_AUDIO_KBPS :: 192
 
-/*
-Starts every export's ffmpeg argv: the shared start, overwriting the output, no stats on stderr, and
-progress as key=value lines on stdout. Allocated with `allocator`.
-*/
+// Allocated with `allocator`.
 @(private)
 ffmpeg_argv :: proc(tools: ^process.Tools, allocator: runtime.Allocator) -> [dynamic]string {
 	argv := process.ffmpeg_argv(tools, allocator)
@@ -52,7 +49,6 @@ Encoder :: enum {
 	X264,
 }
 
-// Everything one re-encoded montage part needs.
 @(private)
 Part_Encode :: struct {
 	spans:      []buffer.Span,
@@ -276,8 +272,7 @@ part_encode_argv :: proc(
 	return argv[:]
 }
 
-// The audio bitrate in kbit/s `e` encodes at: its own when set, else its compression's, else
-// DEFAULT_AUDIO_KBPS.
+// In kbit/s.
 @(private)
 audio_kbps :: proc(e: Encode) -> int {
 	if e.audio_kbps > 0 {return e.audio_kbps}
@@ -285,8 +280,6 @@ audio_kbps :: proc(e: Encode) -> int {
 	return preset.audio_kbps > 0 ? preset.audio_kbps : DEFAULT_AUDIO_KBPS
 }
 
-// Whether the audio mix plays `c` under a montage `video_secs` long: it lasts some time and starts before
-// the end.
 @(private)
 mix_plays :: proc(c: Audio_Clip, video_secs: f64) -> bool {
 	return c.length_secs > 0 && c.at_secs < video_secs

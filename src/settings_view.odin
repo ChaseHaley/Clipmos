@@ -68,7 +68,6 @@ settings_destroy :: proc(a: ^App) {
 	s^ = {}
 }
 
-// Opens the panel with a draft of the current config.
 settings_open :: proc(a: ^App) {
 	s := &a.settings
 	config.config_destroy(&s.draft)
@@ -109,11 +108,10 @@ settings_config_changed :: proc(a: ^App, old: ^config.Config) {
 	}
 	a.dirty = true
 }
-// The settings panel's modal surface.
+
 @(private = "file")
 SETTINGS_MODAL :: Id(0x7365_7474_696e_6773)
 
-// Puts the path a Browse dialog chose into its field once the dialog closes (none = cancelled).
 settings_poll :: proc(a: ^App) {
 	s := &a.settings
 	if s.pick == nil {return}
@@ -207,14 +205,12 @@ settings_draw :: proc(a: ^App) {
 	if submit {settings_save(a)}
 }
 
-// Where the form places its next row: rows stack down from `y`, `gap` apart, `width` wide from `x`.
 @(private = "file")
 Settings_Form :: struct {
 	x, y, width, gap: f32,
 	sections:         int,
 }
 
-// Takes the form's next row, `h` tall.
 @(private = "file")
 settings_row :: proc(f: ^Settings_Form, h: f32) -> Rect {
 	r := Rect{f.x, f.y, f.width, h}
@@ -222,7 +218,6 @@ settings_row :: proc(f: ^Settings_Form, h: f32) -> Rect {
 	return r
 }
 
-// Splits a row into two equal columns.
 @(private = "file")
 settings_columns :: proc(a: ^App, r: Rect) -> (left, right: Rect) {
 	r := r
@@ -232,7 +227,6 @@ settings_columns :: proc(a: ^App, r: Rect) -> (left, right: Rect) {
 	return
 }
 
-// Starts a section: a hairline across the form after the first, then its caption.
 @(private = "file")
 settings_section :: proc(a: ^App, f: ^Settings_Form, title: string) {
 	pal := palette(a)
@@ -256,7 +250,6 @@ settings_check :: proc(a: ^App, f: ^Settings_Form, key, label: string, setting: 
 	if settings_check_row(a, f, key, label, config.flag(&s.draft, setting)) {s.edited += {setting}}
 }
 
-// The form in `r`, scrolling when it is taller: Recording, Clips & Playback, OBS, Folders and Windows.
 @(private = "file")
 settings_form :: proc(a: ^App, r: Rect, submit: ^bool) {
 	s := &a.settings
@@ -354,13 +347,11 @@ settings_form :: proc(a: ^App, r: Rect, submit: ^bool) {
 	scroll_end(a, scroll_id, &s.scroll, r, f.y - f.gap + pad_y - origin, wheel = !s.games_menu.open)
 }
 
-// The height of a labelled field: label, gap, control.
 @(private = "file")
 settings_field_h :: proc(a: ^App) -> f32 {
 	return dp(a, SETTINGS_LABEL_H) + dp(a, SETTINGS_LABEL_GAP) + dp(a, SETTINGS_CONTROL_H)
 }
 
-// The recording quality choices' labels and tooltips.
 @(private = "file")
 SETTINGS_QUALITY_LABELS := [obs.Recording_Quality]string {
 	.High     = "High",
@@ -413,8 +404,7 @@ settings_jump_field :: proc(a: ^App, f: ^Settings_Form) {
 	}
 }
 
-// Draws the Clipmos profile's recording quality as segment buttons under their label, which notes that Set
-// Up OBS applies the choice.
+// The label notes that Set Up OBS applies the choice.
 @(private = "file")
 settings_quality_field :: proc(a: ^App, r: Rect) {
 	s := &a.settings
@@ -439,7 +429,6 @@ settings_quality_field :: proc(a: ^App, r: Rect) {
 	}
 }
 
-// Draws the Style choice, Glassy | Opaque, as a segmented pair whose accent pill slides between them.
 @(private = "file")
 settings_style_field :: proc(a: ^App, r: Rect) {
 	s := &a.settings
@@ -454,7 +443,7 @@ settings_style_field :: proc(a: ^App, r: Rect) {
 	}
 }
 
-// Draws Glassy's accent style choice, Vibrancy | Aurora; Opaque always draws Aurora.
+// Opaque always draws Aurora.
 @(private = "file")
 settings_accent_field :: proc(a: ^App, r: Rect) {
 	s := &a.settings
@@ -620,14 +609,12 @@ settings_path_field :: proc(
 	}
 }
 
-// Takes the text of `setting`'s field into the draft.
 settings_edit_text :: proc(a: ^App, setting: config.Setting) {
 	s := &a.settings
 	config.setting_parse(&s.draft, setting, field_text(&s.text[setting]), &a.config)
 	s.edited += {setting}
 }
 
-// Shows the draft's `setting` in its text field, when the form edits it as text.
 @(private = "file")
 settings_show :: proc(s: ^Settings_View, setting: config.Setting) {
 	#partial switch config.SETTINGS[setting].kind {
@@ -636,7 +623,7 @@ settings_show :: proc(s: ^Settings_View, setting: config.Setting) {
 	}
 }
 
-// Closes the panel and drops the draft; a file dialog still open is closed with it.
+// A file dialog still open is closed with the panel.
 @(private = "file")
 settings_close :: proc(a: ^App) {
 	s := &a.settings

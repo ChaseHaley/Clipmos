@@ -4,7 +4,6 @@ import "core:os"
 import "core:strings"
 import "clipmos:steam"
 
-// What ensure_cs2_cfg found and did.
 Ensure_Outcome :: enum {
 	// No CS2 cfg folder was found, so nothing was written.
 	No_Cs2,
@@ -12,7 +11,6 @@ Ensure_Outcome :: enum {
 	Up_To_Date,
 	// The cfg was written (and any legacy cfg removed).
 	Installed,
-	// Writing the cfg failed.
 	Failed,
 }
 
@@ -35,12 +33,7 @@ ensure_cs2_cfg :: proc(
 	return ensure_cs2_cfg_in(dir, port, allocator)
 }
 
-/*
-Leaves `<cfg_dir>\gamestate_integration_clipmos.cfg` alone when its bytes already equal
-cfg_file_contents(port) and the legacy gamestate_integration_clipper.cfg is absent (.Up_To_Date, empty
-message). Otherwise installs with install_cs2_cfg_into and reports .Installed or .Failed with its message.
-`message` is allocated with `allocator` when non-empty; delete it either way.
-*/
+// `message` is allocated with `allocator` when non-empty; delete it either way.
 @(require_results)
 ensure_cs2_cfg_in :: proc(
 	cfg_dir: string,

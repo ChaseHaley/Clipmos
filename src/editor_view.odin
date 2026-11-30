@@ -26,10 +26,9 @@ EDITOR_TRIM_MS :: 1000
 EDITOR_SPEED_PRESETS :: [?]f64{0.1, 0.25, 0.5, 1, 2, 4, 8}
 EDITOR_SPEED_FIELD_W :: 64
 
-// The Editor's state: the playhead in output time, the selection (a part or an audio clip, by id; for a
-// part also the index it last had, so a deleted part's neighbour can take over), the preview players, the
-// timeline, the audio library panel, the right-click menu and the text fields. `seen_revision` and
-// `seen_epoch` are the montage revision and history epoch editor_sync last caught up with.
+// A selected part also keeps the index it last had, so a deleted part's neighbour can take over.
+// `seen_revision` and `seen_epoch` are the montage revision and history epoch editor_sync last caught up
+// with.
 Editor :: struct {
 	player:         Editor_Player,
 	timeline:       Editor_Timeline,
@@ -61,12 +60,10 @@ editor_destroy :: proc(a: ^App) {
 	bound_field_destroy(&e.speed_field)
 }
 
-// Entering the Editor reloads the audio library.
 editor_enter :: proc(a: ^App) {
 	library_refresh(a)
 }
 
-// Leaving the Editor stops its playback and drops what its timeline was doing.
 editor_leave :: proc(a: ^App) {
 	editor_set_playing(a, false)
 	editor_timeline_reset(a)
@@ -112,7 +109,6 @@ editor_sync :: proc(a: ^App) {
 	editor_seek(a, e.out_secs, true)
 }
 
-// How tall the timeline is in an Editor `height` pixels tall: as its rows need, within its shares.
 editor_timeline_h :: proc(a: ^App, height: f32) -> f32 {
 	wanted := editor_timeline_height(a)
 	return math.round(clamp(wanted, height * EDITOR_TIMELINE_MIN_SHARE, height * EDITOR_TIMELINE_MAX_SHARE))
@@ -143,41 +139,37 @@ editor_draw :: proc(a: ^App, r: Rect) -> (toast_area: Rect) {
 	return body
 }
 
-// A speed as its chip shows it: "0.5x", "1x", "1.35x".
 editor_speed_label :: proc(speed: f64) -> string {
 	return fmt.tprintf("%sx", editor_speed_digits(speed))
 }
 
-// A speed with at most two decimals and no trailing zeros: "0.5", "1", "1.35"; in the temp allocator.
+// In the temp allocator.
 editor_speed_digits :: proc(speed: f64) -> string {
 	digits := fmt.tprintf("%.2f", speed)
 	digits = strings.trim_right(digits, "0")
 	return strings.trim_suffix(digits, ".")
 }
 
-// The part under the selection, if any.
 editor_selected_part :: proc(a: ^App) -> (part: ^montage.Part, ok: bool) {
 	index, found := montage.find_part(a.montage, a.editor.selected)
 	if !found {return nil, false}
 	return &a.montage.parts[index], true
 }
 
-// The audio clip under the selection and its track, if any.
 editor_selected_audio :: proc(a: ^App) -> (c: ^montage.Audio_Clip, track: ^montage.Audio_Track, ok: bool) {
 	ti, ci, found := montage.find_audio_clip(a.montage, a.editor.selected)
 	if !found {return nil, nil, false}
 	return &a.montage.tracks[ti].clips[ci], &a.montage.tracks[ti], true
 }
 
-// Selects a part or an audio clip by id, or nothing with 0.
+// 0 selects nothing.
 editor_select :: proc(a: ^App, id: u64) {
 	e := &a.editor
 	e.selected, e.selected_index = id, -1
 	if index, ok := montage.find_part(a.montage, id); ok {e.selected_index = index}
 }
 
-// Moves the playhead to the previous (`dir` -1) or next (1) edit point (montage.edit_points): the start or
-// end of the montage, a part boundary, or an audio clip's edge.
+// `dir` is -1 for the previous edit point (montage.edit_points), 1 for the next.
 editor_jump_edit :: proc(a: ^App, dir: int) {
 	t := a.editor.out_secs
 	best := 0.0 if dir < 0 else montage.total_out_secs(a.montage)
@@ -242,8 +234,7 @@ editor_empty_draw :: proc(a: ^App, r: Rect) {
 	}
 }
 
-// The transport row: back, play/pause, split and the time on the left; the title, Copy and Export on the
-// right, which open the quality popup.
+// Copy and Export open the quality popup.
 @(private = "file")
 editor_transport_draw :: proc(a: ^App, r: Rect) {
 	e := &a.editor
@@ -346,8 +337,6 @@ editor_transport_draw :: proc(a: ^App, r: Rect) {
 	}
 }
 
-// The inspector: the selected part's label, speed, volume, fine trim and actions, or the selected audio
-// clip's volume, fades and actions; then the audio library.
 @(private = "file")
 editor_inspector_draw :: proc(a: ^App, r: Rect) {
 	pal := palette(a)
@@ -369,7 +358,6 @@ editor_inspector_draw :: proc(a: ^App, r: Rect) {
 	library_draw(a, inner)
 }
 
-// The selected part's label, speed, volume, fine trim and actions, from the top of `area`.
 @(private = "file")
 editor_part_inspector_draw :: proc(a: ^App, area: ^Rect, part: montage.Part) {
 	e := &a.editor
@@ -455,7 +443,6 @@ editor_part_inspector_draw :: proc(a: ^App, area: ^Rect, part: montage.Part) {
 	}
 }
 
-// The selected audio clip's file, volume, fades and actions, from the top of `area`.
 @(private = "file")
 editor_audio_inspector_draw :: proc(a: ^App, area: ^Rect, c: montage.Audio_Clip, track: montage.Audio_Track) {
 	pal := palette(a)
@@ -504,7 +491,7 @@ editor_audio_inspector_draw :: proc(a: ^App, area: ^Rect, c: montage.Audio_Clip,
 	}
 }
 
-// A labelled slider from 0 to `hi` with `readout` after it; true when a drag changed `value`.
+// True when a drag changed `value`.
 @(private = "file")
 editor_level_row :: proc(
 	a: ^App,

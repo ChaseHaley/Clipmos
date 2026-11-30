@@ -15,7 +15,6 @@ import "cosmos:platform"
 import "cosmos:render"
 import "cosmos:ui"
 
-// Which of the two workspaces fills the window below the topbar.
 View_Mode :: enum {
 	Buffer,
 	Editor,
@@ -24,8 +23,8 @@ View_Mode :: enum {
 // A rectangle in physical pixels, in window coordinates.
 Rect :: render.Rect
 
-// How app_init starts Clipmos. The zero value of `paths` resolves the real per-user folders; tests pass
-// config.paths_at with temporary folders and leave `services` off, so no recorder thread or GSI server runs.
+// The zero value of `paths` resolves the real per-user folders; tests pass config.paths_at with temporary
+// folders and leave `services` off, so no recorder thread or GSI server runs.
 App_Options :: struct {
 	paths:     config.Paths,
 	services:  bool,
@@ -37,10 +36,9 @@ App_Options :: struct {
 	silent:    bool,
 }
 
-// The whole application. The UI thread owns every field; the services' threads only reach it through their
-// inboxes, which the UI thread drains each turn.
+// The UI thread owns every field; the services' threads only reach it through their inboxes, which the UI
+// thread drains each turn.
 App :: struct {
-	// Platform and rendering.
 	desktop:          platform.Platform,
 	window:           input.Window_Id,
 	driver:           render.Driver,
@@ -68,7 +66,6 @@ App :: struct {
 	// and every area's init ran.
 	loaded:           bool,
 	started:          bool,
-	// Data.
 	paths:            config.Paths,
 	// Where ffmpeg, ffprobe and yt-dlp run from; the threads running them read it through a pointer.
 	tools:            process.Tools,
@@ -86,24 +83,20 @@ App :: struct {
 	// Newest first; refreshed by the services every 3 s and after an export.
 	clips:            [dynamic]buffer.Clip,
 	montage:          montage.Montage,
-	// The montage's undo and redo (montage_history.odin).
 	history:          Montage_History,
 	jobs:             Jobs,
-	// The audio peaks the editor timeline draws (waveform_service.odin).
 	waveforms:        Waveform_Service,
 	services:         Services,
 	obs_setup:        Obs_Setup,
-	// The updater Update in the Clipmos menu runs (update.odin).
 	update:           App_Update,
 	// The wall clock at the start of the frame, in Unix milliseconds.
 	now_ms:           i64,
-	// UI.
 	mode:             View_Mode,
 	ui:               Ui,
 	buf:              Buffer_State,
 	viewer:           Viewer,
 	timeline:         Timeline_View,
-	thumbnail:        Timeline_Thumbnail, // timeline_thumbnail.odin
+	thumbnail:        Timeline_Thumbnail,
 	menu:             Timeline_Menu,
 	editor:           Editor,
 	settings:         Settings_View,
@@ -111,16 +104,13 @@ App :: struct {
 	topbar:           Topbar,
 	left_rail:        Left_Rail,
 	right_rail:       Right_Rail,
-	fullscreen:       Fullscreen,      // fullscreen.odin
-	// The strip naming the event a jump key went to (event_ribbon.odin).
+	fullscreen:       Fullscreen,
+	// The strip naming the event a jump key went to.
 	event_ribbon:     Event_Ribbon,
 	// The quality popup of the Copy and Export buttons, and the quality last exported at (Original each launch).
 	export_quality:   Export_Quality,
-	// The empty viewer's setup checklist: its cached disk checks and last layout.
 	setup:            Setup_Checklist,
-	// The system tray icon and whether the window is hidden in it (tray.odin).
 	tray:             Tray,
-	// The log file and the stability and performance measurements (telemetry.odin).
 	telemetry:        Telemetry,
 }
 

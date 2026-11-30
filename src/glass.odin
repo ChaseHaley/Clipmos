@@ -24,9 +24,8 @@ AMBIENT_SATURATE :: 0.75
 @(private = "file")
 AMBIENT_CROP :: 0.06
 
-// How the window looks, as the Settings set it (settings_shown). `opaque` when the surfaces are solid, under
-// the Opaque style or glass at full frost; `accent` is the style showing, Aurora when opaque. The levels run
-// from 0 to 1; the Opaque style turns the ambient glow off.
+// `opaque` when the surfaces are solid, under the Opaque style or glass at full frost; `accent` is the style
+// showing, Aurora when opaque. The levels run from 0 to 1; the Opaque style turns the ambient glow off.
 Appearance :: struct {
 	opaque:                      bool,
 	accent:                      config.Glass_Accent,
@@ -48,10 +47,8 @@ appearance :: proc(a: ^App) -> Appearance {
 	return look
 }
 
-// Draws the windowed ambient backdrop over `full`: a blurred, saturated mirror of the active video texture
-// when footage is ready, else the theme's window background. On WARP (the headless test suite's CPU
-// rasterizer), a full-window 24 px Gaussian blur takes seconds per frame and starves mpv's real-time
-// playback threads, so WARP stays on the solid window colour.
+// On WARP (the headless test suite's CPU rasterizer), a full-window 24 px Gaussian blur takes seconds per
+// frame and starves mpv's real-time playback threads, so WARP stays on the solid window colour.
 glass_backdrop :: proc(a: ^App, full: Rect) {
 	p := palette(a)
 	fill(a, full, p.window)
@@ -74,7 +71,6 @@ glass_backdrop :: proc(a: ^App, full: Rect) {
 	_ = render.push_layer(&a.list, full)
 }
 
-// The currently active video texture and its pixel dimensions for the ambient backdrop, if any.
 @(private = "file")
 glass_ambient_source :: proc(a: ^App) -> (key: u64, size: [2]int, ok: bool) {
 	switch a.mode {
@@ -86,7 +82,6 @@ glass_ambient_source :: proc(a: ^App) -> (key: u64, size: [2]int, ok: bool) {
 	return 0, {}, false
 }
 
-// Cover-fit UVs for mapping a texture of `src` pixels onto `dst` without distortion, zoomed by AMBIENT_CROP.
 @(private = "file")
 glass_cover_uv :: proc(dst: Rect, src: [2]int) -> Rect {
 	dst_aspect := dst.width / max(dst.height, 1)
@@ -116,9 +111,8 @@ glass_island :: proc(a: ^App, island: Rect, radius: f32 = -1) {
 	stroke(a, island, p.border, rad)
 }
 
-// Draws a frosted-glass island over crisp unblurred content (fullscreen video or a modal over the UI):
-// blurs and saturates what sits behind `island`, then lays the translucent tint and hairline border over it.
-// Content drawn after it lands on the enclosing clip so popovers can still rise outside the island.
+// For crisp unblurred content behind (fullscreen video or a modal over the UI). Content drawn after it lands
+// on the enclosing clip so popovers can still rise outside the island.
 glass_overlay :: proc(a: ^App, island: Rect, radius: f32 = -1) {
 	p := palette(a)
 	frost := appearance(a).frost
@@ -131,7 +125,6 @@ glass_overlay :: proc(a: ^App, island: Rect, radius: f32 = -1) {
 	if frost < 1 {layer_resume(a)}
 }
 
-// Draws a floating popup/menu/popover card: a soft shadow behind a frosted-glass overlay.
 glass_popup :: proc(a: ^App, panel: Rect, radius: f32 = -1) {
 	p := palette(a)
 	rad := dp(a, ISLAND_RADIUS) if radius < 0 else radius
