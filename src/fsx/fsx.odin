@@ -2,6 +2,8 @@
 package fsx
 
 import "base:runtime"
+import "core:crypto"
+import "core:encoding/uuid"
 import "core:os"
 import "core:strings"
 import w "core:sys/windows"
@@ -14,6 +16,12 @@ REPLACE_ATTEMPTS :: 10
 // attempts take about 650 ms of waiting.
 @(private = "file")
 REPLACE_BACKOFF_MAX :: 100 * time.Millisecond
+
+// uuid.generate_v4 requires a cryptographic generator; callers (including tests) may use another kind.
+uuid_v4 :: proc() -> uuid.Identifier {
+	context.random_generator = crypto.random_generator()
+	return uuid.generate_v4()
+}
 
 /*
 Writes data to path so a crash or failure never leaves a half-written file: the data goes to

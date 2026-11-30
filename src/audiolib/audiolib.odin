@@ -11,13 +11,13 @@ it in the tools folder of the process.Tools they are given, where ytdlp_locate l
 */
 package audiolib
 
-import "core:crypto"
 import "core:encoding/uuid"
 import "core:os"
 import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:time"
+import "clipmos:fsx"
 import "clipmos:process"
 
 /*
@@ -152,7 +152,7 @@ import_file :: proc(dir, source_path: string, allocator := context.allocator) ->
 	if filename == "" || filename == "." || filename == ".." {filename = DEFAULT_FILENAME}
 
 	id_buffer: [ID_LENGTH]u8
-	id := new_id(id_buffer[:])
+	id := uuid.to_string(fsx.uuid_v4(), id_buffer[:])
 	serve_name := strings.concatenate({id, "_", filename}, allocator)
 	path := join(dir, serve_name, allocator)
 
@@ -198,7 +198,7 @@ import_youtube :: proc(
 	ensure_dir(dir)
 
 	id_buffer: [ID_LENGTH]u8
-	id := new_id(id_buffer[:])
+	id := uuid.to_string(fsx.uuid_v4(), id_buffer[:])
 	argv := youtube_argv(tools, dir, trimmed, id, allocator)
 	defer argv_destroy(argv, allocator)
 
@@ -517,13 +517,3 @@ to_item_at :: proc(serve_name, path: string, info: os.File_Info, allocator := co
 	}
 }
 
-/*
-A fresh uuid v4 written into buffer (at least ID_LENGTH bytes). The generator is the system entropy
-source, because uuid.generate_v4 requires a cryptographic generator and the context's default may not
-be one.
-*/
-@(private)
-new_id :: proc(buffer: []u8) -> string {
-	context.random_generator = crypto.random_generator()
-	return uuid.to_string(uuid.generate_v4(), buffer)
-}

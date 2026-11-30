@@ -2,7 +2,6 @@
 package export
 
 import "base:runtime"
-import "core:crypto"
 import "core:encoding/uuid"
 import "core:fmt"
 import "core:mem/virtual"
@@ -11,6 +10,7 @@ import "core:strings"
 import "core:sync"
 import "core:time"
 import "clipmos:buffer"
+import "clipmos:fsx"
 import "clipmos:process"
 
 // Stage weights relative to a re-encode, per second of output: stream copies and the audio-only
@@ -353,8 +353,6 @@ source_streams :: proc(
 @(private)
 unique_temp_name :: proc(dir, prefix: string, allocator: runtime.Allocator) -> string {
 	buf: [uuid.EXPECTED_LENGTH]u8
-	// generate_v4 insists on a cryptographic generator, which a thread's default context lacks.
-	context.random_generator = crypto.random_generator()
-	id := uuid.to_string_buffer(uuid.generate_v4(), buf[:])
+	id := uuid.to_string_buffer(fsx.uuid_v4(), buf[:])
 	return join(dir, strings.concatenate({prefix, id}, allocator), allocator)
 }

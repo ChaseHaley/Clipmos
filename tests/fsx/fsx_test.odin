@@ -1,5 +1,6 @@
 package fsx_test
 
+import "core:encoding/uuid"
 import "core:os"
 import "core:strings"
 import w "core:sys/windows"
@@ -7,6 +8,15 @@ import "core:testing"
 import "core:thread"
 import "core:time"
 import "clipmos:fsx"
+
+@(test)
+test_uuid_v4_uses_system_entropy :: proc(t: ^testing.T) {
+	buf: [uuid.EXPECTED_LENGTH]u8
+	id := uuid.to_string_buffer(fsx.uuid_v4(), buf[:])
+	testing.expect_value(t, len(id), uuid.EXPECTED_LENGTH)
+	testing.expect_value(t, id[14], u8('4'))
+	testing.expect(t, id[19] == '8' || id[19] == '9' || id[19] == 'a' || id[19] == 'b')
+}
 
 // A scratch directory under the system temp folder, removed with its contents when the test ends.
 @(private = "file")

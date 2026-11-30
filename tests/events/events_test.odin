@@ -65,6 +65,32 @@ menu_marker :: proc(ts: i64) -> events.Event {
 }
 
 @(test)
+kill_labels_share_kind_priority_and_tag_format :: proc(t: ^testing.T) {
+	Case :: struct {
+		count: int,
+		tags:  []string,
+		kind:  events.Kind,
+		label: string,
+	}
+	cases := [?]Case {
+		{1, {"HS", "Smoke", "Blind", "Zeus", "Knife"}, .Knife_Kill,
+			"Knife Kill (HS · Smoke · Blind · Zeus · Knife)"},
+		{1, {"HS", "Smoke", "Blind", "Zeus"}, .Zeus_Kill, "Zeus Kill (HS · Smoke · Blind · Zeus)"},
+		{1, {"HS", "Smoke", "Blind"}, .Blind_Kill, "Blind Kill (HS · Smoke · Blind)"},
+		{1, {"HS", "Smoke"}, .Smoke_Kill, "Smoke Kill (HS · Smoke)"},
+		{1, {"Juan Deag"}, .Headshot, "Headshot Kill (Juan Deag)"},
+		{1, nil, .Kill, "Kill"},
+		{2, {"Knife", "HS"}, .Multikill_2k, "2K Double (Knife · HS)"},
+		{7, {"Eco"}, .Multikill_5k, "ACE! 7K (Eco)"},
+	}
+	for c in cases {
+		kind, label := events.kill_label(c.count, c.tags)
+		testing.expect_value(t, kind, c.kind)
+		testing.expect_value(t, label, c.label)
+	}
+}
+
+@(test)
 json_round_trip_keeps_fields_and_nulls :: proc(t: ^testing.T) {
 	path := join(temp_dir(t), "events.json")
 
