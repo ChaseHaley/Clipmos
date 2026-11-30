@@ -1,9 +1,7 @@
 package gsi
 
 import "base:runtime"
-import "core:crypto"
 import "core:encoding/json"
-import "core:encoding/uuid"
 import "core:fmt"
 import "core:strings"
 import "clipmos:events"
@@ -163,7 +161,7 @@ detect_location :: proc(d: ^Detector, e: ^Emitter) {
 	if loc == .On_Map {
 		emit(e, .Session_Change, fmt.tprintf("%s · %s", p.mode.? or_else "match", name))
 	} else {
-		emit(e, .Session_Change, "Main Menu")
+		emit(e, .Session_Change, events.MAIN_MENU_LABEL)
 	}
 	chain_reset(d)
 	d.round_damage = 0
@@ -252,12 +250,12 @@ detect_kills :: proc(d: ^Detector, e: ^Emitter, window_ms: i64) {
 
 	extras: [5]string
 	extra_count := 0
-	tag := pretty_weapon_tag(p.weapon_name, p.weapon_type, is_hs)
+	tag, includes_hs := pretty_weapon_tag(p.weapon_name, p.weapon_type, is_hs)
 	if tag != "" {
 		extras[extra_count] = tag
 		extra_count += 1
 	}
-	if is_hs && tag != "Juan Deag" {
+	if is_hs && !includes_hs {
 		extras[extra_count] = "HS"
 		extra_count += 1
 	}
@@ -273,32 +271,7 @@ detect_kills :: proc(d: ^Detector, e: ^Emitter, window_ms: i64) {
 		extras[extra_count] = "Eco"
 		extra_count += 1
 	}
-	suffix := ""
-	if extra_count > 0 {
-		suffix = fmt.tprintf(" (%s)", strings.join(extras[:extra_count], " · ", context.temp_allocator))
-	}
-
-	is_knife := strings.equal_fold(p.weapon_type, "Knife") || strings.contains(p.weapon_name, "knife")
-	is_zeus := strings.contains(p.weapon_name, "taser")
-	kind: events.Kind
-	base: string
-	switch {
-	case count >= 2:
-		kind, base = events.multikill(count)
-	case is_knife:
-		kind, base = .Knife_Kill, "Knife Kill"
-	case is_zeus:
-		kind, base = .Zeus_Kill, "Zeus Kill"
-	case p.flashed > 100:
-		kind, base = .Blind_Kill, "Blind Kill"
-	case p.smoked > 80:
-		kind, base = .Smoke_Kill, "Smoke Kill"
-	case is_hs:
-		kind, base = .Headshot, "Headshot Kill"
-	case:
-		kind, base = .Kill, "Kill"
-	}
-	label := fmt.tprintf("%s%s", base, suffix)
+	kind, label := events.kill_label(count, extras[:extra_count])
 	id := emit_at(e, kind, label, d.chain_id, d.recent_kill_times[0], count)
 	if d.chain_id == "" {d.chain_id = strings.clone(id, d.allocator)}
 }
@@ -334,13 +307,7 @@ emit_at :: proc(e: ^Emitter, kind: events.Kind, label, id: string, timestamp_ms:
 	if id != "" {
 		event_id = strings.clone(id, e.allocator)
 	} else {
-		uid: uuid.Identifier
-		{
-			// The test runner installs a non-cryptographic generator, which uuid.generate_v4 refuses.
-			context.random_generator = crypto.random_generator()
-			uid = uuid.generate_v4()
-		}
-		event_id = uuid.to_string_allocated(uid, e.allocator)
+		event_id = events.new_id(e.allocator)
 	}
 	p := e.packet
 	append(

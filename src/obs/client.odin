@@ -5,7 +5,6 @@
 package obs
 
 import "base:runtime"
-import "core:crypto"
 import "core:crypto/sha2"
 import "core:encoding/base64"
 import "core:encoding/json"
@@ -14,6 +13,7 @@ import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:time"
+import "clipmos:fsx"
 import "clipmos:websocket"
 
 // What the app shows about OBS. The strings belong to the Client and stay valid until the next call
@@ -447,10 +447,8 @@ request :: proc(
 		return nil, fail(c, .Not_Connected, NOT_CONNECTED_TEXT)
 	}
 
-	// generate_v4 requires a cryptographic generator, which a caller's context need not have.
-	context.random_generator = crypto.random_generator()
 	id_buffer: [uuid.EXPECTED_LENGTH]u8
-	request_id := uuid.to_string_buffer(uuid.generate_v4(), id_buffer[:])
+	request_id := uuid.to_string_buffer(fsx.uuid_v4(), id_buffer[:])
 	b := strings.builder_make()
 	defer strings.builder_destroy(&b)
 	strings.write_string(&b, `{"op":6,"d":{"requestType":`)

@@ -15,13 +15,14 @@ Ensure_Outcome :: enum {
 }
 
 /*
-Makes sure the CS2 cfg folder found from Steam holds the current Clipmos cfg for `port`, writing it only
-when it is missing or stale (see ensure_cs2_cfg_in). Without a CS2 cfg folder the outcome is .No_Cs2 with
-an empty message. `message` is allocated with `allocator` when non-empty; delete it either way.
+Installs the CS2 cfg found from Steam, overwriting when forced and otherwise only when missing or stale.
+Without CS2, the outcome is .No_Cs2; forced installs also report NO_CFG_DIR_MESSAGE.
+`message` is allocated with `allocator` when non-empty; delete it either way.
 */
 @(require_results)
-ensure_cs2_cfg :: proc(
+install_cs2_cfg :: proc(
 	port: int,
+	force: bool,
 	allocator := context.allocator,
 ) -> (
 	outcome: Ensure_Outcome,
@@ -29,7 +30,13 @@ ensure_cs2_cfg :: proc(
 ) {
 	roots := steam.roots(context.temp_allocator)
 	dir, found := find_cs2_cfg_dir(roots[:], context.temp_allocator)
-	if !found {return .No_Cs2, ""}
+	if !found {
+		return .No_Cs2, strings.clone(NO_CFG_DIR_MESSAGE, allocator) if force else ""
+	}
+	if force {
+		text, ok := install_cs2_cfg_into(dir, port, allocator)
+		return ok ? .Installed : .Failed, text
+	}
 	return ensure_cs2_cfg_in(dir, port, allocator)
 }
 

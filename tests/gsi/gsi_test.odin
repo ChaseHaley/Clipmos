@@ -53,7 +53,7 @@ SHOT_TEMPLATE :: `{"provider":{"steamid":"76561198000000001"},` +
 	`"map":{"mode":"@mode@","name":"@map@","phase":"@map_phase@","round":0},` +
 	`"round":{"phase":"@phase@"@round_extra@},` +
 	`"player":{"steamid":"@steamid@","team":"CT","activity":"@activity@",` +
-	`"state":{"health":@health@,"flashed":@flashed@,"smoked":0,"round_kills":@kills@,` +
+	`"state":{"health":@health@,"flashed":@flashed@,"smoked":@smoked@,"round_kills":@kills@,` +
 	`"round_killhs":@killhs@,"round_totaldmg":@dmg@,"equip_value":@equip@},` +
 	`"match_stats":{"kills":0,"deaths":@deaths@,"mvps":@mvps@},` +
 	`"weapons":{"weapon_0":{"name":"weapon_knife","type":"Knife","state":"holstered"},` +
@@ -63,7 +63,7 @@ SHOT_TEMPLATE :: `{"provider":{"steamid":"76561198000000001"},` +
 Shot :: struct {
 	mode, map_name, map_phase, phase, round_extra: string,
 	steamid, activity, weapon, weapon_type:       string,
-	health, flashed, kills, killhs, dmg, equip:   int,
+	health, flashed, smoked, kills, killhs, dmg, equip: int,
 	deaths, mvps:                                  int,
 }
 
@@ -96,6 +96,7 @@ shot_json :: proc(s: Shot) -> string {
 		"@weapon_type@", s.weapon_type,
 		"@health@", fmt.tprint(s.health),
 		"@flashed@", fmt.tprint(s.flashed),
+		"@smoked@", fmt.tprint(s.smoked),
 		"@kills@", fmt.tprint(s.kills),
 		"@killhs@", fmt.tprint(s.killhs),
 		"@dmg@", fmt.tprint(s.dmg),
@@ -269,31 +270,34 @@ eco_blind_variant :: proc(t: ^testing.T) {
 @(test)
 weapon_tags :: proc(t: ^testing.T) {
 	Case :: struct {
-		name, type: string,
-		is_hs:      bool,
-		tag:        string,
+		name, type:  string,
+		is_hs:       bool,
+		tag:         string,
+		includes_hs: bool,
 	}
 	cases := [?]Case {
-		{"weapon_knife", "Knife", false, "Knife"},
-		{"weapon_bayonet", "", false, "Knife"},
-		{"weapon_knife_karambit", "", false, "Knife"},
-		{"weapon_anything", "KNIFE", false, "Knife"},
-		{"weapon_taser", "Taser", false, "Zeus"},
-		{"weapon_hegrenade", "Grenade", false, "Nade"},
-		{"weapon_molotov", "grenade", false, "Nade"},
-		{"weapon_awp", "SniperRifle", true, "AWP"},
-		{"weapon_ssg08", "SniperRifle", false, "Scout"},
-		{"weapon_deagle", "Pistol", true, "Juan Deag"},
-		{"weapon_deagle", "Pistol", false, "Deagle"},
-		{"weapon_revolver", "Pistol", false, "R8"},
-		{"weapon_ak47", "Rifle", true, ""},
-		{"WEAPON_AWP", "SniperRifle", false, ""},
-		{"", "", false, ""},
+		{"weapon_knife", "Knife", false, "Knife", false},
+		{"weapon_bayonet", "", false, "Knife", false},
+		{"weapon_knife_karambit", "", false, "Knife", false},
+		{"weapon_anything", "KNIFE", false, "Knife", false},
+		{"weapon_taser", "Taser", false, "Zeus", false},
+		{"weapon_hegrenade", "Grenade", false, "Nade", false},
+		{"weapon_molotov", "grenade", false, "Nade", false},
+		{"weapon_awp", "SniperRifle", true, "AWP", false},
+		{"weapon_ssg08", "SniperRifle", false, "Scout", false},
+		{"weapon_deagle", "Pistol", true, "Juan Deag", true},
+		{"weapon_deagle", "Pistol", false, "Deagle", false},
+		{"weapon_revolver", "Pistol", false, "R8", false},
+		{"weapon_ak47", "Rifle", true, "", false},
+		{"WEAPON_AWP", "SniperRifle", false, "", false},
+		{"", "", false, "", false},
 	}
 	for c in cases {
+		tag, includes_hs := gsi.pretty_weapon_tag(c.name, c.type, c.is_hs)
+		testing.expect_value(t, includes_hs, c.includes_hs)
 		testing.expectf(
 			t,
-			gsi.pretty_weapon_tag(c.name, c.type, c.is_hs) == c.tag,
+			tag == c.tag,
 			"pretty_weapon_tag(%q, %q, %v) should be %q",
 			c.name,
 			c.type,
@@ -412,6 +416,38 @@ single_kill_priority :: proc(t: ^testing.T) {
 	shot.kills = 2
 	shot.weapon, shot.weapon_type = "weapon_taser", "Taser"
 	expect_events(t, feed(t, &d, shot_json(shot), 12_000), {{.Zeus_Kill, "Zeus Kill (Zeus)"}})
+}
+
+@(test)
+single_kill_tags_and_thresholds :: proc(t: ^testing.T) {
+	Case :: struct {
+		weapon, type:    string,
+		flashed, smoked: int,
+		hs:             bool,
+		want:           Want,
+	}
+	cases := [?]Case {
+		{"weapon_bayonet", "", 200, 100, true,
+			{.Knife_Kill, "Knife Kill (Knife · HS · Blind · Smoke)"}},
+		{"weapon_taser", "Taser", 200, 100, true,
+			{.Zeus_Kill, "Zeus Kill (Zeus · HS · Blind · Smoke)"}},
+		{"weapon_ak47", "Rifle", 101, 81, true,
+			{.Blind_Kill, "Blind Kill (HS · Blind · Smoke)"}},
+		{"weapon_ak47", "Rifle", 100, 81, true,
+			{.Smoke_Kill, "Smoke Kill (HS · Smoke)"}},
+		{"weapon_ak47", "Rifle", 100, 80, true, {.Headshot, "Headshot Kill (HS)"}},
+		{"weapon_ak47", "Rifle", 100, 80, false, {.Kill, "Kill"}},
+	}
+	for c in cases {
+		d: gsi.Detector
+		shot := start_round(t, &d, P2)
+		shot.weapon, shot.weapon_type = c.weapon, c.type
+		shot.flashed, shot.smoked = c.flashed, c.smoked
+		shot.kills = 1
+		if c.hs {shot.killhs = 1}
+		expect_events(t, feed(t, &d, shot_json(shot), 10_000), {c.want})
+		gsi.detector_destroy(&d)
+	}
 }
 
 @(test)

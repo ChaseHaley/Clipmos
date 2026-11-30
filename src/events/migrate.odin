@@ -1,7 +1,6 @@
 package events
 
 import "base:runtime"
-import "core:fmt"
 import "core:slice"
 import "core:strings"
 
@@ -94,17 +93,7 @@ old_chain_close :: proc(s: ^Store, chain: ^Old_Kill_Chain, drop: []bool) {
 	}
 	// The newest event's tags describe the chain's last kill, as the detector's label does.
 	extras := old_label_extras(s.events[chain.members[len(chain.members) - 1]].label, chain.kills)
-	kind: Kind
-	base: string
-	if chain.kills >= 2 {
-		kind, base = multikill(chain.kills)
-	} else {
-		kind, base = single_kill_from_tags(extras)
-	}
-	label := base
-	if len(extras) > 0 {
-		label = fmt.tprintf("%s (%s)", base, strings.join(extras, " · ", context.temp_allocator))
-	}
+	kind, label := kill_label(chain.kills, extras)
 	allocator := store_allocator(s)
 	delete(first.label, allocator)
 	first.label = strings.clone(label, allocator)
@@ -128,8 +117,8 @@ old_label_extras :: proc(label: string, kills: int) -> []string {
 	return extras[:]
 }
 
-// The single-kill kind and label base for a kill with these tags, in the detector's order.
-@(private = "file")
+// Single-kill priority, shared by live detection and migration of persisted tags.
+@(private)
 single_kill_from_tags :: proc(extras: []string) -> (Kind, string) {
 	switch {
 	case slice.contains(extras, "Knife"):

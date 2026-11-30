@@ -3,10 +3,10 @@
 // them. Everything here is pure data and file I/O; the store is owned by the UI thread.
 package events
 
-import "core:crypto"
 import "core:encoding/uuid"
 import "core:fmt"
 import "core:strings"
+import "clipmos:fsx"
 
 // What happened. The order is the persistence and filter order only; KIND_INFO holds the JSON names.
 Kind :: enum {
@@ -168,6 +168,19 @@ multikill :: proc(count: int) -> (kind: Kind, label: string) {
 	return
 }
 
+// The label is temp-allocated; tag order is preserved, while single-kill kind priority is fixed.
+kill_label :: proc(count: int, extras: []string) -> (kind: Kind, label: string) {
+	if count >= 2 {
+		kind, label = multikill(count)
+	} else {
+		kind, label = single_kill_from_tags(extras)
+	}
+	if len(extras) > 0 {
+		label = fmt.tprintf("%s (%s)", label, strings.join(extras, " · ", context.temp_allocator))
+	}
+	return
+}
+
 // The groups of events the filter shows or hides, on the timeline and in the Events list alike.
 Category :: enum {
 	Multikills,
@@ -228,11 +241,8 @@ jump_hidden :: proc(hidden, skipped: Hidden) -> Hidden {
 	return hidden if both == HIDE_ALL else both
 }
 
-// The bytes come from the system entropy source: uuid.generate_v4 requires a cryptographic generator, and
-// the context's generator need not be one (the test runner installs a non-cryptographic one).
 new_id :: proc(allocator := context.allocator) -> string {
-	context.random_generator = crypto.random_generator()
-	return uuid.to_string_allocated(uuid.generate_v4(), allocator)
+	return uuid.to_string_allocated(fsx.uuid_v4(), allocator)
 }
 
 event_clone :: proc(e: Event, allocator := context.allocator) -> Event {

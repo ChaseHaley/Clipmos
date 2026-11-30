@@ -118,8 +118,7 @@ nothing.
 */
 measure :: proc(req: Request) -> (secs, bytes: f64) {
 	for part in req.parts {
-		for &segment in req.segments {
-			span := buffer.span_of(&segment, part.start_ms, part.end_ms) or_continue
+		for span in buffer.spans(req.segments, part.start_ms, part.end_ms, context.temp_allocator) {
 			secs += span.length_secs / part.speed
 			bytes += span.bytes / part.speed
 		}
