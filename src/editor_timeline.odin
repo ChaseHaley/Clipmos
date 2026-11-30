@@ -335,6 +335,7 @@ editor_view_update :: proc(a: ^App, width: f32) {
 	timeline.view_follow(&tl.view, tl.scale, a.editor.out_secs, following)
 }
 
+@(private = "file")
 editor_x :: proc(tl: ^Editor_Timeline, lanes: Rect, secs: f64) -> f32 {
 	return lanes.x + timeline.view_x(tl.view, tl.scale, lanes.width, secs)
 }
@@ -343,6 +344,7 @@ editor_secs_at :: proc(tl: ^Editor_Timeline, lanes: Rect, x: f32) -> f64 {
 	return timeline.view_sec(tl.view, tl.scale, lanes.width, x - lanes.x)
 }
 
+@(private = "file")
 editor_px_per_sec :: proc(tl: ^Editor_Timeline) -> f64 {
 	return timeline.view_px_per_sec(tl.view, tl.scale, tl.lanes.width)
 }
