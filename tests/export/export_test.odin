@@ -252,55 +252,91 @@ expect_saved :: proc(t: ^testing.T, r: export.Result, what: string, loc := #call
 	return testing.expectf(t, r.failure == .None, "%s failed: %v %s", what, r.failure, r.detail, loc = loc)
 }
 
+// An export is saved as "<YYYYMMDD_HHMMSS>_<title>.mp4", its title cut down to [A-Za-z0-9_-] with "_" for
+// every other character, or the fallback when nothing is left.
 @(test)
-safe_title_maps_and_trims :: proc(t: ^testing.T) {
-	Vector :: struct {
-		title, fallback, want: string,
-	}
-	vectors := []Vector {
-		{"My Clip!", "clip", "My_Clip"},
-		{"a-b_c9", "clip", "a-b_c9"},
-		{"__a  b__", "clip", "a__b"},
-		{"héllo", "clip", "h_llo"},
-		{"ace 日本", "clip", "ace"},
-		{"日本", "montage", "montage"},
-		{"   ", "clip", "clip"},
-		{"", "montage", "montage"},
-		{"_-_", "clip", "-"},
-	}
-	for v in vectors {
-		got := export.safe_title(v.title, v.fallback, context.temp_allocator)
-		testing.expectf(t, got == v.want, "safe_title(%q): got %q, want %q", v.title, got, v.want)
-	}
-}
-
-@(test)
-unique_output_path_adds_suffixes_on_collision :: proc(t: ^testing.T) {
+export_file_is_named_after_its_title :: proc(t: ^testing.T) {
 	dir, made := make_temp(t)
 	if !made {return}
 	defer os.remove_all(dir)
-	now := time.now()
-
-	first := export.unique_output_path(dir, "kill", now, context.temp_allocator)
-	name := first[len(dir) + 1:]
-	if !testing.expectf(t, len(name) == len("YYYYMMDD_HHMMSS_kill.mp4"), "name %q", name) {return}
-	testing.expect(t, strings.has_prefix(first, dir), "the path is in the clips folder")
-	for c, i in name[:15] {
-		if i == 8 {
-			testing.expectf(t, c == '_', "name %q", name)
-		} else {
-			testing.expectf(t, c >= '0' && c <= '9', "name %q", name)
+	segments, generated := make_segments(t, dir)
+	if !generated {return}
+	clips := join(dir, "clips")
+	Vector :: struct {
+		title, want: string,
+	}
+	vectors := []Vector {
+		{"My Clip!", "My_Clip"},
+		{"a-b_c9", "a-b_c9"},
+		{"__a  b__", "a__b"},
+		{"héllo", "h_llo"},
+		{"ace 日本", "ace"},
+		{"日本", "montage"},
+		{"   ", "montage"},
+		{"_-_", "-"},
+	}
+	part := []export.Part{{BASE_MS, BASE_MS + 500, 1, false, 1}}
+	for v, n in vectors {
+		// A folder each, so two titles that give the same name in the same second do not collide.
+		r := run_export(request(segments, part, v.title, join(clips, fmt.tprint(n))), {}, nil, nil, nil)
+		defer export.result_destroy(&r)
+		if !expect_saved(t, r, v.title) {continue}
+		name := r.saved.filename
+		if !testing.expectf(t, len(name) > 15, "%q saved as %q", v.title, name) {continue}
+		testing.expectf(t, name[15:] == fmt.tprintf("_%s.mp4", v.want), "%q saved as %q", v.title, name)
+		for c, i in name[:15] {
+			testing.expectf(t, c == '_' if i == 8 else c >= '0' && c <= '9', "%q has no stamp", name)
 		}
 	}
-	testing.expect(t, strings.has_suffix(name, "_kill.mp4"), "the title follows the stamp")
+	r := run_export(clip(segments, BASE_MS, BASE_MS + 500, clips), {}, nil, nil, nil)
+	defer export.result_destroy(&r)
+	if expect_saved(t, r, "the clip") {
+		testing.expectf(t, strings.has_suffix(r.saved.filename, "_clip.mp4"), "clip saved as %q", r.saved.filename)
+	}
+}
 
-	stem := first[:len(first) - len(".mp4")]
-	testing.expect(t, os.write_entire_file(first, "x") == nil)
-	second := export.unique_output_path(dir, "kill", now, context.temp_allocator)
-	testing.expect_value(t, second, strings.concatenate({stem, "_2.mp4"}, context.temp_allocator))
-	testing.expect(t, os.write_entire_file(second, "x") == nil)
-	third := export.unique_output_path(dir, "kill", now, context.temp_allocator)
-	testing.expect_value(t, third, strings.concatenate({stem, "_3.mp4"}, context.temp_allocator))
+// An export whose name is taken, as by another in the same second, gets "_2" and leaves the other file alone.
+@(test)
+export_never_overwrites_a_file :: proc(t: ^testing.T) {
+	dir, made := make_temp(t)
+	if !made {return}
+	defer os.remove_all(dir)
+	segments, generated := make_segments(t, dir)
+	if !generated {return}
+	clips := join(dir, "clips")
+	req := request(segments, {{BASE_MS, BASE_MS + 500, 1, false, 1}}, "kill", clips)
+	first := run_export(req, {}, nil, nil, nil)
+	defer export.result_destroy(&first)
+	if !expect_saved(t, first, "the first export") {return}
+
+	// The names the next export could take in the coming seconds are taken too.
+	stamp := first.saved.filename[:min(15, len(first.saved.filename))]
+	if !testing.expectf(t, len(stamp) == 15, "first export %q", first.saved.filename) {return}
+	digits :: proc(s: string) -> int {
+		n, _ := strconv.parse_int(s)
+		return n
+	}
+	start, ok := time.components_to_time(
+		digits(stamp[0:4]), digits(stamp[4:6]), digits(stamp[6:8]),
+		digits(stamp[9:11]), digits(stamp[11:13]), digits(stamp[13:15]),
+	)
+	if !testing.expectf(t, ok, "stamp %q", stamp) {return}
+	for k in 1 ..< 30 {
+		at := time.time_add(start, time.Duration(k) * time.Second)
+		year, month, day := time.date(at)
+		hour, minute, second := time.clock(at)
+		name := fmt.tprintf("%04d%02d%02d_%02d%02d%02d_kill.mp4", year, int(month), day, hour, minute, second)
+		testing.expect(t, os.write_entire_file(join(clips, name), "taken") == nil)
+	}
+
+	second := run_export(req, {}, nil, nil, nil)
+	defer export.result_destroy(&second)
+	if !expect_saved(t, second, "the second export") {return}
+	name := second.saved.filename
+	testing.expectf(t, strings.has_suffix(name, "_kill_2.mp4"), "the second export is %q", name)
+	info, err := os.stat(first.saved.path, context.temp_allocator)
+	testing.expect(t, err == nil && info.size == first.saved.size, "the first export was overwritten")
+	testing.expect_value(t, file_count(t, clips), 31)
 }
 
 // What an export is expected to come to: the footage's at Original, less at a smaller compression, at most

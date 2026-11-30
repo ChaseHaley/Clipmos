@@ -373,6 +373,8 @@ service_auto_records_splits_and_honours_manual_stop :: proc(t: ^testing.T) {
 		split_every = 400 * time.Millisecond,
 		prune_every = 200 * time.Millisecond,
 	}
+	// Taken before the service can start recording, so the time to the split is never undercounted.
+	started := time.tick_now()
 	if !rig_start(t, &r, options) {
 		rig_stop(t, &r)
 		return
@@ -380,7 +382,6 @@ service_auto_records_splits_and_honours_manual_stop :: proc(t: ^testing.T) {
 	defer rig_stop(t, &r)
 
 	if !testing.expect(t, wait_until(t, &r, is_recording), "the auto-recorder never started OBS") {return}
-	recording_seen := time.tick_now()
 	{
 		log := fake_obs.request_log(&r.fake, context.allocator)
 		defer fake_obs.log_destroy(log, context.allocator)
@@ -393,9 +394,9 @@ service_auto_records_splits_and_honours_manual_stop :: proc(t: ^testing.T) {
 	}
 
 	if !testing.expect(t, wait_until(t, &r, has_split), "the split timer never split the recording") {return}
-	// The split waits for the interval of observed recording, minus at most one tick of slack.
-	since := time.tick_since(recording_seen)
-	testing.expectf(t, since >= 250 * time.Millisecond, "the split came after only %v", since)
+	// The split waits for split_every of observed recording, minus at most one tick of slack.
+	since := time.tick_since(started)
+	testing.expectf(t, since >= 350 * time.Millisecond, "the split came after only %v", since)
 
 	testing.expect(t, wait_until(t, &r, saw_recording_snapshot), "no snapshot showed the auto recording")
 

@@ -55,31 +55,54 @@ names_in :: proc(t: ^testing.T, dir: string) -> []string {
 	return names[:]
 }
 
-// The test run puts the pinned ffmpeg beside the test executable, so the bundled-ffmpeg arguments are
-// expected there; a run without it expects yt-dlp to find ffmpeg on PATH.
+// Whether `want` appears in argv as consecutive arguments.
+@(private = "file")
+has_args :: proc(argv, want: []string) -> bool {
+	outer: for start in 0 ..= len(argv) - len(want) {
+		for arg, i in want {
+			if argv[start + i] != arg {continue outer}
+		}
+		return true
+	}
+	return false
+}
+
+// The parts of yt-dlp's command line the import relies on, whatever their order: the resolved yt-dlp, one
+// MP3, one progress line per update for parse_progress, the bundled ffmpeg's folder when there is one, the URL
+// last, and an output name that claim_download takes once yt-dlp has filled in the title and extension.
 @(test)
-youtube_argv_is_exact :: proc(t: ^testing.T) {
+youtube_argv_downloads_a_file_claim_download_takes :: proc(t: ^testing.T) {
+	cache := make_dir(t)
+	defer remove_dir(cache)
 	tools: process.Tools
 	process.tools_init(&tools, "")
 	defer process.tools_destroy(&tools)
-	argv := audiolib.youtube_argv(&tools, `C:\cache\audio_cache`, "https://youtu.be/abc", ID)
+	url :: "https://youtu.be/abc"
+	argv := audiolib.youtube_argv(&tools, cache, url, ID)
 	defer audiolib.argv_destroy(argv)
-	expected := make([dynamic]string, context.temp_allocator)
-	append(
-		&expected,
-		process.tool_path(&tools, .Yt_Dlp, context.temp_allocator),
-		"-x",
-		"--audio-format",
-		"mp3",
-		"--no-playlist",
-		"--restrict-filenames",
-		"--newline",
-	)
+	if !testing.expect(t, len(argv) > 2) {return}
+
+	testing.expect_value(t, argv[0], process.tool_path(&tools, .Yt_Dlp, context.temp_allocator))
+	testing.expect_value(t, argv[len(argv) - 1], url)
+	for want in ([][]string{{"-x", "--audio-format", "mp3"}, {"--no-playlist"}, {"--newline"}}) {
+		testing.expectf(t, has_args(argv, want), "%v lacks %v", argv, want)
+	}
 	ffmpeg := process.tool_path(&tools, .Ffmpeg, context.temp_allocator)
-	if strings.contains_any(ffmpeg, `\/`) {append(&expected, "--ffmpeg-location", os.dir(ffmpeg))}
-	append(&expected, "-o", `C:\cache\audio_cache\` + ID + "_%(title).60B.%(ext)s", "https://youtu.be/abc")
-	if !testing.expect_value(t, len(argv), len(expected)) {return}
-	for arg, i in expected {testing.expect_value(t, argv[i], arg)}
+	if strings.contains_any(ffmpeg, `\/`) {
+		testing.expectf(t, has_args(argv, {"--ffmpeg-location", os.dir(ffmpeg)}), "%v lacks ffmpeg's folder",
+			argv)
+	}
+
+	template := ""
+	for arg, i in argv[:len(argv) - 1] {
+		if arg == "-o" {template = argv[i + 1]}
+	}
+	titled, _ := strings.replace_all(template, "%(title).60B", "My_Song", context.temp_allocator)
+	written, _ := strings.replace_all(titled, "%(ext)s", "mp3", context.temp_allocator)
+	write_file(t, written, "audio")
+	item, ok := audiolib.claim_download(cache, ID)
+	defer audiolib.item_destroy(item)
+	testing.expectf(t, ok && item.filename == "My_Song.mp3", "-o %q: claimed %v", template, item)
 }
 
 @(test)

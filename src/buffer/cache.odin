@@ -165,12 +165,14 @@ cache_destroy :: proc(c: ^Probe_Cache) {
 What the cache knows about `filename` while it still has this size and modified time; a duration of 0 for
 a remembered failed probe. `ok` is false when the cache knows nothing about the file as it is now.
 */
+@(private)
 cache_get :: proc(c: ^Probe_Cache, filename: string, size, modified_ms: i64) -> (info: Media_Info, ok: bool) {
 	entry, found := c.entries[filename]
 	if !found || entry.size != size || entry.modified_ms != modified_ms {return {}, false}
 	return entry.info, true
 }
 
+@(private)
 cache_put :: proc(c: ^Probe_Cache, filename: string, size, modified_ms: i64, info: Media_Info) {
 	cache_store(c, filename, {size = size, modified_ms = modified_ms, info = info})
 	c.changed = true

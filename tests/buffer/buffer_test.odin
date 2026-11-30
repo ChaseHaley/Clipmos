@@ -148,6 +148,28 @@ make_media :: proc(t: ^testing.T, dir, name: string, created_ms, modified_ms: i6
 	return set_times(t, path, created_ms, modified_ms)
 }
 
+// The bytes of a MEDIA_SECS-long MP4, made in a folder of its own under `dir`, which scans of `dir` skip.
+// Temp-allocated.
+@(private = "file")
+media_bytes :: proc(t: ^testing.T, dir: string) -> (data: []u8, ok: bool) {
+	side := path_in(dir, "media")
+	if !testing.expect(t, os.make_directory(side) == nil, "could not make a folder") {return nil, false}
+	make_media(t, side, "m.mp4", T, T) or_return
+	read_err: os.Error
+	data, read_err = os.read_entire_file(path_in(side, "m.mp4"), context.temp_allocator)
+	return data, testing.expectf(t, read_err == nil, "could not read the media: %v", read_err)
+}
+
+// Writes `data` as `name` in `dir` with the given times. Given the size and times a file was probed at, the
+// probe cache takes it for that file, whatever it now holds.
+@(private = "file")
+write_bytes :: proc(t: ^testing.T, dir, name: string, data: []u8, created_ms, modified_ms: i64) -> bool {
+	path := path_in(dir, name)
+	err := os.write_entire_file(path, data)
+	if !testing.expectf(t, err == nil, "could not write %s: %v", path, err) {return false}
+	return set_times(t, path, created_ms, modified_ms)
+}
+
 @(private = "file")
 expect_near :: proc(t: ^testing.T, got, want, tolerance: f64, loc := #caller_location) -> bool {
 	return testing.expectf(t, abs(got - want) <= tolerance, "got %v, want %v", got, want, loc = loc)
@@ -229,31 +251,37 @@ scan_of_an_empty_folder_creates_it :: proc(t: ^testing.T) {
 	testing.expect(t, os.is_directory(dir), "the buffer folder was not created")
 }
 
+// A failed probe is remembered while the file keeps its size and modified time, and the scan times the file
+// by its file times meanwhile; a changed file is probed again.
 @(test)
 failed_probes_are_cached_until_the_file_changes :: proc(t: ^testing.T) {
 	f, ok := fixture_make(t)
 	if !ok {return}
 	defer fixture_destroy(&f)
-	if !write_plain(t, f.dir, "broken.mp4", 2048, T, T + 3000) {return}
+	media, made := media_bytes(t, f.dir)
+	if !made || !write_plain(t, f.dir, "broken.mp4", len(media), T, T + 3000) {return}
 
 	summary := buffer.scan(f.dir, &f.cache, false, T + 100_000)
 	buffer.summary_destroy(&summary)
-	info, cached := buffer.cache_get(&f.cache, "broken.mp4", 2048, T + 3000)
-	testing.expect(t, cached, "the failed probe was not cached")
-	testing.expect_value(t, info.duration_secs, 0)
-	testing.expect(t, cache_saves(&f), "a new entry is saved")
+	testing.expect(t, cache_saves(&f), "the failed probe was not cached")
+
+	// Playable now, but with the size and time of the failed probe: still timed by its file times.
+	if !write_bytes(t, f.dir, "broken.mp4", media, T, T + 3000) {return}
+	summary = buffer.scan(f.dir, &f.cache, false, T + 100_000)
+	if testing.expect_value(t, len(summary.segments), 1) {
+		testing.expect_value(t, summary.segments[0].duration_secs, 3.0)
+	}
+	buffer.summary_destroy(&summary)
+	testing.expect(t, !cache_saves(&f), "a remembered failure was probed again")
 
 	// The same name with another modified time is a different file to the cache.
 	if !set_times(t, path_in(f.dir, "broken.mp4"), T, T + 4000) {return}
-	_, cached = buffer.cache_get(&f.cache, "broken.mp4", 2048, T + 4000)
-	testing.expect(t, !cached, "a changed file must not hit the old entry")
 	summary = buffer.scan(f.dir, &f.cache, false, T + 100_000)
 	defer buffer.summary_destroy(&summary)
 	if testing.expect_value(t, len(summary.segments), 1) {
-		testing.expect_value(t, summary.segments[0].duration_secs, 4.0)
+		expect_near(t, summary.segments[0].duration_secs, MEDIA_SECS, 0.2)
 	}
-	_, cached = buffer.cache_get(&f.cache, "broken.mp4", 2048, T + 4000)
-	testing.expect(t, cached, "the changed file was not probed and cached")
+	testing.expect(t, cache_saves(&f), "the changed file's probe was not cached")
 }
 
 // The recorder's first snapshot must not wait for ffprobe: a file the cache lacks takes its file times.
@@ -265,13 +293,17 @@ a_scan_without_probing_leaves_misses_to_the_next_scan :: proc(t: ^testing.T) {
 	if !make_media(t, f.dir, "clip.mp4", T, T + 9000) {return}
 
 	summary := buffer.scan(f.dir, &f.cache, false, T + 100_000, probe = false)
-	defer buffer.summary_destroy(&summary)
 	if testing.expect_value(t, len(summary.segments), 1) {
 		testing.expect_value(t, summary.segments[0].duration_secs, 9.0)
 	}
-	_, cached := buffer.cache_get(&f.cache, "clip.mp4", summary.segments[0].size, T + 9000)
-	testing.expect(t, !cached, "a scan without probing must not probe")
+	buffer.summary_destroy(&summary)
 	testing.expect(t, !cache_saves(&f), "a scan without probing must not change the cache")
+
+	summary = buffer.scan(f.dir, &f.cache, false, T + 100_000)
+	defer buffer.summary_destroy(&summary)
+	if testing.expect_value(t, len(summary.segments), 1) {
+		expect_near(t, summary.segments[0].duration_secs, MEDIA_SECS, 0.2)
+	}
 }
 
 @(test)
@@ -288,19 +320,18 @@ finished_segments_are_probed_once :: proc(t: ^testing.T) {
 	}
 	segment := summary.segments[0]
 	expect_near(t, segment.duration_secs, MEDIA_SECS, 0.2)
-	info, cached := buffer.cache_get(&f.cache, "clip.mp4", segment.size, segment.modified_ms)
-	testing.expect(t, cached, "the probe was not cached")
-	testing.expect_value(t, info.duration_secs, segment.duration_secs)
 	testing.expect(t, segment.streams.known && segment.streams.has_audio, "the scan did not read the streams")
+	size := segment.size
 	buffer.summary_destroy(&summary)
 
-	// A planted duration proves the next scan reads the cache instead of running ffprobe again.
-	buffer.cache_put(&f.cache, "clip.mp4", segment.size, segment.modified_ms, {duration_secs = 42})
+	// Zeros ffprobe rejects, with the probed size and time: the next scan answers from the cache.
+	if !write_plain(t, f.dir, "clip.mp4", int(size), T, T + 9000) {return}
 	summary = buffer.scan(f.dir, &f.cache, false, T + 100_000)
 	defer buffer.summary_destroy(&summary)
 	if testing.expect_value(t, len(summary.segments), 1) {
-		testing.expect_value(t, summary.segments[0].duration_secs, 42.0)
-		testing.expect_value(t, summary.segments[0].end_ms, T + 42_000)
+		again := summary.segments[0]
+		expect_near(t, again.duration_secs, MEDIA_SECS, 0.2)
+		testing.expect(t, again.streams.known && again.streams.has_audio, "the cached streams were lost")
 	}
 }
 
@@ -332,9 +363,12 @@ the_active_segment_grows_with_the_wall_clock :: proc(t: ^testing.T) {
 	if !ok {return}
 	defer fixture_destroy(&f)
 	now := T + 100_000
-	ok = write_plain(t, f.dir, "old.mp4", 2048, T, T + 60_000)
-	ok = ok && make_media(t, f.dir, "live.mp4", now - 30_000, now - 1000)
-	if !ok {return}
+	// The finished segment is probed first, so what the cache holds after the scans below is theirs.
+	if !write_plain(t, f.dir, "old.mp4", 2048, T, T + 60_000) {return}
+	first := buffer.scan(f.dir, &f.cache, false, now)
+	buffer.summary_destroy(&first)
+	_ = cache_saves(&f)
+	if !make_media(t, f.dir, "live.mp4", now - 30_000, now - 1000) {return}
 
 	{
 		// Recording, and written a second ago: active, and 30 s long by the wall clock, not the 2 s on disk.
@@ -347,8 +381,7 @@ the_active_segment_grows_with_the_wall_clock :: proc(t: ^testing.T) {
 		testing.expect_value(t, live.duration_secs, 30.0)
 		testing.expect_value(t, live.end_ms, now)
 		testing.expect_value(t, summary.newest_ms, now)
-		_, cached := buffer.cache_get(&f.cache, "live.mp4", live.size, live.modified_ms)
-		testing.expect(t, !cached, "the active segment must not be cached")
+		testing.expect(t, !cache_saves(&f), "the active segment was probed")
 	}
 	{
 		// Half a second after creation the wall clock gives the 1 s minimum; the file is never probed.
@@ -597,56 +630,59 @@ list_clips_lists_videos_newest_first :: proc(t: ^testing.T) {
 	testing.expect_value(t, clips[2].created_ms, T)
 }
 
+// The cache file brings back each probe, failed ones included, without its file being probed again, and
+// leaves out files that were gone when it was saved. Saving writes only a cache that changed.
 @(test)
 probe_cache_round_trips_and_drops_vanished_files :: proc(t: ^testing.T) {
 	f, ok := fixture_make(t)
 	if !ok {return}
 	defer fixture_destroy(&f)
-	ok = write_plain(t, f.dir, "kept.mp4", 2048, T, T + 3000)
-	ok = ok && write_plain(t, f.dir, "probed.mp4", 2048, T + 10_000, T + 13_000)
+	media, made := media_bytes(t, f.dir)
+	if !made {return}
+	ok = write_plain(t, f.dir, "kept.mp4", len(media), T, T + 3000)
+	ok = ok && write_bytes(t, f.dir, "probed.mp4", media, T + 10_000, T + 13_000)
+	ok = ok && write_plain(t, f.dir, "gone.mp4", len(media), T + 20_000, T + 24_000)
 	if !ok {return}
-	// The scan caches failed probes of both files and remembers the folder.
 	summary := buffer.scan(f.dir, &f.cache, false, T + 100_000)
 	buffer.summary_destroy(&summary)
-	streams := buffer.Streams {
-		known     = true,
-		has_audio = true,
-		width     = 1920,
-		height    = 1080,
-		rate_num  = 60,
-		rate_den  = 1,
-	}
-	buffer.cache_put(&f.cache, "probed.mp4", 2048, T + 13_000, {duration_secs = 3.25, streams = streams})
-	buffer.cache_put(&f.cache, "gone.mp4", 4096, T, {duration_secs = 12.5})
+	testing.expect(t, os.remove(path_in(f.dir, "gone.mp4")) == nil, "could not remove gone.mp4")
 
 	cache_path := path_in(f.dir, "probe_cache.json")
 	buffer.cache_save(&f.cache, cache_path)
 	testing.expect(t, os.exists(cache_path), "the cache was not saved")
 	testing.expect(t, !os.exists(path_in(f.dir, "probe_cache.json.tmp")), "the temp file was left behind")
-	_, cached := buffer.cache_get(&f.cache, "gone.mp4", 4096, T)
-	testing.expect(t, !cached, "the entry of a vanished file was kept")
 
 	loaded: buffer.Probe_Cache
 	buffer.cache_init(&loaded, f.tools)
 	defer buffer.cache_destroy(&loaded)
 	buffer.cache_load(&loaded, cache_path)
-	info: buffer.Media_Info
-	info, cached = buffer.cache_get(&loaded, "kept.mp4", 2048, T + 3000)
-	testing.expect(t, cached && info.duration_secs == 0, "the failed probe did not round trip")
-	info, cached = buffer.cache_get(&loaded, "probed.mp4", 2048, T + 13_000)
-	testing.expect(t, cached && info.duration_secs == 3.25, "the duration did not round trip")
-	testing.expectf(t, info.streams == streams, "the streams came back as %v", info.streams)
-	_, cached = buffer.cache_get(&loaded, "gone.mp4", 4096, T)
-	testing.expect(t, !cached, "the vanished file came back")
 	loaded_path := path_in(f.dir, "loaded.json")
 	buffer.cache_save(&loaded, loaded_path)
 	testing.expect(t, !os.exists(loaded_path), "loading is not a change")
+
+	// The contents swapped at the same sizes and times, so a probe would give the other answers, and
+	// gone.mp4 back as media: its failed probe must not come back with it.
+	ok = write_bytes(t, f.dir, "kept.mp4", media, T, T + 3000)
+	ok = ok && write_plain(t, f.dir, "probed.mp4", len(media), T + 10_000, T + 13_000)
+	ok = ok && write_bytes(t, f.dir, "gone.mp4", media, T + 20_000, T + 24_000)
+	if !ok {return}
+	summary = buffer.scan(f.dir, &loaded, false, T + 100_000)
+	defer buffer.summary_destroy(&summary)
+	if !testing.expect_value(t, len(summary.segments), 3) {return}
+	kept, probed, gone := summary.segments[0], summary.segments[1], summary.segments[2]
+	testing.expectf(t, kept.duration_secs == 3, "the failed probe came back as %v s", kept.duration_secs)
+	expect_near(t, probed.duration_secs, MEDIA_SECS, 0.2)
+	s := probed.streams
+	testing.expectf(t, s.known && s.has_audio && s.width == 160 && s.rate_num == 15, "the streams: %v", s)
+	expect_near(t, gone.duration_secs, MEDIA_SECS, 0.2)
 
 	// Saving an unchanged cache writes nothing; a change is written again.
 	testing.expect(t, os.remove(cache_path) == nil, "could not remove the saved cache")
 	buffer.cache_save(&f.cache, cache_path)
 	testing.expect(t, !os.exists(cache_path), "an unchanged cache was saved")
-	buffer.cache_put(&f.cache, "kept.mp4", 2048, T + 3000, {duration_secs = 1.5})
+	if !set_times(t, path_in(f.dir, "kept.mp4"), T, T + 3500) {return}
+	rescan := buffer.scan(f.dir, &f.cache, false, T + 100_000)
+	buffer.summary_destroy(&rescan)
 	buffer.cache_save(&f.cache, cache_path)
 	testing.expect(t, os.exists(cache_path), "a changed cache was not saved")
 }
@@ -657,13 +693,22 @@ probe_cache_loads_durations_without_streams :: proc(t: ^testing.T) {
 	f, ok := fixture_make(t)
 	if !ok {return}
 	defer fixture_destroy(&f)
+	if !write_plain(t, f.dir, "a.mp4", 2048, T, T + 3000) {return}
 	old := path_in(f.dir, "old.json")
-	text := `[{"filename": "a.mp4", "size_bytes": 2048, "modified_ms": 5, "duration_secs": 7.5}]`
+	text := fmt.tprint(
+		`[{"filename": "a.mp4", "size_bytes": 2048, "modified_ms": `,
+		T + 3000,
+		`, "duration_secs": 7.5}]`,
+		sep = "",
+	)
 	if !testing.expect(t, os.write_entire_file(old, text) == nil, "could not write") {return}
 	buffer.cache_load(&f.cache, old)
-	info, cached := buffer.cache_get(&f.cache, "a.mp4", 2048, 5)
-	testing.expect(t, cached && info.duration_secs == 7.5, "the old duration was not loaded")
-	testing.expect(t, !info.streams.known, "an old entry knows no streams")
+	summary := buffer.scan(f.dir, &f.cache, false, T + 100_000)
+	defer buffer.summary_destroy(&summary)
+	if testing.expect_value(t, len(summary.segments), 1) {
+		testing.expect_value(t, summary.segments[0].duration_secs, 7.5)
+		testing.expect(t, !summary.segments[0].streams.known, "an old entry knows no streams")
+	}
 }
 
 @(test)

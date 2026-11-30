@@ -17,6 +17,7 @@ A title made safe for a file name: every character outside [A-Za-z0-9_-], non-AS
 spaces included, becomes one "_", then "_" is trimmed from both ends. An empty result gives
 `fallback` ("clip" or "montage"). Allocated with `allocator`.
 */
+@(private)
 safe_title :: proc(title, fallback: string, allocator := context.allocator) -> string {
 	count, first, last := 0, -1, -1
 	for r in title {
@@ -50,6 +51,7 @@ The path of a new export in `clips_dir`: "<YYYYMMDD_HHMMSS>_<safe>.mp4" with `no
 and "_2", "_3", ... before ".mp4" while a file of that name exists, so two exports in the same
 second never overwrite each other. Allocated with `allocator`.
 */
+@(private)
 unique_output_path :: proc(
 	clips_dir, safe: string,
 	now: time.Time,

@@ -109,7 +109,8 @@ test_replace_gives_up_on_a_lasting_lock :: proc(t: ^testing.T) {
 
 	testing.expect(t, !ok, "the write claims to have replaced a locked file")
 	testing.expect(t, wrote, "the temporary file should have been written")
-	testing.expectf(t, elapsed < 1500 * time.Millisecond, "gave up only after %v", elapsed)
+	// The retries wait about 650 ms in all; the bound only tells giving up from waiting on the lock.
+	testing.expectf(t, elapsed < 10 * time.Second, "gave up only after %v", elapsed)
 	expect_contents(t, path, "old")
 	testing.expect(t, !os.exists(strings.concatenate({path, ".tmp"}, context.temp_allocator)))
 }

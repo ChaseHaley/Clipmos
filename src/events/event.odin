@@ -115,6 +115,7 @@ Event :: struct {
 	kills:        int,
 }
 
+@(private)
 kind_from_name :: proc(name: string) -> (kind: Kind, ok: bool) {
 	for info, candidate in KIND_INFO {
 		if info.name == name {
@@ -124,6 +125,7 @@ kind_from_name :: proc(name: string) -> (kind: Kind, ok: bool) {
 	return {}, false
 }
 
+@(private)
 kind_name :: proc(k: Kind) -> string {
 	return KIND_INFO[k].name
 }

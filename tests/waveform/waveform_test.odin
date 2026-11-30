@@ -1,6 +1,5 @@
 package waveform_test
 
-import "core:log"
 import "core:os"
 import "core:slice"
 import "core:testing"
@@ -37,45 +36,65 @@ expect_columns :: proc(t: ^testing.T, got, want: []f32, loc := #caller_location)
 	}
 }
 
+@(private = "file")
+append_le :: proc(b: ^[dynamic]u8, value: int, size: int) {
+	for i in 0 ..< size {append(b, u8(value >> uint(8 * i)))}
+}
+
+// Writes `samples` as a mono 16-bit PCM WAV at waveform.SAMPLE_RATE, which ffmpeg decodes back to the same
+// samples.
+@(private = "file")
+write_wav :: proc(t: ^testing.T, path: string, samples: []i16) -> bool {
+	pcm := pcm_of(samples)
+	b := make([dynamic]u8, context.temp_allocator)
+	append(&b, "RIFF")
+	append_le(&b, 36 + len(pcm), 4)
+	append(&b, "WAVEfmt ")
+	append_le(&b, 16, 4)
+	// PCM, one channel, the rate, bytes per second, bytes per sample frame, bits per sample.
+	append_le(&b, 1, 2)
+	append_le(&b, 1, 2)
+	append_le(&b, waveform.SAMPLE_RATE, 4)
+	append_le(&b, 2 * waveform.SAMPLE_RATE, 4)
+	append_le(&b, 2, 2)
+	append_le(&b, 16, 2)
+	append(&b, "data")
+	append_le(&b, len(pcm), 4)
+	append(&b, ..pcm)
+	err := os.write_entire_file(path, b[:])
+	return testing.expectf(t, err == nil, "could not write %s: %v", path, err)
+}
+
+// Each 10 ms bucket is the loudest sample in it, of either sign, scaled to 0..255 and rounded; a trailing
+// partial bucket counts.
 @(test)
-extract_takes_the_loudest_sample_of_each_bucket :: proc(t: ^testing.T) {
+decode_takes_the_loudest_sample_of_each_bucket :: proc(t: ^testing.T) {
+	root, temp_error := os.make_directory_temp("", "clipmos-waveform-*", context.allocator)
+	if !testing.expect_value(t, temp_error, nil) {return}
+	defer delete(root)
+	defer {_ = os.remove_all(root)}
+	tools: process.Tools
+	process.tools_init(&tools, "")
+	defer process.tools_destroy(&tools)
+
 	samples := make([]i16, 2 * waveform.SAMPLES_PER_BUCKET + 3, context.temp_allocator)
 	samples[5] = 16384
 	samples[6] = -32768
 	samples[waveform.SAMPLES_PER_BUCKET + 10] = -100
 	samples[2 * waveform.SAMPLES_PER_BUCKET + 1] = 32767
-	pcm := pcm_of(samples)
-	// A trailing odd byte does not make a sample.
-	pcm_odd := make([]u8, len(pcm) + 1, context.temp_allocator)
-	copy(pcm_odd, pcm)
-	testing.expect_value(t, waveform.bucket_count(len(pcm_odd)), 3)
-	out := make([]u8, 3, context.temp_allocator)
-	waveform.extract(pcm_odd, out)
-	testing.expect_value(t, out[0], 255)
-	testing.expect_value(t, out[1], 1)
-	testing.expect_value(t, out[2], 255)
-}
+	path, _ := os.join_path({root, "peaks.wav"}, context.temp_allocator)
+	if !write_wav(t, path, samples) {return}
+	buckets, _, status := waveform.decode(&tools, path, 0, 0, nil)
+	defer delete(buckets)
+	testing.expect_value(t, status, waveform.Decode_Status.Ok)
+	testing.expectf(t, slice.equal(buckets, []u8{255, 1, 255}), "buckets %v", buckets)
 
-@(test)
-extract_of_silence_and_nothing :: proc(t: ^testing.T) {
-	testing.expect_value(t, waveform.bucket_count(0), 0)
-	testing.expect_value(t, waveform.bucket_count(1), 0)
-	testing.expect_value(t, waveform.bucket_count(2), 1)
-	out := make([]u8, 1, context.temp_allocator)
-	out[0] = 9
-	waveform.extract(pcm_of(make([]i16, 40, context.temp_allocator)), out)
-	testing.expect_value(t, out[0], 0)
-}
-
-@(test)
-peaks_make_keeps_complete_blocks_only :: proc(t: ^testing.T) {
-	buckets := make([]u8, 2 * waveform.BLOCK_BUCKETS + 10)
-	buckets[3] = 7
-	buckets[waveform.BLOCK_BUCKETS + 999] = 200
-	buckets[2 * waveform.BLOCK_BUCKETS + 5] = 99
-	peaks := waveform.peaks_make(buckets)
-	defer waveform.peaks_destroy(&peaks)
-	testing.expect(t, slice.equal(peaks.blocks, []u8{7, 200}))
+	silent, _ := os.join_path({root, "silent.wav"}, context.temp_allocator)
+	if !write_wav(t, silent, make([]i16, 40, context.temp_allocator)) {return}
+	quiet, _, quiet_status := waveform.decode(&tools, silent, 0, 0, nil)
+	defer delete(quiet)
+	testing.expect_value(t, quiet_status, waveform.Decode_Status.Ok)
+	testing.expect(t, slice.equal(quiet, []u8{0}), "silence is not one empty bucket")
 }
 
 @(test)
@@ -103,54 +122,62 @@ columns_fold_buckets_and_leave_the_rest :: proc(t: ^testing.T) {
 
 @(test)
 columns_narrower_than_a_bucket_take_its_value :: proc(t: ^testing.T) {
-	buckets := []u8{0, 255, 51}
+	peaks := waveform.peaks_make(slice.clone([]u8{0, 255, 51}))
+	defer waveform.peaks_destroy(&peaks)
 	out: [6]f32
-	slice.fill(out[:], 0)
 	// 0.03 s over 6 columns: two columns per bucket.
-	waveform.fold(out[:], 0, 0.03, 0, buckets, nil)
+	waveform.file_columns(out[:], 0, 0.03, peaks)
 	expect_columns(t, out[:], {0, 0, 1, 1, 0.2, 0.2})
 }
 
+// Columns spanning whole blocks of buckets and the partial block after them show the loudest bucket in them.
 @(test)
-columns_wider_than_blocks_read_the_block_peaks :: proc(t: ^testing.T) {
-	buckets := make([]u8, 3 * waveform.BLOCK_BUCKETS)
+columns_wider_than_blocks_show_their_loudest_bucket :: proc(t: ^testing.T) {
+	buckets := make([]u8, 3 * waveform.BLOCK_BUCKETS + 10)
+	buckets[3] = 153
 	buckets[waveform.BLOCK_BUCKETS + 17] = 255
 	buckets[2 * waveform.BLOCK_BUCKETS + 3] = 51
+	buckets[3 * waveform.BLOCK_BUCKETS + 5] = 102
 	peaks := waveform.peaks_make(buckets)
 	defer waveform.peaks_destroy(&peaks)
-	// The blocks carry the peaks, so a lie there shows: proof the whole blocks are not scanned.
-	peaks.blocks[0] = 102
 	out: [3]f32
 	waveform.file_columns(out[:], 0, 30, peaks)
-	expect_columns(t, out[:], {0.4, 1, 0.2})
-	// One column over all of it.
+	expect_columns(t, out[:], {0.6, 1, 0.2})
 	one: [1]f32
-	waveform.file_columns(one[:], 0, 30, peaks)
+	waveform.file_columns(one[:], 0, 30.1, peaks)
 	expect_columns(t, one[:], {1})
+	waveform.file_columns(one[:], 20, 30.1, peaks)
+	expect_columns(t, one[:], {0.4})
 }
 
+// Columns overlapping a footage file that is not analysed yet show -1; the rest keep their value.
 @(test)
-mark_unknown_covers_overlapping_columns :: proc(t: ^testing.T) {
+footage_not_analysed_marks_the_columns_it_overlaps :: proc(t: ^testing.T) {
+	f: waveform.Footage
+	defer waveform.footage_destroy(&f)
 	out: [4]f32
-	waveform.mark_unknown(out[:], 0, 4, 1.5, 2.2)
+	waveform.footage_mark_unknown(out[:], 0, 4, 1.5, 0.7, &f)
 	expect_columns(t, out[:], {0, -1, -1, 0})
-	slice.fill(out[:], 0)
-	waveform.mark_unknown(out[:], 0, 4, -10, 0.5)
-	waveform.mark_unknown(out[:], 0, 4, 3.9, 50)
+	out = {}
+	waveform.footage_mark_unknown(out[:], 0, 4, -10, 10.5, &f)
+	waveform.footage_mark_unknown(out[:], 0, 4, 3.9, 46.1, &f)
 	expect_columns(t, out[:], {-1, 0, 0, -1})
-	// An empty span marks nothing.
-	slice.fill(out[:], 0)
-	waveform.mark_unknown(out[:], 0, 4, 2, 2)
+	out = {}
+	waveform.footage_mark_unknown(out[:], 0, 4, 2, 0, &f)
 	expect_columns(t, out[:], {0, 0, 0, 0})
 }
 
 @(test)
-fold_ignores_empty_inputs :: proc(t: ^testing.T) {
+columns_of_nothing_stay_silent :: proc(t: ^testing.T) {
+	empty := waveform.peaks_make(nil)
+	defer waveform.peaks_destroy(&empty)
+	peaks := waveform.peaks_make(slice.clone([]u8{255}))
+	defer waveform.peaks_destroy(&peaks)
 	out: [2]f32
-	waveform.fold(out[:], 0, 1, 0, nil, nil)
-	waveform.fold(out[:], 1, 1, 0, []u8{255}, nil)
-	waveform.fold(nil, 0, 1, 0, []u8{255}, nil)
+	waveform.file_columns(out[:], 0, 1, empty)
+	waveform.file_columns(out[:], 1, 1, peaks)
 	expect_columns(t, out[:], {0, 0})
+	waveform.file_columns(nil, 0, 1, peaks)
 }
 
 @(test)
@@ -293,10 +320,6 @@ decode_reads_a_tone_through_ffmpeg :: proc(t: ^testing.T) {
 	result, err := process.run(argv, {}, context.allocator)
 	delete(result.stdout)
 	defer delete(result.stderr)
-	if err == .Not_Found {
-		log.info("ffmpeg is unavailable: the decode test is skipped")
-		return
-	}
 	if !testing.expectf(t, err == .None && result.exit_code == 0, "ffmpeg failed: %v %s", err, result.stderr) {
 		return
 	}

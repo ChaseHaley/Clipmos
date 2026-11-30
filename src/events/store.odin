@@ -177,6 +177,7 @@ store_destroy :: proc(s: ^Store) {
 // array (two-space indent, as the prototype's serde_json wrote) of objects with the keys id,
 // timestamp_ms, kind, label, game, map, mode, round, activity and, for kill events, kills, in that order.
 // Empty map, mode and activity and a round of -1 are written as null.
+@(private)
 store_to_json :: proc(events: []Event, allocator := context.allocator) -> string {
 	b := strings.builder_make(allocator)
 	if len(events) == 0 {
