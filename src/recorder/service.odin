@@ -221,8 +221,7 @@ service_start :: proc(
 	if s.options.scene_check_every <= 0 {s.options.scene_check_every = DEFAULT_SCENE_CHECK_EVERY}
 	s.cfg = settings_clone(settings, s.allocator)
 	s.cache_path = strings.clone(probe_cache_file)
-	s.kept = make([dynamic]buffer.Kept)
-	for k in kept {append(&s.kept, buffer.Kept{start_ms = k.start_ms, end_ms = k.end_ms})}
+	s.kept = kept_ranges(kept, s.allocator)
 	s.queue = make([dynamic]Command)
 	host.inbox_init(&s.inbox, waker)
 	buffer.cache_init(&s.cache, tools, s.allocator)
@@ -297,7 +296,7 @@ command_clone :: proc(cmd: Command, allocator: runtime.Allocator) -> Command {
 	case Cmd_Delete_Range:
 		return Cmd_Delete_Range{start_ms = v.start_ms, end_ms = v.end_ms, title = strings.clone(v.title, allocator)}
 	case Cmd_Set_Kept:
-		return Cmd_Set_Kept{kept = kept_ranges(v.kept, allocator)}
+		return Cmd_Set_Kept{kept = kept_ranges(v.kept, allocator)[:]}
 	}
 	return cmd
 }
@@ -326,8 +325,8 @@ settings_destroy :: proc(settings: ^Settings, allocator: runtime.Allocator) {
 }
 
 @(private)
-kept_ranges :: proc(kept: []buffer.Kept, allocator: runtime.Allocator) -> []buffer.Kept {
-	ranges := make([]buffer.Kept, len(kept), allocator)
+kept_ranges :: proc(kept: []buffer.Kept, allocator: runtime.Allocator) -> [dynamic]buffer.Kept {
+	ranges := make([dynamic]buffer.Kept, len(kept), allocator)
 	for k, i in kept {ranges[i] = {start_ms = k.start_ms, end_ms = k.end_ms}}
 	return ranges
 }
