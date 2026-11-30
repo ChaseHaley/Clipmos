@@ -3,6 +3,7 @@ package gsi
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "clipmos:fsx"
 import "clipmos:steam"
 
 // The file name Clipmos installs, and the prototype's leftover that posts to the same port.
@@ -55,7 +56,7 @@ cfg_file_contents :: proc(port: int, allocator := context.allocator) -> string {
 cfg_dir_candidates :: proc(steam_roots: []string, allocator := context.allocator) -> [dynamic]string {
 	candidates := make([dynamic]string, allocator)
 	for root in steam_roots {
-		normal := steam.normalize_dir(root)
+		normal := fsx.normalize_dir(root)
 		if normal == "" {continue}
 		libraries := steam.library_folders(normal, context.temp_allocator)
 		for want_cs2 in ([2]bool{true, false}) {
@@ -108,7 +109,7 @@ install_cs2_cfg_into :: proc(
 	message: string,
 	ok: bool,
 ) {
-	dir := steam.normalize_dir(cfg_dir)
+	dir := fsx.normalize_dir(cfg_dir)
 	path := strings.concatenate({dir, `\`, CFG_FILE_NAME}, context.temp_allocator)
 	contents := cfg_file_contents(port, context.temp_allocator)
 	if err := os.write_entire_file(path, contents); err != nil {
@@ -141,8 +142,8 @@ install_cs2_cfg_into :: proc(
 @(private)
 add_candidate :: proc(candidates: ^[dynamic]string, library: string) {
 	dir := strings.concatenate(
-		{steam.normalize_dir(library), `\`, CS2_CFG_SUBPATH},
+		{fsx.normalize_dir(library), `\`, CS2_CFG_SUBPATH},
 		context.temp_allocator,
 	)
-	steam.add_unique(candidates, dir)
+	fsx.add_unique(candidates, dir)
 }

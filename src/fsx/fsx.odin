@@ -58,3 +58,18 @@ write_atomic :: proc(path: string, data: []u8) -> (ok: bool, wrote: bool) {
 	_ = os.remove(temp_path)
 	return false, true
 }
+
+// Allocated with the temp allocator.
+normalize_dir :: proc(path: string) -> string {
+	replaced, _ := strings.replace_all(strings.trim_space(path), "/", `\`, context.temp_allocator)
+	return strings.trim_right(replaced, `\`)
+}
+
+// Ignores case, as Windows paths do.
+add_unique :: proc(list: ^[dynamic]string, path: string) {
+	if path == "" {return}
+	for existing in list {
+		if strings.equal_fold(existing, path) {return}
+	}
+	append(list, strings.clone(path, list.allocator))
+}

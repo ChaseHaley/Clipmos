@@ -12,7 +12,7 @@ import "clipmos:process"
 YTDLP_EXE_URL :: "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe"
 YTDLP_SUMS_URL :: "https://github.com/yt-dlp/yt-dlp/releases/latest/download/SHA2-256SUMS"
 
-// The file yt-dlp is installed as, and the name SHA2-256SUMS lists it under.
+// The name SHA2-256SUMS lists the Windows build under.
 YTDLP_FILE :: "yt-dlp.exe"
 
 Ytdlp_Location :: enum {
@@ -40,11 +40,11 @@ nowhere. Searches PATH for a bare name, so it belongs on a user action rather th
 comes from context.allocator.
 */
 ytdlp_locate :: proc(tools: ^process.Tools) -> Ytdlp_Location {
+	managed, is_managed := process.tool_in_bin(tools, .Yt_Dlp)
+	defer delete(managed)
+	if is_managed {return .Managed}
 	path := process.tool_path(tools, .Yt_Dlp)
 	defer delete(path)
-	managed := join(tools.bin_dir, YTDLP_FILE, context.allocator)
-	defer delete(managed)
-	if strings.equal_fold(path, managed) {return .Managed}
 	found, ok := process.find_on_path(path, context.allocator)
 	delete(found)
 	if ok {return .Other}
@@ -76,7 +76,7 @@ ytdlp_install :: proc(
 	if os_error := os.make_directory_all(tools.bin_dir); os_error != nil {
 		return {failure = .File, os_error = os_error}
 	}
-	target := join(tools.bin_dir, YTDLP_FILE, context.allocator)
+	target, _ := process.tool_in_bin(tools, .Yt_Dlp)
 	defer delete(target)
 	partial := strings.concatenate({target, ".partial"}, context.allocator)
 	defer delete(partial)
@@ -128,7 +128,7 @@ ytdlp_update :: proc(
 	said: string,
 	err: Error,
 ) {
-	exe := join(tools.bin_dir, YTDLP_FILE, context.allocator)
+	exe, _ := process.tool_in_bin(tools, .Yt_Dlp)
 	defer delete(exe)
 	argv := [?]string{exe, "-U"}
 	result, spawn := process.run(argv[:], {timeout = YTDLP_TIMEOUT, cancel = cancel}, context.allocator)

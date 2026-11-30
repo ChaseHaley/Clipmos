@@ -12,7 +12,6 @@ import "core:strconv"
 import "core:strings"
 import "clipmos:events"
 import "clipmos:fsx"
-import "clipmos:games"
 import "clipmos:obs"
 
 // The game watched when the list is left empty.
@@ -142,7 +141,7 @@ What a setting holds, and so how config.json stores it:
   to what an int holds (an unsigned 64-bit number in the prototype). A negative or larger value in the file
   is the wrong type.
 - Flag: a boolean.
-- Names: a list of strings, which the settings form edits as comma-separated text (games.watched_format).
+- Names: a list of strings, which the settings form edits as comma-separated text.
 - Categories: an events.Hidden set, stored as the list of its events.CATEGORY_NAMES in category order;
   unknown names are ignored.
 - Choice: an enum, stored by name; an unknown name gives the default.
@@ -635,7 +634,7 @@ setting_text :: proc(c: ^Config, s: Setting, allocator := context.allocator) -> 
 	case .Port, .Count:
 		return fmt.aprintf("%d", field(c, s, int)^, allocator = allocator)
 	case .Names:
-		return games.watched_format(field(c, s, [dynamic]string)[:], allocator)
+		return strings.join(field(c, s, [dynamic]string)[:], ", ", allocator)
 	}
 	panic("setting_text: not a text setting")
 }
@@ -654,7 +653,12 @@ setting_parse :: proc(c: ^Config, s: Setting, text: string, current: ^Config) {
 		delete(value^, c.allocator)
 		value^ = strings.clone(strings.trim_space(text) if info.kind == .Path else text, c.allocator)
 	case .Names:
-		set_names(c, s, games.watched_parse(text, context.temp_allocator))
+		names := make([dynamic]string, context.temp_allocator)
+		rest := text
+		for entry in strings.split_iterator(&rest, ",") {
+			if name := strings.trim_space(entry); name != "" {append(&names, name)}
+		}
+		set_names(c, s, names[:])
 	case .Port, .Count:
 		value := field(c, s, int)
 		parsed, ok := strconv.parse_f64(strings.trim_space(text))
@@ -670,7 +674,7 @@ setting_parse :: proc(c: ^Config, s: Setting, text: string, current: ^Config) {
 
 // Errors are ignored: a folder that cannot be made shows up later as a failed write with its own message.
 ensure_dirs :: proc(c: Config, paths: Paths) {
-	for dir in ([]string{c.buffer_dir, c.clips_dir, paths.data_dir, paths.audio_cache_dir}) {
+	for dir in ([]string{c.buffer_dir, c.clips_dir, paths.data_dir}) {
 		if dir != "" {
 			_ = os.make_directory_all(dir)
 		}

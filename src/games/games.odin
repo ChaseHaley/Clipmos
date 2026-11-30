@@ -106,27 +106,22 @@ is_watched :: proc(watched_text, exe: string) -> bool {
 }
 
 watches :: proc(watched: []string, exe: string) -> bool {
+	_, ok := watched_match(watched, exe)
+	return ok
+}
+
+// The first matching entry, borrowed from `watched`.
+watched_match :: proc(watched: []string, exe: string) -> (entry: string, ok: bool) {
 	for name in watched {
-		if strings.equal_fold(name, exe) {return true}
+		if strings.equal_fold(name, exe) {return name, true}
 	}
-	return false
+	return "", false
 }
 
 // Allocated with `allocator`.
 @(require_results)
 watched_format :: proc(watched: []string, allocator: runtime.Allocator) -> string {
 	return strings.join(watched, ", ", allocator)
-}
-
-// The names are borrowed from `watched_text`; the slice is allocated with `allocator`.
-@(require_results)
-watched_parse :: proc(watched_text: string, allocator: runtime.Allocator) -> []string {
-	list := make([dynamic]string, allocator)
-	rest := watched_text
-	for entry in strings.split_iterator(&rest, ",") {
-		if name := strings.trim_space(entry); name != "" {append(&list, name)}
-	}
-	return list[:]
 }
 
 /*

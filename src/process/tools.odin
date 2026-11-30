@@ -66,6 +66,22 @@ tool_path :: proc(t: ^Tools, tool: Tool, allocator := context.allocator) -> stri
 	return strings.clone(t.paths[tool], allocator)
 }
 
+// The managed install target, allocated with `allocator`, and whether the resolved tool is that copy.
+tool_in_bin :: proc(
+	t: ^Tools,
+	tool: Tool,
+	allocator := context.allocator,
+) -> (path: string, is_managed: bool) {
+	names := TOOL_NAMES
+	file := strings.concatenate({names[tool], ".exe"}, allocator)
+	defer delete(file, allocator)
+	path, _ = os.join_path({t.bin_dir, file}, allocator)
+	sync.mutex_lock(&t.mutex)
+	is_managed = strings.equal_fold(t.paths[tool], path)
+	sync.mutex_unlock(&t.mutex)
+	return
+}
+
 /*
 `<dir>\<name>.exe` for the first of `dirs` holding that file, else a copy of the bare `name` for PATH
 lookup. Directories that are empty or do not exist are skipped. The result is allocated with `allocator`.
