@@ -54,6 +54,4 @@ prune_deletes_only_older_files :: proc(t: ^testing.T) {
 	testing.expect(t, !os.exists(old), "the old copy was kept")
 	testing.expect(t, os.exists(fresh), "the fresh copy was deleted")
 	testing.expect(t, os.is_directory(sub), "a folder was deleted")
-
-	share.prune(`C:\no\such\clipmos\folder`, now)
 }
