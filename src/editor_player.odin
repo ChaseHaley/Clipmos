@@ -37,8 +37,7 @@ EDITOR_AT_TOLERANCE :: 0.03
 // holds the picture for a moment.
 EDITOR_HANDOVER_FRAMES :: 2
 
-// A part's playable footage this poll: its edit list (no parts and no URL when its footage was pruned), in
-// the temp allocator.
+// No parts and no URL when the part's footage was pruned; in the temp allocator.
 Editor_Source :: struct {
 	url:   string,
 	parts: []Buffer_Part,
@@ -65,10 +64,7 @@ Editor_Slot :: struct {
 	warm:   bool,
 }
 
-// The Editor preview: a ring of video players, one showing the part under the playhead and the others
-// holding the next parts prerolled (see Editor_Slot), with each part's speed, mute flag and volume applied,
-// and an audio-only player per audio track kept in step with the output time (see Editor_Audio). All are made
-// on first use. Output time is the Editor playhead (Editor.out_secs).
+// Output time is the Editor playhead (Editor.out_secs).
 Editor_Player :: struct {
 	slots:                  [EDITOR_SLOTS]Editor_Slot,
 	// The slot showing the part under the playhead, when there is one.
@@ -94,9 +90,7 @@ Editor_Player :: struct {
 	audio:                  [dynamic]^Editor_Audio,
 }
 
-// The audio-only player of one audio track. It holds the track's clip under the playhead at the file position
-// the output time maps to, or, shortly before the track's next clip begins, that clip waiting paused at its
-// start. An entry whose player could not be made stays, without a player, so the failure is logged once.
+// An entry whose player could not be made stays, without a player, so the failure is logged once.
 Editor_Audio :: struct {
 	track_id: u64,
 	player:   mpv.Player,
@@ -150,14 +144,10 @@ editor_playing :: proc(a: ^App) -> bool {
 	return a.editor.player.want_play
 }
 
-// A playhead drag starts or ends: while it lasts, playback does not move the playhead.
 editor_set_scrubbing :: proc(a: ^App, scrubbing: bool) {
 	a.editor.player.scrubbing = scrubbing
 }
 
-// Takes the players' events, keeps the players in step with the montage and the buffer, moves the playhead
-// with playback, cuts to the next part's prerolled player at each boundary, prerolls the parts after it,
-// applies the part settings and keeps the audio tracks' players in step.
 editor_poll :: proc(a: ^App) {
 	ep := &a.editor.player
 	for &s in ep.slots {
@@ -187,8 +177,8 @@ editor_poll :: proc(a: ^App) {
 	editor_audio_sync(a)
 }
 
-// Renders the active player's current frame into the preview texture, between frames on the immediate
-// context. Until a newly loaded part has its first frame it renders nothing, so the last frame stays up.
+// Between frames, on the immediate context. Until a newly loaded part has its first frame it renders nothing,
+// so the last frame stays up.
 editor_render :: proc(a: ^App) {
 	ep := &a.editor.player
 	if a.mode != .Editor || !ep.video_ok || !ep.has_active || a.device == nil {return}
@@ -202,8 +192,6 @@ editor_render :: proc(a: ^App) {
 	editor_warm(a)
 }
 
-// Renders one waiting player that never rendered into the scratch texture, so its renderer is ready before
-// it takes over.
 @(private = "file")
 editor_warm :: proc(a: ^App) {
 	ep := &a.editor.player
@@ -216,8 +204,6 @@ editor_warm :: proc(a: ^App) {
 	}
 }
 
-// Starts or stops playback. Starting at the end plays from the beginning; parts whose footage was pruned are
-// skipped, with a notice.
 editor_toggle_play :: proc(a: ^App) {
 	ep := &a.editor.player
 	if ep.want_play {
@@ -260,9 +246,8 @@ editor_set_playing :: proc(a: ^App, playing: bool) {
 	}
 }
 
-// Moves the playhead to output time `out_secs` and shows the frame there (keyframe seeks follow a drag; exact
-// ones land on the frame). A time inside a pruned part only moves the playhead while paused; during playback
-// it jumps to the next part that still has footage, or stops at the end.
+// A time inside a pruned part only moves the playhead while paused; during playback it jumps to the next part
+// that still has footage, or stops at the end.
 editor_seek :: proc(a: ^App, out_secs: f64, exact: bool) {
 	e := &a.editor
 	ep := &e.player
@@ -288,8 +273,7 @@ editor_seek :: proc(a: ^App, out_secs: f64, exact: bool) {
 	editor_activate(a, sources, index, local, exact, ep.want_play)
 }
 
-// Pauses and steps the video one frame forward or back; the playhead, the part settings and the audio follow
-// where the step lands. Stepping past either end of a part shows the neighbouring part's first or last frame.
+// Stepping past either end of a part shows the neighbouring part's first or last frame.
 editor_step_frame :: proc(a: ^App, forward: bool) {
 	e := &a.editor
 	ep := &e.player
@@ -324,8 +308,6 @@ editor_step_frame :: proc(a: ^App, forward: bool) {
 	mpv.player_step(&s.player, forward)
 }
 
-// What the preview shows: the active player's picture, with its image key and size, while the part under
-// the playhead still has footage.
 editor_video_image :: proc(a: ^App) -> (key: u64, size: [2]int, ok: bool) {
 	ep := &a.editor.player
 	if !ep.video_ok || !ep.target.has_frame {return}
@@ -334,7 +316,6 @@ editor_video_image :: proc(a: ^App) -> (key: u64, size: [2]int, ok: bool) {
 	return ep.target.key, ep.target.size, true
 }
 
-// Draws the strict 16:9 preview inside `slot`: the video, the part badge and the pruned-footage notice.
 editor_preview_draw :: proc(a: ^App, slot: Rect) {
 	e := &a.editor
 	ep := &e.player
@@ -363,7 +344,6 @@ editor_preview_draw :: proc(a: ^App, slot: Rect) {
 	}
 }
 
-// The options of the preview's players, which play up to EDITOR_VOLUME_MAX.
 @(private = "file")
 editor_player_options :: proc(a: ^App, kind: mpv.Player_Kind) -> mpv.Player_Options {
 	options := playback_options(a, kind)
@@ -371,8 +351,7 @@ editor_player_options :: proc(a: ^App, kind: mpv.Player_Kind) -> mpv.Player_Opti
 	return options
 }
 
-// Makes the video players on first use. Without the first player there is no preview; a ring short of
-// players still plays, prerolling fewer parts.
+// Without the first player there is no preview; a ring short of players still plays, prerolling fewer parts.
 @(private = "file")
 editor_player_ensure :: proc(a: ^App) {
 	ep := &a.editor.player
@@ -395,7 +374,7 @@ editor_player_ensure :: proc(a: ^App) {
 	ep.video_ok = true
 }
 
-// Every part's edit list this poll, indexed like Montage.parts, in the temp allocator.
+// Indexed like Montage.parts, in the temp allocator.
 @(private = "file")
 editor_part_sources :: proc(a: ^App) -> []Editor_Source {
 	m := a.montage
@@ -422,11 +401,9 @@ editor_part_sources :: proc(a: ^App) -> []Editor_Source {
 	return sources
 }
 
-// Releases players whose part changed under them (edited, reordered, its footage grew or was pruned). The
-// active part is reloaded at once after an edit, but when only its footage grew (the recording goes on)
+// The active part is reloaded at once after an edit, but when only its footage grew (the recording goes on)
 // during playback, not before it reaches the end of what it loaded, so playback does not stutter. After a
-// montage edit, an undo or a redo included, the part under the playhead is shown again; a player already
-// there is not sought again.
+// montage edit, an undo or a redo included, the part under the playhead is shown again.
 @(private = "file")
 editor_player_sync_source :: proc(a: ^App, sources: []Editor_Source) {
 	ep := &a.editor.player
@@ -445,7 +422,6 @@ editor_player_sync_source :: proc(a: ^App, sources: []Editor_Source) {
 	if parts_changed || !ep.has_active {editor_show_playhead(a, sources)}
 }
 
-// Shows the part under the playhead in a player, unless that part was pruned while paused.
 @(private = "file")
 editor_show_playhead :: proc(a: ^App, sources: []Editor_Source) {
 	index, _ := montage.locate_out(a.montage, a.editor.out_secs)
@@ -454,7 +430,6 @@ editor_show_playhead :: proc(a: ^App, sources: []Editor_Source) {
 	editor_seek(a, a.editor.out_secs, true)
 }
 
-// Starts a slot that is to resume once its load or seek is done.
 @(private = "file")
 editor_slot_track :: proc(s: ^Editor_Slot) {
 	if s.resume && s.player.state.loaded && !mpv.player_busy(&s.player) {
@@ -463,8 +438,6 @@ editor_slot_track :: proc(s: ^Editor_Slot) {
 	}
 }
 
-// Follows the active player: the playhead moves with it, and when its part ends, the next part's player
-// takes over (or playback stops at the end of the montage).
 @(private = "file")
 editor_player_track :: proc(a: ^App, sources: []Editor_Source) {
 	e := &a.editor
@@ -474,7 +447,6 @@ editor_player_track :: proc(a: ^App, sources: []Editor_Source) {
 	st := &s.player.state
 	ready := editor_slot_ready(s)
 	if ep.stepping && !ep.want_play {
-		// A frame step is under way: follow where it lands until it settles.
 		if !mpv.player_settling(&s.player) {
 			ep.stepping = false
 		} else if ready {
@@ -496,7 +468,6 @@ editor_player_track :: proc(a: ^App, sources: []Editor_Source) {
 	editor_activate(a, sources, next, 0, true, true)
 }
 
-// Keeps the parts after the active one loaded, at their starts and paused, in the other players.
 @(private = "file")
 editor_preroll :: proc(a: ^App, sources: []Editor_Source) {
 	ep := &a.editor.player
@@ -526,8 +497,6 @@ editor_preroll :: proc(a: ^App, sources: []Editor_Source) {
 	}
 }
 
-// Shows part `part` at `local` seconds of its edit list in a player, playing or paused: the player already
-// holding it when there is one (seeking it only when it is elsewhere), else a free one, which loads it.
 @(private = "file")
 editor_activate :: proc(a: ^App, sources: []Editor_Source, part: int, local: f64, exact, play: bool) {
 	ep := &a.editor.player
@@ -602,27 +571,23 @@ editor_slot_seek :: proc(s: ^Editor_Slot, at: f64, exact: bool) {
 	s.at = at
 }
 
-// Where in its edit list the slot's player is, or is headed while a load or seek is on its way.
 @(private = "file")
 editor_slot_at :: proc(s: ^Editor_Slot) -> f64 {
 	if mpv.player_busy(&s.player) {return s.at}
 	return s.player.state.time_pos
 }
 
-// Whether the slot shows the decoded frame at its position: loaded, nothing on its way.
 @(private = "file")
 editor_slot_ready :: proc(s: ^Editor_Slot) -> bool {
 	return s.ok && s.held && s.player.state.loaded && !mpv.player_busy(&s.player)
 }
 
-// Maps a position in a slot's edit list onto output time.
 @(private = "file")
 editor_slot_out :: proc(a: ^App, s: ^Editor_Slot, t: f64) -> f64 {
 	if s.part >= len(a.montage.parts) {return a.editor.out_secs}
 	return editor_part_out(a, s.part, s.parts[:], t)
 }
 
-// Maps `t` seconds into the edit list `parts` of montage part `part` onto output time.
 @(private = "file")
 editor_part_out :: proc(a: ^App, part: int, parts: []Buffer_Part, t: f64) -> f64 {
 	start := montage.out_of_part(a.montage, part)
@@ -630,7 +595,6 @@ editor_part_out :: proc(a: ^App, part: int, parts: []Buffer_Part, t: f64) -> f64
 	return start + montage.part_offset_at(a.montage.parts[part], f64(buffer_parts_ms(parts, t)))
 }
 
-// The output time at which a covered part's footage starts.
 @(private = "file")
 editor_part_start_out :: proc(a: ^App, sources: []Editor_Source, part: int) -> f64 {
 	return editor_part_out(a, part, sources[part].parts, 0)
@@ -652,9 +616,8 @@ editor_previous_covered :: proc(sources: []Editor_Source, part: int) -> int {
 	return -1
 }
 
-// Sends every held player the speed, mute flag and volume of its part (the Clip Audio volume times the part's
-// and the master volume; muted with the part or the Clip Audio track), so a prerolled part already plays at
-// its own settings when it takes over. The players send only what changed.
+// Every held player gets its part's settings, so a prerolled part already plays at them when it takes over.
+// The players send only what changed.
 @(private = "file")
 editor_player_apply :: proc(a: ^App) {
 	ep := &a.editor.player
@@ -667,13 +630,11 @@ editor_player_apply :: proc(a: ^App) {
 	}
 }
 
-// The factor the preview's volumes are multiplied by: 0 when muted.
 @(private = "file")
 editor_master_gain :: proc(a: ^App) -> f64 {
 	return volume_gain(volume_of(a, .Editor_Master))
 }
 
-// Whether the active player is really playing: wanted, loaded, not seeking, not waiting to resume.
 @(private = "file")
 editor_video_running :: proc(a: ^App) -> bool {
 	ep := &a.editor.player
@@ -682,11 +643,7 @@ editor_video_running :: proc(a: ^App) -> bool {
 	return editor_slot_ready(s) && !s.resume
 }
 
-// Keeps one audio-only player per audio track in step with the output time (see Editor_Audio): loaded
-// with the file it is to hold, re-seeked on drift, at its volume, and playing only while the video really
-// plays and its clip is under the playhead. Players are made once their track first has something to hold
-// and dropped with their track; tracks with nothing to hold are paused. Leaving the Editor pauses them all
-// through editor_set_playing.
+// Leaving the Editor pauses the audio players through editor_set_playing, as this runs only in the Editor.
 @(private = "file")
 editor_audio_sync :: proc(a: ^App) {
 	ep := &a.editor.player
@@ -727,10 +684,6 @@ editor_audio_sync :: proc(a: ^App) {
 	}
 }
 
-// What an audio track's player is to hold at the playhead: the file of the clip under it, at the position the
-// output time maps to and set to play, or the file of the next clip when that begins within
-// EDITOR_AUDIO_LEAD_SECS, at the clip's start and paused; with the mpv volume for either. Not held when the
-// track is muted or has neither, nor at or past the end of the montage.
 @(private = "file")
 editor_audio_hold :: proc(
 	a: ^App,
@@ -767,8 +720,6 @@ editor_audio_find :: proc(ep: ^Editor_Player, track_id: u64) -> ^Editor_Audio {
 	return nil
 }
 
-// Adds the entry of the audio track with id `track_id` and makes its player, paused. When the player cannot
-// be made, the entry stays without one.
 @(private = "file")
 editor_audio_make :: proc(a: ^App, track_id: u64) -> ^Editor_Audio {
 	au := new(Editor_Audio)

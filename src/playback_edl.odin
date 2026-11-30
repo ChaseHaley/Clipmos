@@ -1,16 +1,15 @@
 package main
 
 // Buffer EDLs: edit lists of buffer footage that one mpv player plays as a single timeline, part after part
-// with no gaps, while each part keeps the absolute time its footage was recorded at. The viewer and the
-// thumbnail play every segment this way, and the Editor each montage part.
+// with no gaps, while each part keeps the absolute time its footage was recorded at.
 
 import "core:math"
 import "core:strings"
 import "clipmos:mpv"
 import "clipmos:timeline"
 
-// `length` seconds of the segment file `path` from `file_secs` into it, recorded from absolute time
-// `start_ms` on. A `live` part is of the file OBS is still writing, whose length grows with the clock.
+// `start_ms` is the absolute time the footage at `file_secs` was recorded. A `live` part is of the file OBS
+// is still writing, whose length grows with the clock.
 Buffer_Part :: struct {
 	path:      string,
 	start_ms:  i64,
@@ -19,8 +18,7 @@ Buffer_Part :: struct {
 	live:      bool,
 }
 
-// The EDL of the whole buffer now: every segment, as long as the timeline's track makes it
-// (timeline.segment_secs). Paths are borrowed from the snapshot; the slice is frame scratch.
+// Paths are borrowed from the snapshot; the slice is frame scratch.
 buffer_parts :: proc(a: ^App) -> []Buffer_Part {
 	segments := services_segments(a)
 	parts := make([]Buffer_Part, len(segments), context.temp_allocator)
@@ -31,7 +29,7 @@ buffer_parts :: proc(a: ^App) -> []Buffer_Part {
 	return parts
 }
 
-// The edl:// URL that plays `parts`, in frame scratch.
+// The URL is frame scratch.
 buffer_edl_url :: proc(parts: []Buffer_Part) -> string {
 	edl := make([]mpv.Edl_Part, len(parts), context.temp_allocator)
 	for part, i in parts {
@@ -50,7 +48,6 @@ buffer_parts_take :: proc(parts: ^[dynamic]Buffer_Part, from: []Buffer_Part) {
 	}
 }
 
-// Frees the paths buffer_parts_take copied and empties `parts`.
 buffer_parts_free :: proc(parts: ^[dynamic]Buffer_Part) {
 	for part in parts {
 		delete(part.path)
@@ -58,8 +55,8 @@ buffer_parts_free :: proc(parts: ^[dynamic]Buffer_Part) {
 	clear(parts)
 }
 
-// Whether `x` and `y` play the same footage. A live part's length is left out, as it grows every frame:
-// callers that follow the growth compare buffer_parts_total.
+// A live part's length is left out, as it grows every frame: callers that follow the growth compare
+// buffer_parts_total.
 buffer_parts_equal :: proc(x, y: []Buffer_Part) -> bool {
 	if len(x) != len(y) {
 		return false
@@ -77,7 +74,6 @@ buffer_parts_equal :: proc(x, y: []Buffer_Part) -> bool {
 	return true
 }
 
-// The EDL's length in seconds.
 buffer_parts_total :: proc(parts: []Buffer_Part) -> f64 {
 	total: f64
 	for part in parts {
@@ -86,8 +82,8 @@ buffer_parts_total :: proc(parts: []Buffer_Part) -> f64 {
 	return total
 }
 
-// Where absolute time `ms` sits on the EDL of `parts`, a part's end included. `inside` is false when the time
-// is in no part: then `secs` is the start of the next part, or the end.
+// A part's end is included. `inside` is false when the time is in no part: then `secs` is the start of the
+// next part, or the end.
 buffer_parts_secs :: proc(parts: []Buffer_Part, ms: i64) -> (secs: f64, inside: bool) {
 	begin: f64
 	for part in parts {
@@ -102,8 +98,7 @@ buffer_parts_secs :: proc(parts: []Buffer_Part, ms: i64) -> (secs: f64, inside: 
 	return begin, false
 }
 
-// The absolute time at `secs` on the EDL of `parts`; a part boundary belongs to the later part, and times
-// past the end map to the last part's end.
+// A part boundary belongs to the later part, and times past the end map to the last part's end.
 buffer_parts_ms :: proc(parts: []Buffer_Part, secs: f64) -> i64 {
 	begin: f64
 	for part in parts {
