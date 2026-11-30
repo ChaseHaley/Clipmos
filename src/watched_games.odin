@@ -30,8 +30,6 @@ Games_Menu :: struct {
 	scroll:  Scroll,
 }
 
-// Opens the picker on a fresh snapshot of the running apps; toasts and stays closed when they cannot be
-// listed.
 games_menu_open :: proc(a: ^App) {
 	s := &a.settings
 	games_menu_close(&s.games_menu)
@@ -50,7 +48,7 @@ games_menu_open :: proc(a: ^App) {
 	a.dirty = true
 }
 
-// Closes the picker and frees its snapshot; the anchor stays for the next opening.
+// The anchor stays for the next opening.
 games_menu_close :: proc(m: ^Games_Menu) {
 	for name in m.running {delete(name)}
 	delete(m.running)
@@ -127,7 +125,6 @@ games_menu_draw :: proc(a: ^App) {
 	a.dirty = true
 }
 
-// One picker row: `label`, and `detail` muted at its right when given; true when it was clicked.
 @(private = "file")
 games_menu_row :: proc(a: ^App, id: Id, r: Rect, label, detail: string) -> bool {
 	pal := palette(a)

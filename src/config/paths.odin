@@ -6,7 +6,6 @@ import "core:os"
 import "core:strings"
 import w "core:sys/windows"
 
-// The folder name Clipmos keeps its data and recordings under.
 APP_FOLDER :: "Clipmos"
 
 // Where Clipmos keeps its files. Every string is allocated with the allocator the Paths were made with,
@@ -24,7 +23,6 @@ Paths :: struct {
 	logs_dir:         string, // <data>\logs
 	tools_dir:        string, // <data>\bin: tools found before PATH, and where yt-dlp downloads go
 	videos_root:      string, // Known Folder Videos (fallback %USERPROFILE%, then ".") + \Clipmos
-	// The allocator every string above was allocated with, kept so paths_destroy can free them.
 	allocator:        runtime.Allocator,
 }
 
@@ -105,7 +103,6 @@ videos_folder :: proc(allocator: runtime.Allocator) -> string {
 	return strings.clone(".", allocator)
 }
 
-// dir and name joined by a single backslash, allocated with allocator.
 @(private)
 join_path :: proc(dir, name: string, allocator: runtime.Allocator) -> string {
 	trimmed := strings.trim_right(dir, "\\/")

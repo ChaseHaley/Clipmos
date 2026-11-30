@@ -103,7 +103,6 @@ Snapshot :: struct {
 	scanned_ms:          i64,
 }
 
-// A toast text for the UI: what a command did, or why it failed.
 Notice :: struct {
 	failed: bool,
 	text:   string,
@@ -132,7 +131,6 @@ Message :: union {
 	Deleted_Range,
 }
 
-// Frees what `m` owns (with `context.allocator`) and leaves it nil.
 message_destroy :: proc(m: ^Message) {
 	switch &v in m^ {
 	case Snapshot:
@@ -237,7 +235,6 @@ service_start :: proc(
 	return true
 }
 
-// Queues `cmd` for the service thread; the strings and settings it carries are copied.
 service_post :: proc(s: ^Service, cmd: Command) {
 	owned := command_clone(cmd, s.allocator)
 	sync.mutex_lock(&s.queue_mutex)
@@ -246,12 +243,11 @@ service_post :: proc(s: ^Service, cmd: Command) {
 	sync.cond_signal(&s.queue_cond)
 }
 
-// The inbox the service posts `Message`s to; the UI drains it with `host.inbox_take`.
 service_inbox :: proc(s: ^Service) -> ^host.Inbox(Message) {
 	return &s.inbox
 }
 
-// The current auto-recorder state, safe to read from any thread.
+// Safe to read from any thread.
 service_auto :: proc(s: ^Service) -> Auto {
 	sync.mutex_lock(&s.state_mutex)
 	defer sync.mutex_unlock(&s.state_mutex)
@@ -329,7 +325,6 @@ settings_destroy :: proc(settings: ^Settings, allocator: runtime.Allocator) {
 	settings^ = {}
 }
 
-// Copies the ranges of `kept` without their ids, which the service does not need.
 @(private)
 kept_ranges :: proc(kept: []buffer.Kept, allocator: runtime.Allocator) -> []buffer.Kept {
 	ranges := make([]buffer.Kept, len(kept), allocator)
@@ -389,7 +384,7 @@ service_run :: proc(s: ^Service) {
 	stop_owned_recording(s)
 }
 
-// Stops the recording if the auto-recorder started it and OBS is reachable; the request timeout bounds it.
+// The OBS request timeout bounds how long this blocks.
 @(private)
 stop_owned_recording :: proc(s: ^Service) {
 	sync.mutex_lock(&s.state_mutex)
@@ -399,8 +394,6 @@ stop_owned_recording :: proc(s: ^Service) {
 	if obs.stop_recording(&s.client) == .None {s.auto = {}}
 }
 
-// Waits until a command is queued, the tick is due or a stop is requested, then moves the queued
-// commands to `out`. Returns true when the service is stopping.
 @(private)
 take_commands :: proc(s: ^Service, out: ^[dynamic]Command, last_tick: time.Tick) -> (stopping: bool) {
 	sync.mutex_lock(&s.queue_mutex)
@@ -475,7 +468,6 @@ service_tick :: proc(s: ^Service, elapsed: time.Duration) {
 	post_snapshot(s, prune = prune)
 }
 
-// Runs one UI command on the service thread and posts its notices and replies.
 @(private)
 run_command :: proc(s: ^Service, cmd: ^Command) {
 	switch &c in cmd^ {
@@ -591,7 +583,6 @@ maybe_launch_obs :: proc(s: ^Service) {
 	s.last_launch = time.tick_now()
 }
 
-// Connects to OBS with the configured address and password and, once connected, checks its scene.
 @(private)
 connect_obs :: proc(s: ^Service) -> obs.Error {
 	err := obs.client_connect(&s.client, s.cfg.obs_host, s.cfg.obs_port, s.cfg.obs_password)
@@ -619,7 +610,7 @@ check_scene :: proc(s: ^Service) {
 	}
 }
 
-// Whether OBS is connected and reports an active recording; a failed status request counts as not.
+// A failed status request counts as not recording.
 @(private)
 observe_recording :: proc(s: ^Service) -> bool {
 	if !obs.client_connected(&s.client) {return false}
@@ -651,9 +642,7 @@ split_recording :: proc(s: ^Service) {
 	}
 }
 
-// Scans the buffer with the cached recording flag, prunes it when `prune` is set, saves the probe cache if
-// the scan changed it, and posts the snapshot. Without `probe`, files the cache lacks are not probed (see
-// buffer.scan).
+// Without `probe`, files the cache lacks are not probed (see buffer.scan).
 @(private)
 post_snapshot :: proc(s: ^Service, probe := true, prune := false) {
 	now := now_ms()
@@ -689,7 +678,7 @@ failure :: proc(s: ^Service, format: string, args: ..any) {
 	post(s, Notice{failed = true, text = fmt.aprintf(format, ..args, allocator = s.allocator)})
 }
 
-// Pushes `m` to the inbox; if the push fails the message is freed here.
+// If the push fails the message is freed here.
 @(private)
 post :: proc(s: ^Service, m: Message) {
 	m := m

@@ -16,7 +16,6 @@ import "vendor:directx/dxgi"
 import "clipmos:fsx"
 import "clipmos:process"
 
-// What a setup step did.
 Setup_Outcome :: enum {
 	// The settings were written.
 	Changed,
@@ -190,7 +189,7 @@ COLLECTION_TEMPLATE :: `{
 }
 `
 
-// Whether OBS runs; a failed process scan counts as not running.
+// A failed process scan counts as not running.
 obs_running :: proc() -> bool {
 	names := OBS_PROCESS_NAMES
 	_, found := process.any_running(names[:])
@@ -265,20 +264,17 @@ setup_clipmos_profile :: proc(
 	return .Unchanged, ""
 }
 
-// `<root>\basic\profiles\Clipmos\basic.ini`, allocated with `allocator`.
 profile_ini_path :: proc(root: string, allocator := context.allocator) -> string {
 	path, _ := os.join_path({root, "basic", "profiles", CLIPMOS_PROFILE, "basic.ini"}, allocator)
 	return path
 }
 
-// `<root>\basic\profiles\Clipmos\recordEncoder.json`, the profile's recording encoder settings, allocated
-// with `allocator`.
+// The profile's recording encoder settings.
 record_encoder_path :: proc(root: string, allocator := context.allocator) -> string {
 	path, _ := os.join_path({root, "basic", "profiles", CLIPMOS_PROFILE, "recordEncoder.json"}, allocator)
 	return path
 }
 
-// `<root>\basic\scenes\Clipmos.json`, allocated with `allocator`.
 collection_json_path :: proc(root: string, allocator := context.allocator) -> string {
 	path, _ := os.join_path({root, "basic", "scenes", CLIPMOS_PROFILE + ".json"}, allocator)
 	return path
@@ -339,7 +335,6 @@ ini_escape :: proc(value: string, allocator := context.allocator) -> string {
 	return strings.to_string(b)
 }
 
-// The Clipmos scene collection's JSON for `settings` (COLLECTION_TEMPLATE), allocated with `allocator`.
 scene_collection_json :: proc(settings: Profile_Settings, allocator := context.allocator) -> string {
 	monitor_id, _ := json.marshal(settings.monitor_id, {}, context.temp_allocator)
 	width := fmt.tprintf("%d", settings.width)
@@ -535,7 +530,6 @@ ini_merge :: proc(text: string, entries: []Ini_Entry, allocator := context.alloc
 	return strings.to_string(b)
 }
 
-// Inserts at `at` a `key=value` line for each entry of `section` that is not done yet, marking it done.
 @(private = "file")
 ini_insert_missing :: proc(
 	lines: ^[dynamic]string,
@@ -596,14 +590,13 @@ detect_profile_settings :: proc(
 	return settings
 }
 
-// Frees the strings detect_profile_settings allocated, with context.allocator, and clears `settings`.
+// Frees with context.allocator, which must be the one detect_profile_settings was given.
 profile_settings_destroy :: proc(settings: ^Profile_Settings) {
 	delete(settings.buffer_dir)
 	delete(settings.monitor_id)
 	settings^ = {}
 }
 
-// OBS's hardware H.264 encoder for a GPU of PCI vendor `vendor_id`: NVENC, AMF or Quick Sync, else x264.
 encoder_for_vendor :: proc(vendor_id: u32) -> string {
 	switch vendor_id {
 	case VENDOR_NVIDIA:

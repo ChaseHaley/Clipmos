@@ -119,7 +119,6 @@ settle :: proc(r: Result, allocator: runtime.Allocator) -> Result {
 	return r
 }
 
-// The seconds of media `spans` add up to.
 @(private)
 spans_secs :: proc(spans: []buffer.Span) -> f64 {
 	total: f64
@@ -127,14 +126,12 @@ spans_secs :: proc(spans: []buffer.Span) -> f64 {
 	return total
 }
 
-// "<verb> part <i + 1> of <count>", or just the verb for a single part; allocated with `scratch`.
 @(private)
 part_stage :: proc(verb: string, i, count: int, scratch: runtime.Allocator) -> string {
 	if count == 1 {return verb}
 	return fmt.aprintf("%s part %d of %d", verb, i + 1, count, allocator = scratch)
 }
 
-// The clips of `clips` that play something from an existing file; allocated with `scratch`.
 @(private)
 present_audio :: proc(clips: []Audio_Clip, scratch: runtime.Allocator) -> []Audio_Clip {
 	present := make([dynamic]Audio_Clip, 0, len(clips), scratch)
@@ -277,8 +274,6 @@ encode_parts :: proc(
 	return r
 }
 
-// Runs one encode of a part into `out_path` as the tracker stage `stage` with `weight`, writing
-// `expected_secs` of media.
 @(private, require_results)
 encode_part :: proc(
 	tools: ^process.Tools,
@@ -294,7 +289,6 @@ encode_part :: proc(
 	return run_ffmpeg(part_encode_argv(tools, p, out_path, scratch), .Encode, tracker, cancel, scratch)
 }
 
-// Joins the prepared parts into `out_path` with a stream copy, through work_dir\concat.txt.
 @(private, require_results)
 join_parts :: proc(
 	tools: ^process.Tools,
@@ -316,7 +310,6 @@ join_parts :: proc(
 	return run_ffmpeg(concat_argv(tools, list_path, out_path, scratch), .Join, tracker, cancel, scratch)
 }
 
-// Lays `audio` under the stitched video into `out_path`, the audio encoded at `kbps`.
 @(private, require_results)
 mix_audio :: proc(
 	tools: ^process.Tools,
@@ -338,7 +331,6 @@ mix_audio :: proc(
 	return run_ffmpeg(argv, .Mix, tracker, cancel, scratch)
 }
 
-// The streams of the file at `path`, probed now; a failure when ffprobe could not read it or was cancelled.
 @(private)
 source_streams :: proc(
 	tools: ^process.Tools,
@@ -358,7 +350,6 @@ source_streams :: proc(
 	return {}, {failure = .Unreadable, detail = path}
 }
 
-// "<dir>\<prefix><uuid v4>"; allocated with `allocator`.
 @(private)
 unique_temp_name :: proc(dir, prefix: string, allocator: runtime.Allocator) -> string {
 	buf: [uuid.EXPECTED_LENGTH]u8

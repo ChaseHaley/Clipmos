@@ -4,8 +4,7 @@ import "core:os"
 import "core:slice"
 import "core:strings"
 
-// A saved clip or montage in the clips folder. created_ms is the file's modified time, which is when the
-// export finished writing it.
+// created_ms is the file's modified time, which is when the export finished writing it.
 Clip :: struct {
 	filename, path:   string,
 	created_ms, size: i64,
@@ -46,7 +45,6 @@ list_clips :: proc(clips_dir: string, allocator := context.allocator) -> [dynami
 	return clips
 }
 
-// Frees the clips and their strings and leaves the array empty.
 clips_destroy :: proc(clips: ^[dynamic]Clip) {
 	allocator := clips.allocator
 	for clip in clips^ {

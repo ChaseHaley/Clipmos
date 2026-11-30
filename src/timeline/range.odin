@@ -43,12 +43,10 @@ range_clear :: proc(r: ^Range) {
 	r.has_in, r.has_out = false, false
 }
 
-// range_valid reports whether both bounds are set, so the range can be played, exported or added.
 range_valid :: proc(r: Range) -> bool {
 	return r.has_in && r.has_out && r.out_ms - r.in_ms >= MIN_CLIP_MS
 }
 
-// range_duration_ms is the range's length; 0 unless it is valid.
 range_duration_ms :: proc(r: Range) -> i64 {
 	return r.out_ms - r.in_ms if range_valid(r) else 0
 }

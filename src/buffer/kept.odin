@@ -17,7 +17,6 @@ Kept :: struct {
 	start_ms, end_ms: i64,
 }
 
-// Whether `segment` overlaps any kept range, and so must stay.
 segment_kept :: proc(segment: Segment, kept: []Kept) -> bool {
 	for k in kept {
 		if _, _, ok := overlap(segment, k.start_ms, k.end_ms, 0); ok {return true}
@@ -25,7 +24,6 @@ segment_kept :: proc(segment: Segment, kept: []Kept) -> bool {
 	return false
 }
 
-// The footage of `segments` overlapping a kept range: its length in seconds and its bytes.
 kept_totals :: proc(segments: []Segment, kept: []Kept) -> (secs: f64, size: i64) {
 	for segment in segments {
 		if segment_kept(segment, kept) {
@@ -36,8 +34,8 @@ kept_totals :: proc(segments: []Segment, kept: []Kept) -> (secs: f64, size: i64)
 	return
 }
 
-// Reads the kept sessions saved at `path` into `kept`, whose allocator owns the ids. A missing or unreadable
-// file leaves it empty; entries without an id or with an empty range are dropped.
+// `kept`'s allocator owns the ids. A missing or unreadable file leaves it empty; entries without an id or
+// with an empty range are dropped.
 kept_load :: proc(kept: ^[dynamic]Kept, path: string) {
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	data, read_err := os.read_entire_file(path, context.temp_allocator)
@@ -50,7 +48,6 @@ kept_load :: proc(kept: ^[dynamic]Kept, path: string) {
 	}
 }
 
-// Writes the kept sessions to `path` with fsx.write_atomic.
 @(require_results)
 kept_save :: proc(kept: []Kept, path: string) -> bool {
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()

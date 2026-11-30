@@ -18,7 +18,6 @@ spaces included, becomes one "_", then "_" is trimmed from both ends. An empty r
 `fallback` ("clip" or "montage"). Allocated with `allocator`.
 */
 safe_title :: proc(title, fallback: string, allocator := context.allocator) -> string {
-	// First pass: where the kept run of mapped characters starts and ends.
 	count, first, last := 0, -1, -1
 	for r in title {
 		if title_byte(r) != '_' {
@@ -37,7 +36,6 @@ safe_title :: proc(title, fallback: string, allocator := context.allocator) -> s
 	return string(out)
 }
 
-// The file-name character `r` becomes.
 @(private)
 title_byte :: proc(r: rune) -> u8 {
 	switch r {
@@ -96,7 +94,6 @@ local_stamp :: proc(buf: []u8, now: time.Time) -> string {
 	)
 }
 
-// `dir` and `name` joined with one backslash; allocated with `allocator`.
 @(private)
 join :: proc(dir, name: string, allocator: runtime.Allocator) -> string {
 	if dir == "" {return strings.clone(name, allocator)}

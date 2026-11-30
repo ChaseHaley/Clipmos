@@ -39,7 +39,7 @@ Message :: union {
 	Status,
 }
 
-// Frees a message the UI took from the inbox; call it with the same allocator the server used.
+// Call it with the same allocator the server used.
 message_destroy :: proc(m: ^Message) {
 	switch &v in m^ {
 	case events.Event:
@@ -73,7 +73,6 @@ Connection :: struct {
 	done:   bool,
 }
 
-// How often a server whose port is taken tries to bind again.
 @(private)
 BIND_RETRY :: time.Second
 
@@ -129,7 +128,6 @@ server_inbox :: proc(s: ^Server) -> ^host.Inbox(Message) {
 	return &s.inbox
 }
 
-// Changes the multikill window live.
 server_set_window :: proc(s: ^Server, window_secs: int) {
 	sync.mutex_lock(&s.mutex)
 	s.window_ms = i64(window_secs) * 1000
@@ -197,7 +195,6 @@ connection_free :: proc(c: ^Connection) {
 @(private)
 listen_loop :: proc(s: ^Server) {
 	context.allocator = s.allocator
-	// Until the port is free: wait BIND_RETRY between tries, watching for a stop.
 	for {
 		sync.mutex_lock(&s.mutex)
 		listening := s.status.listening
@@ -227,7 +224,6 @@ listen_loop :: proc(s: ^Server) {
 			net.close(client)
 			return
 		}
-		// Reap connections that have finished so the list stays short.
 		for i := len(s.connections) - 1; i >= 0; i -= 1 {
 			if sync.atomic_load(&s.connections[i].done) {
 				connection_free(s.connections[i])
@@ -305,7 +301,6 @@ read_head :: proc(socket: net.TCP_Socket, pending: ^[dynamic]u8) -> (head_end: i
 	}
 }
 
-// Reads until `pending` holds at least `want` bytes; false when the connection ended first.
 @(private)
 read_until :: proc(socket: net.TCP_Socket, pending: ^[dynamic]u8, want: int) -> bool {
 	for len(pending) < want {

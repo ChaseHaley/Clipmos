@@ -112,7 +112,6 @@ timeline_hover :: proc(a: ^App) -> (hover: Timeline_Hover, ok: bool) {
 	return tl.hover, tl.hover_build != 0 && tl.hover_build == a.ui.build
 }
 
-// timeline_zoom multiplies the zoom by `factor` about the time `anchor_secs` (timeline.view_zoom).
 timeline_zoom :: proc(a: ^App, factor: f64, anchor_secs: f64) {
 	timeline.view_zoom(&a.timeline.view, timeline_scale(a), factor, anchor_secs)
 }
@@ -146,7 +145,6 @@ timeline_fit_span :: proc(a: ^App, start_ms, end_ms: i64) {
 	a.timeline.view = v
 }
 
-// timeline_fit_session fits the current session, or the whole buffer when there are no sessions.
 timeline_fit_session :: proc(a: ^App) {
 	if i := sessions_current(a); i >= 0 {
 		session := a.sessions[i]
@@ -156,19 +154,17 @@ timeline_fit_session :: proc(a: ^App) {
 	}
 }
 
-// timeline_follow lets the playback follow page the window to the playhead again after the user moved it.
 timeline_follow :: proc(a: ^App) {
 	a.timeline.view.detached = false
 }
 
-// timeline_clock_text is `HH:MM:SS` local wall-clock text of `ms` (`HH:MM` without `seconds`), valid for
-// this frame.
+// Valid for this frame.
 timeline_clock_text :: proc(ms: i64, seconds := true) -> string {
 	buf: [16]u8
 	return strings.clone(timeline.format_clock(ms, buf[:], seconds), context.temp_allocator)
 }
 
-// timeline_duration_text is `m:ss` / `h:mm:ss` text of `secs` (`m:ss.t` with `tenths`), valid for this frame.
+// Valid for this frame.
 timeline_duration_text :: proc(secs: f64, tenths := false) -> string {
 	buf: [16]u8
 	return strings.clone(timeline.format_duration(secs, buf[:], tenths), context.temp_allocator)
@@ -280,7 +276,6 @@ timeline_time_at :: proc(a: ^App, track: Rect, x: f32) -> i64 {
 	return timeline.pos_to_abs(a.track, clamp(sec, 0, a.track.total_secs))
 }
 
-// timeline_x is the window x of timeline position `sec` on the track as last laid out.
 timeline_x :: proc(a: ^App, sec: f64) -> f32 {
 	track := a.timeline.track
 	return track.x + timeline.view_x(a.timeline.view, timeline_scale(a), track.width, sec)
@@ -432,7 +427,6 @@ timeline_draw_session :: proc(a: ^App, track: Rect) {
 	fill(a, {lo, track.y, hi - lo, track.height}, tint)
 }
 
-// timeline_band is the clip selection's rect on the track, when both bounds are set and in order.
 @(private = "file")
 timeline_band :: proc(a: ^App, track: Rect) -> (band: Rect, ok: bool) {
 	in_x := timeline_bound_x(a, track, true) or_return
@@ -477,7 +471,6 @@ Timeline_Member :: struct {
 	label: string,
 }
 
-// Timeline_Group is a group pill as last laid out, for hit tests: its id and rect.
 Timeline_Group :: struct {
 	key:  Id,
 	pill: Rect,
@@ -674,7 +667,6 @@ timeline_marker_ticks :: proc(
 	}
 }
 
-// timeline_marker_hover marks a marker hovered; a single one grows.
 timeline_marker_hover :: proc(m: ^Timeline_Marker) {
 	m.hovered = true
 	if m.more == 0 {
@@ -682,7 +674,6 @@ timeline_marker_hover :: proc(m: ^Timeline_Marker) {
 	}
 }
 
-// timeline_markers_draw draws the markers, hovered ones last, over their neighbours.
 timeline_markers_draw :: proc(a: ^App, markers: []Timeline_Marker) {
 	for m in markers {
 		if !m.hovered {timeline_draw_marker(a, m)}
@@ -775,13 +766,11 @@ timeline_popover_draw :: proc(a: ^App) {
 	}
 }
 
-// timeline_badge_width is the room a group pill adds for its `+N` count.
 @(private = "file")
 timeline_badge_width :: proc(a: ^App) -> f32 {
 	return math.round(text_width(a, "+99", .Tiny) + dp(a, 8))
 }
 
-// timeline_marker_rect is a marker pill centred on x: icon plus the short tag, or icon only for "".
 @(private = "file")
 timeline_marker_rect :: proc(a: ^App, x, centre_y: f32, tier: events.Tier, tag: string) -> Rect {
 	h, pad, icon := timeline_marker_metrics(a, tier)

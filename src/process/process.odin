@@ -22,7 +22,6 @@ Error :: enum {
 	Io,
 }
 
-// How a detached program's first window shows.
 Show :: enum {
 	Normal,
 	// Minimised without taking focus from the window the user is in.
@@ -55,7 +54,6 @@ Run_Result :: struct {
 	cancelled: bool,
 }
 
-// The exit code a killed process tree gets.
 KILLED_EXIT_CODE :: 1
 
 // PATHEXT when the environment has none.
@@ -66,7 +64,6 @@ DEFAULT_PATHEXT :: ".COM;.EXE;.BAT;.CMD"
 @(private)
 PATH_BYTES :: 4096
 
-// How long run waits for the child before it checks the pipes, the timeout and the cancel flag again.
 @(private)
 POLL_MS :: 10
 
@@ -257,8 +254,6 @@ find_on_path :: proc(exe: string, allocator: runtime.Allocator) -> (path: string
 	return "", false
 }
 
-// The file `name` names in `dir` (or as written when dir is empty), as written when it has an
-// extension and then with each of `extensions` appended; allocated with `allocator`.
 @(private, require_results)
 probe :: proc(dir, name, extensions: string, allocator: runtime.Allocator) -> (path: string, ok: bool) {
 	if strings.last_index_byte(name, '.') > strings.last_index_any(name, `\/`) {
@@ -274,7 +269,6 @@ probe :: proc(dir, name, extensions: string, allocator: runtime.Allocator) -> (p
 	return "", false
 }
 
-// Whether dir, name and extension joined name an existing file; its path is allocated with `allocator`.
 @(private, require_results)
 probe_file :: proc(dir, name, extension: string, allocator: runtime.Allocator) -> (path: string, ok: bool) {
 	buffer: [PATH_BYTES]u8
@@ -339,7 +333,6 @@ quote_into :: proc(b: ^strings.Builder, arg: string) {
 	strings.write_byte(b, '"')
 }
 
-// A run's child: the job holding its process tree, the process and the read ends of its pipes.
 @(private)
 Child :: struct {
 	job, process:   w.HANDLE,
@@ -443,7 +436,6 @@ child_start :: proc(
 	return .None
 }
 
-// Creates an anonymous pipe whose write end the child inherits and whose read end the app keeps.
 @(private, require_results)
 pipe :: proc(read, write: ^w.HANDLE, inheritable: ^w.SECURITY_ATTRIBUTES) -> bool {
 	if !bool(w.CreatePipe(read, write, inheritable, PIPE_BYTES)) {return false}
@@ -508,7 +500,6 @@ Stream :: struct {
 	after_cr:   bool,
 }
 
-// Reads whatever the pipe holds without blocking; `moved` is whether anything was read.
 @(private, require_results)
 pump :: proc(s: ^Stream) -> (moved: bool, ok: bool) {
 	if s.eof {return false, true}
@@ -531,8 +522,6 @@ pump :: proc(s: ^Stream) -> (moved: bool, ok: bool) {
 	return read > 0, read_ok
 }
 
-// Hands on_line every complete stdout line not handed over yet, and the last unterminated one at
-// the end of the output.
 @(private)
 emit_lines :: proc(s: ^Stream, on_line: Line_Proc, user: rawptr) {
 	for s.scanned < len(s.data) {
@@ -557,7 +546,6 @@ emit_lines :: proc(s: ^Stream, on_line: Line_Proc, user: rawptr) {
 	}
 }
 
-// Walks a snapshot of the running processes; `name` holds the current entry's executable name.
 @(private)
 Process_Iterator :: struct {
 	snapshot: w.HANDLE,
@@ -574,7 +562,7 @@ process_iterator_init :: proc(it: ^Process_Iterator) -> bool {
 	return true
 }
 
-// The next process's executable name, valid until the next call.
+// Valid until the next call.
 @(private, require_results)
 process_iterator_next :: proc(it: ^Process_Iterator) -> (name: string, ok: bool) {
 	if it.started {

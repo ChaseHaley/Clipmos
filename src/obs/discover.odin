@@ -9,12 +9,10 @@ import "clipmos:process"
 import "clipmos:steam"
 import "clipmos:winreg"
 
-// The OBS executable's name and where it sits under an OBS install folder.
 @(private)
 OBS_EXE_NAME :: "obs64.exe"
 @(private)
 OBS_EXE_SUBPATH :: `\bin\64bit\obs64.exe`
-// Where OBS sits under a Steam library and under a Program Files folder.
 @(private)
 OBS_STEAM_SUBPATH :: `\steamapps\common\OBS Studio`
 @(private)
@@ -73,7 +71,6 @@ obs_exe_candidates :: proc(
 	return candidates
 }
 
-// The first of `candidates` that is an existing file, cloned with `allocator`.
 @(require_results)
 first_existing :: proc(candidates: []string, allocator := context.allocator) -> (path: string, ok: bool) {
 	for candidate in candidates {
@@ -147,8 +144,6 @@ uninstall_install_dirs :: proc(allocator: runtime.Allocator) -> [dynamic]string 
 	return dirs
 }
 
-// Appends `<dir><sub_path>\bin\64bit\obs64.exe` (with the list's allocator) unless `dir` is empty after
-// normalising or the path is already listed, ignoring case.
 @(private)
 add_exe_candidate :: proc(candidates: ^[dynamic]string, dir, sub_path: string) {
 	normal := steam.normalize_dir(dir)
@@ -167,7 +162,6 @@ has_suffix_fold :: proc(s, suffix: string) -> bool {
 	return len(s) >= len(suffix) && strings.equal_fold(s[len(s) - len(suffix):], suffix)
 }
 
-// The byte index of the first case-insensitive match of the ASCII `pattern` in `s`, or -1.
 @(private)
 index_fold :: proc(s, pattern: string) -> int {
 	for i in 0 ..= len(s) - len(pattern) {
