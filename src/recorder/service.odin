@@ -2,6 +2,7 @@ package recorder
 
 import "base:runtime"
 import "clipmos:buffer"
+import "clipmos:games"
 import "clipmos:obs"
 import "clipmos:process"
 import "core:fmt"
@@ -551,12 +552,7 @@ scan_processes :: proc(s: ^Service) -> (game_running: bool) {
 		for name in names {
 			if obs.is_obs_process(name) {obs_running = true}
 			if game != "" {continue}
-			for entry in s.cfg.watched_games {
-				if strings.equal_fold(entry, name) {
-					game = entry
-					break
-				}
-			}
+			if entry, ok := games.watched_match(s.cfg.watched_games[:], name); ok {game = entry}
 		}
 	}
 	s.obs_process_running = obs_running

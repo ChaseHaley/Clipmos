@@ -348,7 +348,10 @@ tap :: proc(a: ^app.App, key: input.Key, modifiers: input.Modifiers = {}) {
 @(private = "file")
 editor_drags :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	segments := app.services_segments(a)
-	song := montage.Audio_Source{path = segments[0].path, filename = "segment_1.mp4", serve_name = "s1"}
+	_ = os.make_directory_all(a.paths.audio_cache_dir)
+	cached, _ := os.join_path({a.paths.audio_cache_dir, "s1.mp4"}, context.temp_allocator)
+	if !testing.expect_value(t, os.copy_file(cached, segments[0].path), nil) {return}
+	song := montage.Audio_Source{serve_name = "s1.mp4"}
 	track := montage.add_track(&a.montage)
 	_ = montage.add_audio_clip(&a.montage, track, song, 0.5, 0, 1, 0)
 	pump(a, 5, nil)
@@ -420,7 +423,8 @@ tracks_music: string
 editor_tracks :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	// In the app's data folder, which outlives the scenario's frames; pump frees the temp allocator every
 	// frame.
-	tracks_music = fmt.aprintf("%s/pulse.m4a", a.paths.data_dir)
+	_ = os.make_directory_all(a.paths.audio_cache_dir)
+	tracks_music = fmt.aprintf("%s/pulse.m4a", a.paths.audio_cache_dir)
 	defer delete(tracks_music)
 	state, stdout, stderr, exec_error := os.process_exec(
 		{
@@ -436,7 +440,7 @@ editor_tracks :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	defer delete(stderr)
 	made := exec_error == nil && state.exit_code == 0
 	if !testing.expectf(t, made, "%s: ffmpeg failed: %s", name, string(stderr)) {return}
-	source := montage.Audio_Source{path = tracks_music, filename = "pulse.m4a", serve_name = "pulse.m4a"}
+	source := montage.Audio_Source{serve_name = "pulse.m4a"}
 	music := montage.add_track(&a.montage)
 	clip := montage.add_audio_clip(&a.montage, music, source, 0.5, 0, 4, 0)
 	montage.set_audio_fades(&a.montage, clip, 1, 1.5)

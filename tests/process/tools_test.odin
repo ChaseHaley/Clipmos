@@ -72,3 +72,26 @@ resolve_tool_in_ignores_a_directory_named_like_the_tool :: proc(t: ^testing.T) {
 	want := place_tool(t, second, "ffmpeg.exe")
 	testing.expect_value(t, process.resolve_tool_in("ffmpeg", {first, second}, context.temp_allocator), want)
 }
+
+@(test)
+tool_in_bin_tracks_the_managed_copy :: proc(t: ^testing.T) {
+	_, _, bin := tool_dirs(t)
+	tools: process.Tools
+	process.tools_init(&tools, bin)
+	defer process.tools_destroy(&tools)
+	want, _ := os.join_path({bin, "yt-dlp.exe"}, context.temp_allocator)
+	target, managed := process.tool_in_bin(&tools, .Yt_Dlp, context.temp_allocator)
+	testing.expect_value(t, target, want)
+	testing.expect(t, !managed, "a missing tool is not the managed copy")
+
+	place_tool(t, bin, "yt-dlp.exe")
+	process.tools_refresh(&tools)
+	target, managed = process.tool_in_bin(&tools, .Yt_Dlp, context.temp_allocator)
+	resolved := process.tool_path(&tools, .Yt_Dlp, context.temp_allocator)
+	testing.expect_value(t, target, want)
+	testing.expect_value(t, managed, resolved == want)
+	testing.expect_value(t, os.remove(want), nil)
+	process.tools_refresh(&tools)
+	_, managed = process.tool_in_bin(&tools, .Yt_Dlp, context.temp_allocator)
+	testing.expect(t, !managed, "a removed tool is no longer managed")
+}

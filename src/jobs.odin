@@ -230,7 +230,8 @@ jobs_export_editor :: proc(a: ^App, target: Export_Target, compression: export.C
 		notify(a, .Info, "Add clips to the Editor first")
 		return
 	}
-	request, skipped := jobs_montage_request(a.montage, services_segments(a), jobs_dir(a, target))
+	request, skipped := jobs_montage_request(
+		a.montage, services_segments(a), jobs_dir(a, target), a.paths.audio_cache_dir)
 	if skipped == len(a.montage.parts) {
 		export.request_destroy(&request)
 		verb := jobs_verb(target)
@@ -266,7 +267,7 @@ jobs_export_plans :: proc(
 			request = export.clip_request(segments, range.in_ms, range.out_ms, "", context.temp_allocator)
 		}
 	case .Editor:
-		request, _ = jobs_montage_request(a.montage, segments, "", context.temp_allocator)
+		request, _ = jobs_montage_request(a.montage, segments, "", a.paths.audio_cache_dir, context.temp_allocator)
 	}
 	for &p, c in plans {p = export.plan(request, jobs_output(a, target, c))}
 	return
@@ -292,7 +293,7 @@ with export.request_destroy.
 jobs_montage_request :: proc(
 	m: montage.Montage,
 	segments: []buffer.Segment,
-	dir: string,
+	dir, audio_dir: string,
 	allocator := context.allocator,
 ) -> (
 	req: export.Request,
@@ -304,7 +305,7 @@ jobs_montage_request :: proc(
 	req = export.Request {
 		segments = segments,
 		parts    = parts,
-		audio    = jobs_montage_audio(m, covered, allocator),
+		audio    = jobs_montage_audio(m, covered, audio_dir, allocator),
 		title    = strings.clone(m.title, allocator),
 		fallback = "montage",
 		dir      = strings.clone(dir, allocator),
@@ -353,6 +354,7 @@ jobs_montage_parts :: proc(
 jobs_montage_audio :: proc(
 	m: montage.Montage,
 	covered: []bool,
+	audio_dir: string,
 	allocator: runtime.Allocator,
 ) -> []export.Audio_Clip {
 	clips := make([dynamic]export.Audio_Clip, allocator)
@@ -370,7 +372,7 @@ jobs_montage_audio :: proc(
 				lo, hi := max(c.at_secs, span_start), min(clip_end, span_end)
 				if hi <= lo {continue}
 				piece := export.Audio_Clip {
-					path          = c.source.path,
+					path          = c.source.serve_name,
 					at_secs       = exported_start + (lo - span_start),
 					in_secs       = c.in_secs + (lo - c.at_secs),
 					length_secs   = hi - lo,
@@ -393,7 +395,7 @@ jobs_montage_audio :: proc(
 			for &piece in clips[first:] {
 				piece.fade_in_secs = min(piece.fade_in_secs, piece.length_secs)
 				piece.fade_out_secs = min(piece.fade_out_secs, piece.length_secs - piece.fade_in_secs)
-				piece.path = strings.clone(piece.path, allocator)
+				piece.path, _ = os.join_path({audio_dir, piece.path}, allocator)
 			}
 		}
 	}

@@ -2,6 +2,7 @@ package gsi
 
 import "core:os"
 import "core:strings"
+import "clipmos:fsx"
 import "clipmos:steam"
 
 Ensure_Outcome :: enum {
@@ -50,7 +51,7 @@ ensure_cs2_cfg_in :: proc(
 	outcome: Ensure_Outcome,
 	message: string,
 ) {
-	dir := steam.normalize_dir(cfg_dir)
+	dir := fsx.normalize_dir(cfg_dir)
 	path := strings.concatenate({dir, `\`, CFG_FILE_NAME}, context.temp_allocator)
 	legacy := strings.concatenate({dir, `\`, LEGACY_CFG_FILE_NAME}, context.temp_allocator)
 	current, read_err := os.read_entire_file(path, context.temp_allocator)

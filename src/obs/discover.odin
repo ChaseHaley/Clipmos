@@ -6,7 +6,7 @@ import "core:os"
 import "core:strings"
 import win "core:sys/windows"
 import "clipmos:process"
-import "clipmos:steam"
+import "clipmos:fsx"
 import "clipmos:winreg"
 
 @(private)
@@ -146,10 +146,10 @@ uninstall_install_dirs :: proc(allocator: runtime.Allocator) -> [dynamic]string 
 
 @(private)
 add_exe_candidate :: proc(candidates: ^[dynamic]string, dir, sub_path: string) {
-	normal := steam.normalize_dir(dir)
+	normal := fsx.normalize_dir(dir)
 	if normal == "" {return}
 	path := strings.concatenate({normal, sub_path, OBS_EXE_SUBPATH}, context.temp_allocator)
-	steam.add_unique(candidates, path)
+	fsx.add_unique(candidates, path)
 }
 
 @(private)

@@ -394,15 +394,15 @@ set_audio_fades :: proc(m: ^Montage, id: u64, fade_in, fade_out: f64) {
 	}
 }
 
-// Records the duration of the audio file at `path` on every clip playing it, shortening clips that ran
-// past its end. Clips starting at or after the end keep MIN_AUDIO_SECS of the file's end.
-set_audio_file_secs :: proc(m: ^Montage, path: string, secs: f64) {
+// Records the duration of `serve_name` on every clip playing it, shortening clips that ran past its end.
+// Clips starting at or after the end keep MIN_AUDIO_SECS of the file's end.
+set_audio_file_secs :: proc(m: ^Montage, serve_name: string, secs: f64) {
 	if !(secs > 0) {
 		return
 	}
 	for &track in m.tracks {
 		for &c in track.clips {
-			if c.source.path != path || c.file_secs == secs {
+			if c.source.serve_name != serve_name || c.file_secs == secs {
 				continue
 			}
 			c.file_secs = secs
@@ -461,16 +461,12 @@ fades_fit :: proc(c: ^Audio_Clip) {
 @(private)
 source_clone :: proc(s: Audio_Source, allocator := context.allocator) -> Audio_Source {
 	return Audio_Source {
-		path = strings.clone(s.path, allocator),
-		filename = strings.clone(s.filename, allocator),
 		serve_name = strings.clone(s.serve_name, allocator),
 	}
 }
 
 @(private)
 source_free :: proc(s: ^Audio_Source, allocator := context.allocator) {
-	delete(s.path, allocator)
-	delete(s.filename, allocator)
 	delete(s.serve_name, allocator)
 	s^ = {}
 }

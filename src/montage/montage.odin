@@ -10,10 +10,6 @@ package montage
 import "core:strings"
 
 Audio_Source :: struct {
-	// Absolute path of the file in the audio library.
-	path:       string,
-	// The name shown to the user.
-	filename:   string,
 	// The file's name inside the audio library directory.
 	serve_name: string,
 }

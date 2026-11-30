@@ -112,7 +112,7 @@ test_defaults_when_file_missing :: proc(t: ^testing.T) {
 	// Loading creates the folders but never writes the file.
 	testing.expect(t, os.is_directory(buffer_dir), "buffer folder not created")
 	testing.expect(t, os.is_directory(clips_dir), "clips folder not created")
-	testing.expect(t, os.is_directory(f.paths.audio_cache_dir), "audio cache folder not created")
+	testing.expect(t, !os.exists(f.paths.audio_cache_dir), "config created the audio library folder")
 	testing.expect(t, !os.exists(f.paths.config_file), "loading wrote config.json")
 }
 

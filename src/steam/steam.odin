@@ -5,6 +5,7 @@ package steam
 import "core:os"
 import "core:strings"
 import win "core:sys/windows"
+import "clipmos:fsx"
 import "clipmos:winreg"
 
 // Default Steam install folders, tried after the registry ones.
@@ -29,11 +30,11 @@ roots :: proc(allocator := context.allocator) -> [dynamic]string {
 	}
 	for v in values {
 		if text, ok := winreg.read_string(v.key, v.sub_key, v.value, context.temp_allocator); ok {
-			add_unique(&found, normalize_dir(text))
+			fsx.add_unique(&found, fsx.normalize_dir(text))
 		}
 	}
 	for root in DEFAULT_ROOTS {
-		add_unique(&found, root)
+		fsx.add_unique(&found, root)
 	}
 	return found
 }
@@ -41,7 +42,7 @@ roots :: proc(allocator := context.allocator) -> [dynamic]string {
 // The libraries `root\steamapps\libraryfolders.vdf` lists, in file order; none when it is missing or
 // malformed. Allocated with `allocator`.
 library_folders :: proc(root: string, allocator := context.allocator) -> [dynamic]Library {
-	vdf_path := strings.concatenate({normalize_dir(root), VDF_SUBPATH}, context.temp_allocator)
+	vdf_path := strings.concatenate({fsx.normalize_dir(root), VDF_SUBPATH}, context.temp_allocator)
 	text, read_err := os.read_entire_file(vdf_path, context.temp_allocator)
 	if read_err != nil {return make([dynamic]Library, allocator)}
 	listed, parsed := parse_library_folders(string(text), allocator)
@@ -62,17 +63,3 @@ libraries :: proc(allocator := context.allocator) -> [dynamic]string {
 	return all
 }
 
-// Allocated with the temp allocator.
-normalize_dir :: proc(path: string) -> string {
-	replaced, _ := strings.replace_all(strings.trim_space(path), "/", `\`, context.temp_allocator)
-	return strings.trim_right(replaced, `\`)
-}
-
-// Ignores case, as Windows paths do.
-add_unique :: proc(list: ^[dynamic]string, path: string) {
-	if path == "" {return}
-	for existing in list {
-		if strings.equal_fold(existing, path) {return}
-	}
-	append(list, strings.clone(path, list.allocator))
-}
