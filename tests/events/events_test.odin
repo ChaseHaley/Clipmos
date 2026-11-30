@@ -267,28 +267,42 @@ bookmarks_are_manual_with_uuid_v4 :: proc(t: ^testing.T) {
 	testing.expect_value(t, store.events[1].label, "Bookmark @ 12:00:00")
 }
 
+// Every kind survives events.json.
 @(test)
-filters_and_names :: proc(t: ^testing.T) {
+every_kind_round_trips_through_the_file :: proc(t: ^testing.T) {
+	path := join(temp_dir(t), "events.json")
+	store: events.Store
+	events.store_load(&store, path)
+	defer events.store_destroy(&store)
 	for k in events.Kind {
-		name := events.kind_name(k)
-		back, ok := events.kind_from_name(name)
-		testing.expectf(t, ok && back == k, "%v's name %q does not map back", k, name)
-		testing.expect_value(t, events.filter_match(k, {}), k != .Session_Change)
-		multikill := strings.has_prefix(name, "multikill_")
-		testing.expect_value(t, events.filter_match(k, {.Multikills}), !multikill && k != .Session_Change)
-		bomb := strings.has_prefix(name, "bomb_")
-		testing.expect_value(t, events.filter_match(k, events.HIDE_ALL &~ {.Bomb}), bomb)
+		events.store_add(&store, ev(1000 * i64(k), k))
 	}
-	kills := bit_set[events.Kind]{
-		.Kill, .Headshot, .Knife_Kill, .Zeus_Kill, .Blind_Kill, .Smoke_Kill,
-		.Multikill_2k, .Multikill_3k, .Multikill_4k, .Multikill_5k,
+	testing.expect(t, events.store_save(&store))
+	loaded: events.Store
+	events.store_load(&loaded, path)
+	defer events.store_destroy(&loaded)
+	if testing.expect_value(t, len(loaded.events), len(events.Kind)) {
+		for e, i in loaded.events {
+			testing.expect_value(t, e.kind, store.events[i].kind)
+		}
 	}
+}
+
+// Hiding a category hides exactly its kinds; session markers belong to none and never show.
+@(test)
+filter_hides_by_category :: proc(t: ^testing.T) {
 	for k in events.Kind {
-		testing.expect_value(t, events.filter_match(k, events.HIDE_ALL &~ {.Kills, .Multikills}), k in kills)
-		testing.expect_value(t, events.kind_is_kill(k), k in kills)
+		category, has := events.kind_category(k)
+		testing.expect_value(t, has, k != .Session_Change)
+		testing.expect_value(t, events.filter_match(k, {}), has)
+		for c in events.Category {
+			testing.expectf(t, events.filter_match(k, {c}) == (has && c != category), "%v hiding %v", k, c)
+			testing.expectf(t, events.filter_match(k, events.HIDE_ALL &~ {c}) == (has && c == category),
+				"%v showing only %v", k, c)
+		}
 	}
-	_, ok := events.kind_from_name("no_such_kind")
-	testing.expect(t, !ok, "an unknown name mapped to a kind")
+	testing.expect(t, events.kind_is_kill(.Kill) && events.kind_is_kill(.Multikill_5k))
+	testing.expect(t, !events.kind_is_kill(.Death) && !events.kind_is_kill(.Bomb_Planted))
 }
 
 // The hidden categories survive config.json's names, which ignore unknown entries.
