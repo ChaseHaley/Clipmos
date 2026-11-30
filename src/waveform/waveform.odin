@@ -35,6 +35,7 @@ Decode_Status :: enum {
 }
 
 // A trailing partial bucket counts.
+@(private)
 bucket_count :: proc(byte_count: int) -> int {
 	samples := byte_count / 2
 	return (samples + SAMPLES_PER_BUCKET - 1) / SAMPLES_PER_BUCKET
@@ -45,6 +46,7 @@ Fills `out` with the peaks of `pcm`, mono signed 16-bit little-endian samples: o
 |sample| of bucket i scaled to 0..255, rounded. `out` must hold bucket_count(len(pcm)) bytes; a trailing
 odd byte is ignored.
 */
+@(private)
 extract :: proc(pcm: []u8, out: []u8) {
 	samples := len(pcm) / 2
 	for i in 0 ..< len(out) {
@@ -137,6 +139,7 @@ evenly, for buckets whose first starts at `at` seconds. A column narrower than a
 it lies in; columns the buckets do not reach keep their value. `blocks` holds the peak of each complete
 BLOCK_BUCKETS run of `buckets` (or fewer, or none). Allocates nothing.
 */
+@(private)
 fold :: proc(out: []f32, from, to, at: f64, buckets, blocks: []u8) {
 	n := len(out)
 	if n == 0 || to <= from || len(buckets) == 0 {return}
@@ -158,6 +161,7 @@ fold :: proc(out: []f32, from, to, at: f64, buckets, blocks: []u8) {
 
 // Sets out[i] to -1 (not analysed) for every column overlapping [span_from, span_to) seconds, the columns
 // splitting [from, to) evenly.
+@(private)
 mark_unknown :: proc(out: []f32, from, to, span_from, span_to: f64) {
 	n := len(out)
 	if n == 0 || to <= from || span_to <= span_from {return}
