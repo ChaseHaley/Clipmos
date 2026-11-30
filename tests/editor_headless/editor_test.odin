@@ -157,10 +157,11 @@ check_popup_escape :: proc(t: ^testing.T, a: ^app.App) {
 @(private = "file")
 check_master_volume :: proc(t: ^testing.T, a: ^app.App, root: string) {
 	// Not in the temp allocator, which every turn of the app's loop frees.
-	music := fmt.aprintf("%s/music.m4a", root)
+	_ = os.make_directory_all(a.paths.audio_cache_dir)
+	music := fmt.aprintf("%s/music.m4a", a.paths.audio_cache_dir)
 	defer delete(music)
 	if !make_music(t, music) {return}
-	source := montage.Audio_Source{path = music, filename = "music.m4a", serve_name = "music.m4a"}
+	source := montage.Audio_Source{serve_name = "music.m4a"}
 	track = montage.add_track(&a.montage)
 	montage.add_audio_clip(&a.montage, track, source, 0, 0, 10, 10)
 	montage.set_volume(&a.montage, track, 0.5)

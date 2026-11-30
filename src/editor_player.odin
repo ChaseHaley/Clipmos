@@ -709,7 +709,7 @@ editor_audio_hold :: proc(
 	}
 	fade := montage.audio_fade_gain(clip, out if play else clip.at_secs)
 	volume = montage.audio_clip_gain(track, clip) * fade * 100 * editor_master_gain(a)
-	return clip.source.path, file_secs, volume, play, true
+	return library_audio_path(a, clip.source.serve_name), file_secs, volume, play, true
 }
 
 @(private = "file")

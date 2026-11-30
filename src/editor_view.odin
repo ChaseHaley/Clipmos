@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:math"
 import "core:strconv"
 import "core:strings"
+import "clipmos:audiolib"
 import "clipmos:montage"
 import "clipmos:timeline"
 
@@ -452,7 +453,7 @@ editor_audio_inspector_draw :: proc(a: ^App, area: ^Rect, c: montage.Audio_Clip,
 	text(a, head, "Selected Audio", .Title, pal.text)
 	text(a, head, timeline_duration_text(c.length_secs, true), .Mono, pal.muted, .Right)
 	_ = cut_top(area, small_gap)
-	text(a, cut_top(area, dp(a, 18)), c.source.filename, .Small, pal.muted)
+	text(a, cut_top(area, dp(a, 18)), audiolib.display_name(c.source.serve_name), .Small, pal.muted)
 	_ = cut_top(area, gap)
 
 	volume := c.volume

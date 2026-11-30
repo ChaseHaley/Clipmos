@@ -392,7 +392,7 @@ montage_json_round_trips_tracks_and_clips :: proc(t: ^testing.T) {
 	montage.set_volume(&saved, second, 0.4)
 	montage.remove_part(&saved, first)
 	third := montage.add_part(&saved, 1_700_000_030_000, 1_700_000_031_000, "last")
-	song := montage.Audio_Source{path = `C:\Music\a b.mp3`, filename = "a b.mp3", serve_name = "uuid_a b.mp3"}
+	song := montage.Audio_Source{serve_name = "uuid_a b.mp3"}
 	music := montage.add_track(&saved)
 	montage.set_volume(&saved, music, 0.7)
 	montage.set_muted(&saved, music, true)
@@ -406,6 +406,10 @@ montage_json_round_trips_tracks_and_clips :: proc(t: ^testing.T) {
 	}
 	temp_path := strings.concatenate({path, ".tmp"}, context.temp_allocator)
 	testing.expect(t, !os.exists(temp_path), "the temporary file must be gone")
+	data, read_err := os.read_entire_file(path, context.temp_allocator)
+	testing.expect_value(t, read_err, nil)
+	testing.expect(t, strings.contains(string(data), `"serve_name"`))
+	testing.expect(t, !strings.contains(string(data), `"path"`) && !strings.contains(string(data), `"filename"`))
 
 	loaded: montage.Montage
 	montage.montage_init(&loaded)
@@ -470,7 +474,6 @@ version_1_music_becomes_an_audio_track :: proc(t: ^testing.T) {
 	testing.expect_value(t, track.name, "Music")
 	testing.expect_value(t, track.volume, 1.0)
 	c := track.clips[0]
-	testing.expect_value(t, c.source.path, `C:\Music\a.mp3`)
 	testing.expect_value(t, c.source.serve_name, "uuid_a.mp3")
 	testing.expect_value(t, c.at_secs, 0.0)
 	testing.expect_value(t, c.in_secs, 15.0)
@@ -544,8 +547,8 @@ audio_clips_place_without_overlapping :: proc(t: ^testing.T) {
 	m: montage.Montage
 	montage.montage_init(&m)
 	defer montage.montage_destroy(&m)
-	song := montage.Audio_Source{path = "song.mp3", filename = "song.mp3", serve_name = "u_song.mp3"}
-	hit := montage.Audio_Source{path = "hit.wav", filename = "hit.wav", serve_name = "u_hit.wav"}
+	song := montage.Audio_Source{serve_name = "u_song.mp3"}
+	hit := montage.Audio_Source{serve_name = "u_hit.wav"}
 
 	// The first clip makes a track; one that would overlap goes on a new track below.
 	first := montage.place_audio_clip(&m, song, 2, 10, 0)
@@ -596,7 +599,7 @@ audio_clip_trims_splits_and_fades :: proc(t: ^testing.T) {
 	m: montage.Montage
 	montage.montage_init(&m)
 	defer montage.montage_destroy(&m)
-	song := montage.Audio_Source{path = "song.mp3", filename = "song.mp3", serve_name = "u_song.mp3"}
+	song := montage.Audio_Source{serve_name = "u_song.mp3"}
 	track := montage.add_track(&m)
 	before := montage.add_audio_clip(&m, track, song, 0, 0, 2, 0)
 	id := montage.add_audio_clip(&m, track, song, 5, 10, 10, 30)
@@ -616,7 +619,7 @@ audio_clip_trims_splits_and_fades :: proc(t: ^testing.T) {
 	// The end stops at the next clip, and at the end of the file once that is known.
 	montage.trim_audio_clip(&m, id, .End, 40)
 	testing.expect_value(t, montage.audio_clip_end(clip(m, id)), 20.0)
-	montage.set_audio_file_secs(&m, "song.mp3", 12)
+	montage.set_audio_file_secs(&m, "u_song.mp3", 12)
 	c = clip(m, id)
 	testing.expect(t, c.file_secs == 12 && c.length_secs == 5, "the clip shrinks to the file's end")
 	testing.expect_value(t, clip(m, after).length_secs, 3.0)
@@ -658,7 +661,7 @@ montage_clone_is_deep :: proc(t: ^testing.T) {
 	defer montage.montage_destroy(&m)
 	part := montage.add_part(&m, 0, 4_000, "a")
 	track := montage.add_track(&m)
-	song := montage.Audio_Source{path = "song.mp3", filename = "song.mp3", serve_name = "u_song.mp3"}
+	song := montage.Audio_Source{serve_name = "u_song.mp3"}
 	clip := montage.add_audio_clip(&m, track, song, 0, 0, 3, 0)
 
 	copy := montage.montage_clone(m)
@@ -668,7 +671,7 @@ montage_clone_is_deep :: proc(t: ^testing.T) {
 	testing.expect_value(t, copy.parts[0].label, "a")
 	if testing.expect_value(t, len(copy.tracks), 1) {
 		testing.expect_value(t, copy.tracks[0].clips[0].length_secs, 3.0)
-		testing.expect_value(t, copy.tracks[0].clips[0].source.path, "song.mp3")
+		testing.expect_value(t, copy.tracks[0].clips[0].source.serve_name, "u_song.mp3")
 	}
 	montage.montage_destroy(&copy)
 }
@@ -680,7 +683,7 @@ volume_and_mute_go_to_what_the_id_names :: proc(t: ^testing.T) {
 	defer montage.montage_destroy(&m)
 	part := montage.add_part(&m, 0, 2_000, "A")
 	track := montage.add_track(&m)
-	song := montage.Audio_Source{path = "song.mp3", filename = "song.mp3", serve_name = "u_song.mp3"}
+	song := montage.Audio_Source{serve_name = "u_song.mp3"}
 	clip := montage.add_audio_clip(&m, track, song, 0, 0, 1, 0)
 
 	montage.set_volume(&m, part, 9)
@@ -715,7 +718,7 @@ edit_points_leave_out_what_the_edit_moves :: proc(t: ^testing.T) {
 	b := montage.add_part(&m, 10_000, 13_000, "B")
 	_ = montage.add_part(&m, 20_000, 21_000, "C")
 	track := montage.add_track(&m)
-	song := montage.Audio_Source{path = "song.mp3", filename = "song.mp3", serve_name = "u_song.mp3"}
+	song := montage.Audio_Source{serve_name = "u_song.mp3"}
 	clip := montage.add_audio_clip(&m, track, song, 1, 0, 0.5, 0)
 
 	sum :: proc(points: [dynamic]f64) -> (total: f64) {
@@ -731,4 +734,58 @@ edit_points_leave_out_what_the_edit_moves :: proc(t: ^testing.T) {
 	testing.expect_value(t, sum(part_edit), 0 + 6 + 0 + 2 + 1 + 1.5)
 	clip_edit := montage.edit_points(m, clip, context.temp_allocator)
 	testing.expect_value(t, sum(clip_edit), 0 + 6 + 0 + 2 + 5)
+}
+
+@(test)
+old_audio_sources_load_as_portable_library_names :: proc(t: ^testing.T) {
+	dir, err := os.make_directory_temp("", "clipmos_montage_migrate_*", context.allocator)
+	if !testing.expect_value(t, err, nil) {return}
+	defer delete(dir)
+	defer os.remove_all(dir)
+	path, _ := os.join_path({dir, "montage.json"}, context.temp_allocator)
+	cases := []struct {
+		json: string,
+		names: []string,
+	} {
+		{
+			`{"music": {"path": "C:\\old-data\\audio_cache\\uuid_song.mp3", "filename": "song.mp3"}}`,
+			{"uuid_song.mp3"},
+		},
+		{
+			`{"music": {"filename": "C:\\old-data\\uuid_song.mp3"}}`,
+			{"uuid_song.mp3"},
+		},
+		{
+			`{"version": 2, "tracks": [{"id": 1, "volume": 1, "clips": [
+				{"id": 2, "length_secs": 1, "source": {
+					"path": "C:\\old-data\\audio_cache\\uuid_song.mp3", "filename": "song.mp3"}},
+				{"id": 3, "at_secs": 1, "length_secs": 1, "source": {"filename": "uuid_hit.wav"}},
+				{"id": 4, "at_secs": 2, "length_secs": 1, "source": {"serve_name": "uuid_only.mp3"}},
+				{"id": 5, "at_secs": 3, "length_secs": 1, "source": {}}
+			]}]}`,
+			{"uuid_song.mp3", "uuid_hit.wav", "uuid_only.mp3"},
+		},
+	}
+	for c in cases {
+		if !testing.expect_value(t, os.write_entire_file(path, c.json), nil) {continue}
+		m: montage.Montage
+		montage.montage_init(&m)
+		defer montage.montage_destroy(&m)
+		montage.montage_load(&m, path)
+		if !testing.expect_value(t, len(m.tracks), 1) {continue}
+		if !testing.expect_value(t, len(m.tracks[0].clips), len(c.names)) {continue}
+		for name, i in c.names {
+			testing.expect_value(t, m.tracks[0].clips[i].source.serve_name, name)
+		}
+		if !testing.expect(t, montage.montage_save(m, path)) {continue}
+		reloaded: montage.Montage
+		montage.montage_init(&reloaded)
+		defer montage.montage_destroy(&reloaded)
+		montage.montage_load(&reloaded, path)
+		if !testing.expect_value(t, len(reloaded.tracks), 1) {continue}
+		if !testing.expect_value(t, len(reloaded.tracks[0].clips), len(c.names)) {continue}
+		for name, i in c.names {
+			testing.expect_value(t, reloaded.tracks[0].clips[i].source.serve_name, name)
+		}
+	}
 }

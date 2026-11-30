@@ -24,7 +24,7 @@ montage_request_carries_covered_parts_resolved :: proc(t: ^testing.T) {
 	montage.set_volume(&m, b, 1.5)
 	montage.set_volume(&m, montage.CLIP_AUDIO_ID, 0.8)
 
-	req, skipped := app.jobs_montage_request(m, segments, `C:\clips`)
+	req, skipped := app.jobs_montage_request(m, segments, `C:\clips`, `C:\audio_cache`)
 	defer export.request_destroy(&req)
 	testing.expect_value(t, skipped, 1)
 	testing.expect_value(t, req.fallback, "montage")
@@ -41,7 +41,7 @@ montage_request_carries_covered_parts_resolved :: proc(t: ^testing.T) {
 
 	// Muting the Clip Audio track mutes every part.
 	montage.set_muted(&m, montage.CLIP_AUDIO_ID, true)
-	muted, _ := app.jobs_montage_request(m, segments, "")
+	muted, _ := app.jobs_montage_request(m, segments, "", `C:\audio_cache`)
 	defer export.request_destroy(&muted)
 	for part in muted.parts {testing.expect(t, part.muted)}
 }
@@ -58,7 +58,7 @@ montage_request_audio_follows_the_exported_parts :: proc(t: ^testing.T) {
 	montage.add_part(&m, 0, 4_000, "a")
 	montage.add_part(&m, 10_000, 14_000, "pruned")
 	montage.add_part(&m, 20_000, 24_000, "c")
-	song := montage.Audio_Source{path = "song.mp3", filename = "song.mp3", serve_name = "u_song.mp3"}
+	song := montage.Audio_Source{serve_name = "u_song.mp3"}
 	music := montage.add_track(&m)
 	montage.set_volume(&m, music, 0.5)
 	// 2..10 s: across the pruned part, so it is cut into two pieces.
@@ -71,7 +71,7 @@ montage_request_audio_follows_the_exported_parts :: proc(t: ^testing.T) {
 	montage.set_muted(&m, muted, true)
 
 	pruned := []buffer.Segment{{start_ms = 0, end_ms = 5_000}, {start_ms = 19_000, end_ms = 25_000}}
-	req, _ := app.jobs_montage_request(m, pruned, "")
+	req, _ := app.jobs_montage_request(m, pruned, "", `C:\audio_cache`)
 	defer export.request_destroy(&req)
 	Want :: struct {
 		at, in_secs, length, fade_in, fade_out: f64,
@@ -83,7 +83,8 @@ montage_request_audio_follows_the_exported_parts :: proc(t: ^testing.T) {
 		testing.expectf(
 			t,
 			c.at_secs == w.at && c.in_secs == w.in_secs && c.length_secs == w.length &&
-			c.fade_in_secs == w.fade_in && c.fade_out_secs == w.fade_out && c.volume == 0.5 && c.path == "song.mp3",
+			c.fade_in_secs == w.fade_in && c.fade_out_secs == w.fade_out && c.volume == 0.5 &&
+			c.path == `C:\audio_cache\u_song.mp3`,
 			"piece %d: got %v, expected %v",
 			i,
 			c,
@@ -93,7 +94,7 @@ montage_request_audio_follows_the_exported_parts :: proc(t: ^testing.T) {
 
 	// With every part there, the first clip stays whole.
 	whole_segments := []buffer.Segment{{start_ms = 0, end_ms = 25_000}}
-	whole, _ := app.jobs_montage_request(m, whole_segments, "")
+	whole, _ := app.jobs_montage_request(m, whole_segments, "", `C:\audio_cache`)
 	defer export.request_destroy(&whole)
 	if testing.expect(t, len(whole.audio) >= 1) {
 		c := whole.audio[0]
@@ -122,7 +123,7 @@ montage_export_length_counts_what_the_export_renders :: proc(t: ^testing.T) {
 	montage.add_part(&m, 230_000, 240_000, "pruned")
 	montage.add_part(&m, 359_000, 360_000, "end of c")
 
-	req, _ := app.jobs_montage_request(m, segments, "")
+	req, _ := app.jobs_montage_request(m, segments, "", `C:\audio_cache`)
 	defer export.request_destroy(&req)
 	// 19.5 s across the 500 ms split gap, 10 s at double speed, the pruned part left out, then 1 s.
 	secs, _ := export.measure(req)

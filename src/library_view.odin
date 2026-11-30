@@ -182,12 +182,17 @@ library_job_running :: proc(a: ^App) -> bool {
 	return kind == .Youtube_Import || kind == .Ytdlp_Install || kind == .Ytdlp_Update
 }
 
+library_audio_path :: proc(a: ^App, serve_name: string) -> string {
+	path, _ := os.join_path({a.paths.audio_cache_dir, serve_name}, context.temp_allocator)
+	return path
+}
+
 // Lays `item` on the timeline at output time `at` and selects the new clip: on the track with id `track`,
 // at the free place nearest `at`, or with `track` 0 on the first track with room at `at`, or a new one. It
 // plays to the montage's end, or as long as the file when that is shorter.
 library_add_clip :: proc(a: ^App, item: audiolib.Item, at: f64, track: u64) {
 	file_secs, _ := waveform_file_secs(a, item.path)
-	source := montage.Audio_Source{path = item.path, filename = item.filename, serve_name = item.serve_name}
+	source := montage.Audio_Source{serve_name = item.serve_name}
 	length := editor_audio_length(a, at, file_secs)
 	id: u64
 	if track == 0 {

@@ -1,5 +1,8 @@
 package main
 
+import "core:os"
+import "core:strings"
+import "clipmos:fsx"
 import "clipmos:montage"
 
 // How many montage edits undo can take back.
@@ -60,13 +63,17 @@ history_redo :: proc(a: ^App) -> bool {
 // every state the history holds. It is a fact about the file rather than an edit: it is saved, but makes
 // no undo step and does not join a pending one.
 montage_learn_file_secs :: proc(a: ^App, path: string, secs: f64) {
+	if !strings.equal_fold(fsx.normalize_dir(os.dir(path)), fsx.normalize_dir(a.paths.audio_cache_dir)) {
+		return
+	}
+	serve_name := os.base(path)
 	h := &a.history
 	pending := history_pending(a)
 	base_revision := h.base.revision
-	montage.set_audio_file_secs(&a.montage, path, secs)
-	montage.set_audio_file_secs(&h.base, path, secs)
-	for &m in h.undo {montage.set_audio_file_secs(&m, path, secs)}
-	for &m in h.redo {montage.set_audio_file_secs(&m, path, secs)}
+	montage.set_audio_file_secs(&a.montage, serve_name, secs)
+	montage.set_audio_file_secs(&h.base, serve_name, secs)
+	for &m in h.undo {montage.set_audio_file_secs(&m, serve_name, secs)}
+	for &m in h.redo {montage.set_audio_file_secs(&m, serve_name, secs)}
 	h.base.revision = base_revision if pending else a.montage.revision
 }
 

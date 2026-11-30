@@ -7,9 +7,9 @@ import "core:strings"
 import "clipmos:fsx"
 
 // The montage.json format this package writes. Version 1 files, without a version, had no audio tracks and
-// no part gain, and one looping music file instead.
+// no part gain, and one looping music file instead. Version 2 sources also stored absolute paths.
 @(private = "file")
-FILE_VERSION :: 2
+FILE_VERSION :: 3
 
 // The shape of montage.json: every Montage field except the revision.
 @(private = "file")
@@ -23,12 +23,26 @@ File :: struct {
 	tracks:      []Audio_Track,
 }
 
-// The music fields of a version 1 file, which are only read.
 @(private = "file")
-Legacy_Music :: struct {
-	music:             Audio_Source,
+Legacy_Source :: struct {
+	serve_name, path, filename: string,
+}
+
+@(private = "file")
+Legacy_Audio :: struct {
+	music:             Legacy_Source,
 	music_volume:      f64,
 	music_offset_secs: f64,
+	tracks:            []struct {
+		clips: []struct {source: Legacy_Source},
+	},
+}
+
+@(private = "file")
+legacy_source :: proc(source: Legacy_Source) -> Audio_Source {
+	if source.serve_name != "" {return {serve_name = source.serve_name}}
+	name := source.path if source.path != "" else source.filename
+	return {serve_name = os.base(name)} if name != "" else Audio_Source{}
 }
 
 // The music volume of version 1 files that do not say.
@@ -54,11 +68,16 @@ montage_load :: proc(m: ^Montage, path: string) {
 	if json.unmarshal(data, &file, allocator = context.temp_allocator) != nil {
 		return
 	}
-	legacy := Legacy_Music {
+	legacy := Legacy_Audio {
 		music_volume = LEGACY_MUSIC_VOLUME,
 	}
-	if file.version < 2 {
-		_ = json.unmarshal(data, &legacy, allocator = context.temp_allocator)
+	if file.version < 3 {
+		if json.unmarshal(data, &legacy, allocator = context.temp_allocator) != nil {return}
+		for &track, ti in file.tracks {
+			for &clip, ci in track.clips {
+				clip.source = legacy_source(legacy.tracks[ti].clips[ci].source)
+			}
+		}
 	}
 
 	allocator := m.parts.allocator
@@ -111,7 +130,7 @@ montage_load :: proc(m: ^Montage, path: string) {
 			clips  = make([dynamic]Audio_Clip, 0, len(track.clips), allocator),
 		}
 		for c in track.clips {
-			if !(c.length_secs >= MIN_AUDIO_SECS) || c.source.path == "" {
+			if !(c.length_secs >= MIN_AUDIO_SECS) || c.source.serve_name == "" {
 				continue
 			}
 			clip := c
@@ -128,7 +147,8 @@ montage_load :: proc(m: ^Montage, path: string) {
 		}
 		append(&m.tracks, loaded)
 	}
-	if file.version < 2 && legacy.music.path != "" {
+	music := legacy_source(legacy.music)
+	if file.version < 2 && music.serve_name != "" {
 		length := max(total_out_secs(m^), MIN_AUDIO_SECS)
 		track := Audio_Track {
 			id     = take_id(m),
@@ -140,7 +160,7 @@ montage_load :: proc(m: ^Montage, path: string) {
 			&track.clips,
 			Audio_Clip {
 				id = take_id(m),
-				source = source_clone(legacy.music, allocator),
+				source = source_clone(music, allocator),
 				in_secs = non_negative(legacy.music_offset_secs),
 				length_secs = length,
 				volume = clamp_finite(legacy.music_volume, 0, AUDIO_VOLUME_MAX, LEGACY_MUSIC_VOLUME),

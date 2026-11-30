@@ -5,6 +5,7 @@ import "core:math"
 import "core:strings"
 import "cosmos:render"
 import "cosmos:ui"
+import "clipmos:audiolib"
 import "clipmos:events"
 import "clipmos:montage"
 import "clipmos:timeline"
@@ -824,7 +825,7 @@ editor_track_lane :: proc(a: ^App, lane: Rect, index: int) {
 		id := id_of("editor.audio", int(c.id))
 		it := interact(a, id, hit)
 		if tl.drag.kind == .None {
-			tooltip_set(a, id, hit, fmt.tprintf("%s (%s)", c.source.filename,
+			tooltip_set(a, id, hit, fmt.tprintf("%s (%s)", audiolib.display_name(c.source.serve_name),
 				timeline_duration_text(c.length_secs, tenths = true)))
 		}
 		if it.pressed {
@@ -848,8 +849,8 @@ editor_track_lane :: proc(a: ^App, lane: Rect, index: int) {
 		if columns > 0 {
 			from := c.at_secs + f64(shown.x - block.x) / px
 			to := c.at_secs + f64(shown.x + shown.width - block.x) / px
-			waveform_file_columns(a, c.source.path, c.in_secs + (from - c.at_secs), c.in_secs + (to - c.at_secs),
-				tl.wave[:columns])
+			waveform_file_columns(a, library_audio_path(a, c.source.serve_name),
+				c.in_secs + (from - c.at_secs), c.in_secs + (to - c.at_secs), tl.wave[:columns])
 			step := (to - from) / f64(columns)
 			for &v, k in tl.wave[:columns] {
 				if v <= 0 {continue}
@@ -866,7 +867,7 @@ editor_track_lane :: proc(a: ^App, lane: Rect, index: int) {
 		layer_push(a, block)
 		name := rect_inset(block, dp(a, 6), dp(a, 3))
 		name.height = dp(a, 16)
-		text(a, name, c.source.filename, .Tiny, pal.text)
+		text(a, name, audiolib.display_name(c.source.serve_name), .Tiny, pal.text)
 		layer_pop(a)
 		if selected {stroke(a, block, pal.accent, radius, max(1, dp(a, 2)))}
 
@@ -1475,7 +1476,7 @@ editor_drag_overlay :: proc(a: ^App, rows: []Editor_Row, area: Rect) {
 		if ti, ci, ok := montage.find_audio_clip(a.montage, d.id); ok {
 			c := a.montage.tracks[ti].clips[ci]
 			ghost = editor_block(a, rows[len(rows) - 1].lane, d.drop_at, c.length_secs)
-			ghost_label = c.source.filename
+			ghost_label = audiolib.display_name(c.source.serve_name)
 		}
 	case d.kind == .Library && d.drop_row >= 0:
 		item, listed := library_item(a, tl.library_item)
