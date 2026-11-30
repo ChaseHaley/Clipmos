@@ -79,20 +79,16 @@ video_box :: proc(slot: Rect) -> Rect {
 	return {math.round(slot.x + (slot.width - w) / 2), math.round(slot.y + (slot.height - h) / 2), w, h}
 }
 
-// A volume setting kept in the config: a 0-100 level and a mute flag.
+// A volume the config keeps: a 0-100 level and a mute flag.
 Volume :: struct {
-	level: ^int,
-	muted: ^bool,
-}
-
-volume_level :: proc(v: Volume) -> int {
-	return clamp(v.level^, 0, 100)
+	level: int,
+	muted: bool,
 }
 
 // The factor a player's volume is multiplied by: 0 when muted. A player's mpv volume is 100 times this
 // (times whatever else scales it), so a muted Volume never uses mpv's own mute, which the Editor keeps for
 // its parts.
 volume_gain :: proc(v: Volume) -> f64 {
-	if v.muted^ {return 0}
-	return f64(volume_level(v)) / 100
+	if v.muted {return 0}
+	return f64(v.level) / 100
 }

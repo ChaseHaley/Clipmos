@@ -255,10 +255,10 @@ check_volume :: proc(t: ^testing.T, a: ^app.App) {
 	at := [2]f32{r.x + thumb / 2 + (r.width - thumb) * 0.3, r.y + r.height / 2}
 	move(a, at)
 	click(a, at, 20_000_000_000)
-	level :: proc(a: ^app.App) -> int {return app.volume_level(app.volume_of(a, .Viewer))}
+	level :: proc(a: ^app.App) -> int {return app.volume_of(a, .Viewer).level}
 	testing.expectf(t, abs(level(a) - 30) <= 1, "the slider set %d%%", level(a))
 	reaches :: proc(a: ^app.App) -> bool {
-		want := 0.0 if app.volume_of(a, .Viewer).muted^ else f64(level(a))
+		want := 0.0 if app.volume_of(a, .Viewer).muted else f64(level(a))
 		return abs(mpv_double(a, "volume") - want) < 0.5
 	}
 	testing.expectf(t, pump(a, 100, reaches), "mpv's volume is %v", mpv_double(a, "volume"))
@@ -278,7 +278,7 @@ check_volume :: proc(t: ^testing.T, a: ^app.App) {
 	centre := [2]f32{speaker.x + speaker.width / 2, speaker.y + speaker.height / 2}
 	move(a, centre)
 	click(a, centre, 23_000_000_000)
-	muted :: proc(a: ^app.App) -> bool {return app.volume_of(a, .Viewer).muted^}
+	muted :: proc(a: ^app.App) -> bool {return app.volume_of(a, .Viewer).muted}
 	testing.expect(t, muted(a), "the speaker button did not mute")
 	testing.expectf(t, pump(a, 100, reaches), "muted, mpv's volume is %v", mpv_double(a, "volume"))
 	click(a, centre, 26_000_000_000)

@@ -6,6 +6,7 @@ package main
 
 import "core:fmt"
 import "core:math"
+import "clipmos:config"
 
 // How many percent one wheel notch or an Up or Down key moves a volume.
 VOLUME_STEP :: 5
@@ -49,51 +50,51 @@ volume_names :: proc(of: Volume_Of) -> Volume_Names {
 	return names[of]
 }
 
-// The config's level and mute flag the volume `of` keeps, so they last across runs. The Editor's master is a
+// The level and mute settings of `of`, kept in the config so they last across runs. The Editor's master is a
 // monitoring level for the preview only: it scales what its players play, never the montage's own volumes or
 // the export.
+@(private = "file")
+VOLUME_SETTINGS :: [Volume_Of][2]config.Setting {
+	.Viewer        = {.Buffer_Volume, .Buffer_Muted},
+	.Editor_Master = {.Editor_Volume, .Editor_Muted},
+}
+
 volume_of :: proc(a: ^App, of: Volume_Of) -> Volume {
-	switch of {
-	case .Viewer:
-		return {&a.config.buffer_volume, &a.config.buffer_muted}
-	case .Editor_Master:
-		return {&a.config.editor_volume, &a.config.editor_muted}
-	}
-	return {}
+	settings := VOLUME_SETTINGS
+	level, muted := settings[of][0], settings[of][1]
+	return {clamp(config.number(&a.config, level)^, 0, 100), config.flag(&a.config, muted)^}
 }
 
 /*
 Sets the level of `of`, clamped to 0-100; a level above 0 also unmutes. The players take it on their next
-poll and the config is saved shortly after the last change. In fullscreen the dock, which holds the viewer's
-control, comes out briefly to show its level, also when it is already at the end it was pushed towards.
+poll. In fullscreen the dock, which holds the viewer's control, comes out briefly to show its level, also when
+it is already at the end it was pushed towards.
 */
 volume_set_level :: proc(a: ^App, of: Volume_Of, level: int) {
 	if of == .Viewer {fullscreen_flash(a, .Bottom)}
 	v := volume_of(a, of)
 	clamped := clamp(level, 0, 100)
-	if clamped == v.level^ && !(clamped > 0 && v.muted^) {return}
-	v.level^ = clamped
-	if clamped > 0 {v.muted^ = false}
-	services_config_changed(a)
+	settings := VOLUME_SETTINGS
+	if clamped != v.level {services_set_setting(a, settings[of][0], clamped)}
+	if clamped > 0 && v.muted {services_set_setting(a, settings[of][1], false)}
 }
 
 // Mutes or unmutes `of`, as volume_set_level sets its level.
 volume_set_muted :: proc(a: ^App, of: Volume_Of, muted: bool) {
 	if of == .Viewer {fullscreen_flash(a, .Bottom)}
-	v := volume_of(a, of)
-	if v.muted^ == muted {return}
-	v.muted^ = muted
-	services_config_changed(a)
+	if volume_of(a, of).muted == muted {return}
+	settings := VOLUME_SETTINGS
+	services_set_setting(a, settings[of][1], muted)
 }
 
 @(private = "file")
 volume_level_of :: proc(a: ^App, of: Volume_Of) -> int {
-	return volume_level(volume_of(a, of))
+	return volume_of(a, of).level
 }
 
 @(private = "file")
 volume_muted_of :: proc(a: ^App, of: Volume_Of) -> bool {
-	return volume_of(a, of).muted^
+	return volume_of(a, of).muted
 }
 
 @(private = "file")

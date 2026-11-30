@@ -229,13 +229,7 @@ services_poll :: proc(a: ^App) {
 	}
 }
 
-// Schedules the silent config.json write of a UI-only setting, once changes stop for a second. Writers other
-// than the players' volumes go through services_set_setting.
-services_config_changed :: proc(a: ^App) {
-	debounce_touch(&a.services.config_save, services_now_ms(a))
-}
-
-// A UI-only setting's value: a count, a flag or a list of names.
+// A UI-only setting's value: a count, a flag or a set of event categories.
 Setting_Value :: union {
 	int,
 	bool,
@@ -253,7 +247,7 @@ services_set_setting :: proc(a: ^App, s: config.Setting, value: Setting_Value) {
 	case events.Hidden:
 		config.categories(&a.config, s)^ = v
 	}
-	services_config_changed(a)
+	debounce_touch(&a.services.config_save, services_now_ms(a))
 }
 
 /*
