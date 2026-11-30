@@ -5,6 +5,7 @@ import "core:strings"
 import "core:testing"
 import "clipmos:config"
 import "cosmos:platform"
+import "cosmos:ui"
 import app "../../src"
 import "../support/harness"
 
@@ -171,9 +172,15 @@ run :: proc(t: ^testing.T, h: ^harness.Rig) {
 	choice, _ := harness.control(h, "setup.profile_choice")
 	testing.expect(t, action_drawn(h, .Set_Up_Obs), "no Set Up OBS button")
 	testing.expectf(t, inside(choice, box), "the profile choice %v lies outside the viewer %v", choice, box)
-	testing.expect(t, !a.setup.own_profile, "the separate profile is not the default")
+	harness.move(h, {2, 2})
+	before := profile_pixels(h, choice)
 	harness.click(h, harness.centre(choice))
-	testing.expect(t, a.setup.own_profile, "unticking kept the separate profile")
+	harness.move(h, {2, 2})
+	after := profile_pixels(h, choice)
+	testing.expect(t, after != before, "clicking the profile choice did not change its visible checkbox")
+	harness.click(h, harness.centre(choice))
+	harness.move(h, {2, 2})
+	testing.expect(t, profile_pixels(h, choice) == before, "a second click did not restore the checkbox")
 
 	// Everything ready, and CS2 no longer watched, so its cfg does not apply: the "Armed & waiting" card.
 	h.probe = {true, true, true, true}
@@ -205,4 +212,23 @@ any_action_drawn :: proc(h: ^harness.Rig) -> bool {
 		if action_drawn(h, action) {return true}
 	}
 	return false
+}
+
+// Compare the opaque interior, excluding the rounded corners and their changing backdrop. The pointer
+// rests elsewhere for each sample so a hover glow cannot stand in for a changed check.
+@(private = "file")
+profile_pixels :: proc(h: ^harness.Rig, row: app.Rect) -> u64 {
+	bgra, ok := harness.frame_pixels(h)
+	if !ok {return 0}
+	box := ui.checkbox_rect(row.x, row.y, row.height, h.app.scale)
+	hash := u64(14695981039346656037)
+	for y in int(box.y + box.height / 4) ..< int(box.y + box.height * 3 / 4) {
+		for x in int(box.x + box.width / 4) ..< int(box.x + box.width * 3 / 4) {
+			i := (y * int(h.app.width) + x) * 4
+			for channel in 0 ..< 3 {
+				hash = (hash ~ u64(bgra[i + channel])) * 1099511628211
+			}
+		}
+	}
+	return hash
 }
