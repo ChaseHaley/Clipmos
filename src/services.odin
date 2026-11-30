@@ -398,7 +398,8 @@ services_install_gsi :: proc(a: ^App, auto: bool) {
 	install.state = .Running
 }
 
-@(private = "file")
+// Takes in one recorder message as services_poll does; what the message owned moves into the app or stays
+// for the caller's message_destroy. Headless tests hand the app their own snapshots through it.
 services_recorder_message :: proc(a: ^App, m: ^recorder.Message) {
 	switch &v in m^ {
 	case recorder.Snapshot:

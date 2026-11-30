@@ -270,7 +270,6 @@ timeline_wheel :: proc(a: ^App, r, track: Rect, v: ^timeline.View, s: timeline.S
 }
 
 // timeline_time_at is the absolute time under window x, clamped to the track (spec-buffer-ui 4.5).
-@(private = "file")
 timeline_time_at :: proc(a: ^App, track: Rect, x: f32) -> i64 {
 	sec := timeline.view_sec(a.timeline.view, timeline_scale(a), track.width, x - track.x)
 	return timeline.pos_to_abs(a.track, clamp(sec, 0, a.track.total_secs))
