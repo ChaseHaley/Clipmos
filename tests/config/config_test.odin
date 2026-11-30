@@ -5,7 +5,6 @@ import "core:strings"
 import "core:testing"
 import "clipmos:config"
 import "clipmos:events"
-import "clipmos:obs"
 
 // Every test works in a temporary folder of its own: its data folder and videos root sit inside it, so no
 // test reads or writes the user's real %LOCALAPPDATA%\Clipmos or Videos folder.
@@ -100,33 +99,15 @@ test_defaults_when_file_missing :: proc(t: ^testing.T) {
 
 	c := config.config_load(f.paths)
 	defer config.config_destroy(&c)
-
-	testing.expect_value(t, c.obs_host, "127.0.0.1")
-	testing.expect_value(t, c.obs_port, 4455)
-	testing.expect_value(t, c.obs_password, "")
-	testing.expect_value(t, c.obs_exe_path, `C:\Program Files\obs-studio\bin\64bit\obs64.exe`)
+	want := config.config_default(f.paths)
+	defer config.config_destroy(&want)
+	expect_same_config(t, c, want)
 	buffer_dir := strings.concatenate({f.root, `\videos\Clipmos\buffer`})
 	defer delete(buffer_dir)
 	clips_dir := strings.concatenate({f.root, `\videos\Clipmos\clips`})
 	defer delete(clips_dir)
 	testing.expect_value(t, c.buffer_dir, buffer_dir)
 	testing.expect_value(t, c.clips_dir, clips_dir)
-	testing.expect_value(t, c.rolling_minutes, 120)
-	testing.expect_value(t, c.segment_seconds, 60)
-	testing.expect_value(t, c.gsi_port, 3073)
-	testing.expect_value(t, c.auto_record, true)
-	testing.expect_value(t, c.auto_launch_obs, true)
-	testing.expect_value(t, c.use_clipmos_obs_profile, false)
-	testing.expect_value(t, c.obs_recording_quality, obs.Recording_Quality.High)
-	testing.expect_value(t, c.auto_stop_delay_secs, 15)
-	expect_games(t, c, {"cs2.exe"})
-	testing.expect_value(t, c.multikill_window_secs, 12)
-	testing.expect_value(t, c.buffer_volume, 100)
-	testing.expect_value(t, c.buffer_muted, false)
-	testing.expect_value(t, c.editor_volume, 100)
-	testing.expect_value(t, c.editor_muted, false)
-	testing.expect_value(t, c.copy_limit_mb, 500)
-	testing.expect_value(t, c.minimize_to_tray, true)
 
 	// Loading creates the folders but never writes the file.
 	testing.expect(t, os.is_directory(buffer_dir), "buffer folder not created")
@@ -374,6 +355,7 @@ test_load_clamps_values :: proc(t: ^testing.T) {
 	testing.expect_value(t, c.glass_accent, config.Glass_Accent.Vibrancy)
 }
 
+// Every port and count is kept within its SETTINGS range; values inside it are kept.
 @(test)
 test_clamp_limits :: proc(t: ^testing.T) {
 	p := config.paths_at(`C:\data`, `C:\videos`)
@@ -381,50 +363,19 @@ test_clamp_limits :: proc(t: ^testing.T) {
 	c := config.config_default(p)
 	defer config.config_destroy(&c)
 
-	c.obs_port = 70000
-	c.gsi_port = 70000
-	c.rolling_minutes = 0
-	c.segment_seconds = 601
-	c.auto_stop_delay_secs = -1
-	c.multikill_window_secs = 61
-	c.buffer_volume = 101
-	c.editor_volume = 500
-	c.copy_limit_mb = -1
-	config.config_clamp(&c)
-	testing.expect_value(t, c.obs_port, 65535)
-	testing.expect_value(t, c.gsi_port, 65535)
-	testing.expect_value(t, c.rolling_minutes, 1)
-	testing.expect_value(t, c.segment_seconds, 600)
-	testing.expect_value(t, c.auto_stop_delay_secs, 0)
-	testing.expect_value(t, c.multikill_window_secs, 60)
-	testing.expect_value(t, c.buffer_volume, 100)
-	testing.expect_value(t, c.editor_volume, 100)
-	testing.expect_value(t, c.copy_limit_mb, 0)
-	c.copy_limit_mb = 20_000
-	config.config_clamp(&c)
-	testing.expect_value(t, c.copy_limit_mb, 10_000)
-	// The fullscreen timeline shows for 1 to 10 seconds.
-	c.fullscreen_flash_ms = 0
-	config.config_clamp(&c)
-	testing.expect_value(t, c.fullscreen_flash_ms, 1000)
-	c.fullscreen_flash_ms = 60_000
-	config.config_clamp(&c)
-	testing.expect_value(t, c.fullscreen_flash_ms, 10_000)
-
-	// Values inside the ranges are kept.
-	c.rolling_minutes = 120
-	c.segment_seconds = 15
-	c.auto_stop_delay_secs = 300
-	c.multikill_window_secs = 3
-	c.buffer_volume = 0
-	c.editor_volume = 0
-	config.config_clamp(&c)
-	testing.expect_value(t, c.rolling_minutes, 120)
-	testing.expect_value(t, c.segment_seconds, 15)
-	testing.expect_value(t, c.auto_stop_delay_secs, 300)
-	testing.expect_value(t, c.multikill_window_secs, 3)
-	testing.expect_value(t, c.buffer_volume, 0)
-	testing.expect_value(t, c.editor_volume, 0)
+	for info, s in config.SETTINGS {
+		if info.kind != .Port && info.kind != .Count {
+			continue
+		}
+		value := config.number(&c, s)
+		for probe in ([][2]int{{info.min - 1, info.min}, {info.max + 1, info.max}, {info.min, info.min},
+			{info.max, info.max}, {min(int), info.min}, {max(int), info.max}}) {
+			value^ = probe[0]
+			config.config_clamp(&c)
+			testing.expectf(t, value^ == probe[1], "%s: %d clamped to %d, want %d", info.key, probe[0], value^,
+				probe[1])
+		}
+	}
 }
 
 @(test)
