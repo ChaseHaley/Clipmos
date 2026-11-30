@@ -41,7 +41,6 @@ view_span :: proc(v: View, s: Scale) -> f64 {
 	return s.unit_secs / clamp_zoom(v.zoom, s)
 }
 
-// view_extent is how far the window may scroll: the content and its tail.
 view_extent :: proc(v: View, s: Scale) -> f64 {
 	return s.content_secs + view_span(v, s) * s.tail
 }
@@ -65,8 +64,7 @@ view_sec :: proc(v: View, s: Scale, width: f32, x: f32) -> f64 {
 	return v.start_secs + f64(x) / f64(width) * view_span(v, s)
 }
 
-// view_px_per_sec is how many pixels one timeline second takes on a window `width` wide (0 for an empty
-// scale).
+// 0 for an empty scale.
 view_px_per_sec :: proc(v: View, s: Scale, width: f32) -> f64 {
 	span := view_span(v, s)
 	if span <= 0 {
@@ -75,12 +73,11 @@ view_px_per_sec :: proc(v: View, s: Scale, width: f32) -> f64 {
 	return f64(width) / span
 }
 
-// view_contains reports whether timeline position `sec` is inside the window, edges included.
+// Edges included.
 view_contains :: proc(v: View, s: Scale, sec: f64) -> bool {
 	return sec >= v.start_secs && sec <= v.start_secs + view_span(v, s)
 }
 
-// view_can_zoom reports whether zooming in (`closer`) or out would change the view.
 view_can_zoom :: proc(v: View, s: Scale, closer: bool) -> bool {
 	zoom := clamp_zoom(v.zoom, s)
 	return zoom < s.max_zoom if closer else !v.fit && zoom > min(s.min_zoom, s.max_zoom)
@@ -180,7 +177,7 @@ view_scroll_to :: proc(v: ^View, s: Scale, length, size, offset: f32) {
 	view_clamp(v, s, hold_zoom = true)
 }
 
-// clamp_zoom limits a zoom to the scale's limits; NaN becomes the least.
+// NaN becomes the least zoom.
 @(private)
 clamp_zoom :: proc(zoom: f64, s: Scale) -> f64 {
 	lo := min(s.min_zoom, s.max_zoom)

@@ -26,7 +26,6 @@ LEFT_RAIL_CLEAR_MESSAGE ::
 	"Delete all completed segments and events in your rolling buffer? (Saved clips and kept sessions are " +
 	"untouched.)"
 
-// The left rail's state across frames.
 Left_Rail :: struct {
 	scroll:          Scroll,
 	// The id of the session card Shift+click marks a range from: the last one clicked, "" for none (owned).
@@ -39,7 +38,6 @@ Left_Rail :: struct {
 	delete_ids:      []string,
 }
 
-// Frees the remembered session ids and the sessions a question asks to delete.
 left_rail_destroy :: proc(a: ^App) {
 	r := &a.left_rail
 	delete(r.session_anchor)
@@ -55,7 +53,6 @@ left_rail_delete_ids_free :: proc(r: ^Left_Rail) {
 	r.delete_ids = nil
 }
 
-// Remembers session id `id` in `kept` (an owned id); true when it changed.
 @(private = "file")
 left_rail_keep_id :: proc(kept: ^string, id: string) -> (changed: bool) {
 	if kept^ == id {return false}
@@ -64,7 +61,7 @@ left_rail_keep_id :: proc(kept: ^string, id: string) -> (changed: bool) {
 	return true
 }
 
-// Acts on the answers to the rail's questions, each turn of the loop whether the rail draws or not.
+// Runs each turn of the loop whether the rail draws or not.
 left_rail_poll :: proc(a: ^App) {
 	r := &a.left_rail
 	if _, accepted := confirm_answer(a, &r.clear_question); accepted {services_clear_buffer(a)}
@@ -74,16 +71,12 @@ left_rail_poll :: proc(a: ^App) {
 	}
 }
 
-// The rail's height for its content as of its last draw: the head over the scrolling list; false before
-// the list was first drawn.
+// As of the rail's last draw; false before the list was first drawn.
 left_rail_height :: proc(a: ^App) -> (height: f32, known: bool) {
 	content := a.left_rail.scroll.content
 	return dp(a, RAIL_HEAD_HEIGHT) + content, content > 0
 }
 
-// The left rail's head and list in `r`: the "Sessions" head with Clear Buffer and Refresh, then the scrolling
-// list of the Full Rolling Buffer card, one card per session (oldest first) and the current session's rounds
-// grid or continuous-mode note.
 left_rail_content :: proc(a: ^App, r: Rect) {
 	area := r
 	head := cut_top(&area, dp(a, RAIL_HEAD_HEIGHT))
@@ -284,8 +277,6 @@ left_rail_card_height :: proc(a: ^App) -> f32 {
 	return 2 * pad_y + dp(a, RAIL_LINE_BODY) + dp(a, LEFT_RAIL_TITLE_GAP) + dp(a, RAIL_LINE_SMALL)
 }
 
-// Draws one session card and reports whether it was clicked outside its excluded control. Menu sessions are
-// de-emphasised unless selected; hover and selection outline the card in the accent.
 @(private = "file")
 left_rail_card :: proc(a: ^App, id: Id, r: Rect, clip: Rect, card: Left_Rail_Card) -> (clicked: bool) {
 	pal := palette(a)
@@ -323,8 +314,7 @@ left_rail_card :: proc(a: ^App, id: Id, r: Rect, clip: Rect, card: Left_Rail_Car
 	return
 }
 
-// Draws the current session's rounds as a two-column grid of tiles starting at area's top-left and returns
-// the y below the grid. Tiles are keyed by start_ms because round numbers can repeat.
+// Tiles are keyed by start_ms because round numbers can repeat.
 @(private = "file")
 left_rail_rounds :: proc(a: ^App, session: ^events.Session_Block, area: Rect, clip: Rect) -> f32 {
 	pal := palette(a)
@@ -334,7 +324,6 @@ left_rail_rounds :: proc(a: ^App, session: ^events.Session_Block, area: Rect, cl
 	tile_h := 2 * pad_y + dp(a, RAIL_LINE_SMALL)
 	column_w := (area.width - gap) / 2
 	radius := dp(a, CARD_RADIUS)
-	// The round the playhead is in gets the session card's play mark before its number.
 	playhead, has_playhead := viewer_current_ms(a)
 	if viewer_previewing(a) {has_playhead = false}
 
@@ -413,8 +402,6 @@ left_rail_rounds :: proc(a: ^App, session: ^events.Session_Block, area: Rect, cl
 	return area.y + f32(rows) * tile_h + f32(rows - 1) * gap
 }
 
-// Draws the play mark that marks the current session or round at the left of `r`, centred on its line, and
-// cuts it and its gap from `r`.
 @(private = "file")
 left_rail_play_mark :: proc(a: ^App, r: ^Rect, color: [4]f32) {
 	size := dp(a, LEFT_RAIL_PLAY_MARK)

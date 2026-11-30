@@ -27,14 +27,12 @@ Store :: struct {
 	allocator: runtime.Allocator,
 }
 
-// Replaces the kept spans; their events are spared by store_prune_before, store_clear and the cap.
 store_set_kept :: proc(s: ^Store, spans: [][2]i64) {
 	if s.kept == nil {s.kept = make([dynamic][2]i64, store_allocator(s))}
 	clear(&s.kept)
 	append(&s.kept, ..spans)
 }
 
-// Whether `ms` lies in a kept span.
 @(private)
 in_kept :: proc(s: ^Store, ms: i64) -> bool {
 	for span in s.kept {
@@ -125,7 +123,7 @@ store_add :: proc(s: ^Store, e: Event) {
 	enforce_cap(s)
 }
 
-// Adds a bookmark at timestamp_ms labelled label on map_name (the map CS2 reports now; "" when none).
+// map_name is the map CS2 reports now; "" when none.
 store_add_bookmark :: proc(s: ^Store, timestamp_ms: i64, label: string, map_name := "") {
 	allocator := store_allocator(s)
 	e := Event {
@@ -164,7 +162,6 @@ store_delete_range :: proc(s: ^Store, start_ms, end_ms: i64) {
 	remove_where(s, .Range, start_ms, end_ms)
 }
 
-// Frees every event, the path and the array, and zeroes s.
 store_destroy :: proc(s: ^Store) {
 	allocator := store_allocator(s)
 	for &e in s.events {
@@ -232,7 +229,7 @@ mark_changed :: proc(s: ^Store) {
 	s.revision += 1
 }
 
-// Inserts e, whose strings the store now owns, after every event with a timestamp <= e's.
+// The store owns e's strings from here.
 @(private)
 insert_sorted :: proc(s: ^Store, e: Event) {
 	if s.events.allocator.procedure == nil {
@@ -250,7 +247,6 @@ insert_sorted :: proc(s: ^Store, e: Event) {
 	inject_at(&s.events, low, e)
 }
 
-// Drops the oldest events outside the kept spans while more than STORE_CAP of those remain.
 @(private)
 enforce_cap :: proc(s: ^Store) {
 	unkept := 0
@@ -273,7 +269,6 @@ enforce_cap :: proc(s: ^Store) {
 	resize(&s.events, n)
 }
 
-// Which events remove_where removes.
 @(private)
 Removal :: enum {
 	// Those before start_ms, outside the kept spans.
@@ -284,8 +279,6 @@ Removal :: enum {
 	Unkept,
 }
 
-// Removes the events `removal` picks, keeping the order of the rest, and marks the store changed when
-// any went.
 @(private)
 remove_where :: proc(s: ^Store, removal: Removal, start_ms, end_ms: i64) {
 	allocator := store_allocator(s)
@@ -313,7 +306,7 @@ remove_where :: proc(s: ^Store, removal: Removal, start_ms, end_ms: i64) {
 	}
 }
 
-// Reads one events.json element. The strings point into object; the caller clones them.
+// The strings point into object; the caller clones them.
 @(private)
 event_from_json :: proc(object: json.Object) -> (e: Event, ok: bool) {
 	kind_name, has_kind := object["kind"].(json.String)
@@ -355,7 +348,6 @@ event_from_json :: proc(object: json.Object) -> (e: Event, ok: bool) {
 	return e, true
 }
 
-// Writes `    "key": "value",\n`, with null for an empty value when nullable.
 @(private)
 write_string_field :: proc(b: ^strings.Builder, key, value: string, nullable: bool) {
 	strings.write_string(b, "    \"")
@@ -369,7 +361,6 @@ write_string_field :: proc(b: ^strings.Builder, key, value: string, nullable: bo
 	strings.write_string(b, ",\n")
 }
 
-// Writes value as a JSON string, or null when it is empty.
 @(private)
 write_nullable :: proc(b: ^strings.Builder, value: string) {
 	if value == "" {
@@ -379,7 +370,6 @@ write_nullable :: proc(b: ^strings.Builder, value: string) {
 	}
 }
 
-// Writes value as a quoted, escaped JSON string.
 @(private)
 write_json_string :: proc(b: ^strings.Builder, value: string) {
 	_, _ = io.write_quoted_string(strings.to_writer(b), value, '"', nil, true)

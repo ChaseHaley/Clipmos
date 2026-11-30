@@ -38,7 +38,6 @@ cluster_markers :: proc(
 		for w in widths[c.first:][:c.count] {c.width = max(c.width, w)}
 		if c.count > 1 {c.width += badge}
 	}
-	// The pills' centres may come no closer than half of each plus the gap.
 	apart :: proc(a, b: Cluster, gap: f32) -> f32 {return (a.width + b.width) / 2 + gap}
 	for &c, k in result {
 		c.x = clamp((xs[c.first] + xs[c.first + c.count - 1]) / 2, lo, max(lo, hi))

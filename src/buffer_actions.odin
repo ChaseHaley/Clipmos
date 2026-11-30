@@ -148,17 +148,12 @@ BUFFER_ACTIONS := [Buffer_Action]Buffer_Action_Info {
 	.Fullscreen = {glyph = .Fullscreen, tip = "Fullscreen", hint = "F", keys = {{key = .F}, {key = .F11}, {}}},
 }
 
-// How far the skip actions seek, in milliseconds.
 SEEK_STEP_MS :: 5000
 
-// The length of the range a Start clip opens on an empty range when the automatic clip end is on.
 AUTO_CLIP_MS :: 30_000
 
-// What an action on the clip range says when there is no range to act on.
 RANGE_UNSET_TEXT :: "Set Start clip and End clip first"
 
-// buffer_action_info is the action's row as it shows now: Play_Pause reads Pause while playing, Fullscreen
-// Exit fullscreen while fullscreen, and Fit_Session names the session.
 buffer_action_info :: proc(a: ^App, action: Buffer_Action) -> Buffer_Action_Info {
 	info := BUFFER_ACTIONS[action]
 	#partial switch action {
@@ -174,7 +169,7 @@ buffer_action_info :: proc(a: ^App, action: Buffer_Action) -> Buffer_Action_Info
 	return info
 }
 
-// buffer_action_tip is the action's tooltip with its key, valid for this frame.
+// The tooltip is valid for this frame.
 buffer_action_tip :: proc(a: ^App, action: Buffer_Action) -> string {
 	info := buffer_action_info(a, action)
 	if info.hint == "" {return info.tip}
@@ -287,12 +282,11 @@ mark_in :: proc(a: ^App, ms: i64) {
 	timeline.range_mark_in(&a.buf.range, ms, auto_len, buffer_end)
 }
 
-// range_length_text is the clip range's length as `m:ss`, valid for this frame.
+// The text is valid for this frame.
 range_length_text :: proc(a: ^App) -> string {
 	return timeline_duration_text(f64(timeline.range_duration_ms(a.buf.range)) / 1000)
 }
 
-// Seeks the buffer `delta_ms` from the playhead; in fullscreen the timeline comes out briefly to show where.
 buffer_seek_by :: proc(a: ^App, delta_ms: i64) {
 	if ms, ok := viewer_current_ms(a); ok {
 		viewer_seek_ms(a, ms + delta_ms)
@@ -313,7 +307,6 @@ buffer_add_range_to_montage :: proc(a: ^App) {
 	notify(a, .Success, "Added clip to Editor")
 }
 
-// Moves the playback speed one step through VIEWER_SPEEDS, from the one nearest the current speed.
 @(private = "file")
 buffer_step_speed :: proc(a: ^App, step: int) {
 	speeds := VIEWER_SPEEDS

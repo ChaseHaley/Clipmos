@@ -11,7 +11,6 @@ Library :: struct {
 	apps: [dynamic]u32,
 }
 
-// Whether the app `id` is installed in `library`.
 has_app :: proc(library: Library, id: u32) -> bool {
 	return slice.contains(library.apps[:], id)
 }
@@ -104,7 +103,7 @@ vdf_next :: proc(p: ^Vdf_Parser) -> Vdf_Token {
 	return {.End, ""}
 }
 
-// Skips the rest of a block whose `{` was already read.
+// The block's `{` was already read.
 @(private)
 vdf_skip_block :: proc(p: ^Vdf_Parser) -> bool {
 	depth := 1
@@ -159,7 +158,7 @@ parse_library_root :: proc(
 	}
 }
 
-// Reads one library block (its `{` already read), noting the apps it lists.
+// The block's `{` was already read.
 @(private)
 parse_library_block :: proc(p: ^Vdf_Parser, library: ^Library) -> (raw_path: string, has_path, ok: bool) {
 	for {

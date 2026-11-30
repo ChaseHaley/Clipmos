@@ -9,7 +9,6 @@ import "clipmos:fsx"
 
 // The port obs-websocket listens on unless its settings name another.
 DEFAULT_WEBSOCKET_PORT :: 4455
-// The length of the password enable_websocket sets when OBS has none.
 PASSWORD_LENGTH :: 24
 
 // The obs-websocket v5 server settings OBS 28+ keeps in its config.json, as far as Clipmos needs them
@@ -32,7 +31,7 @@ Probe :: struct {
 	websocket:       Websocket_Config,
 }
 
-// Reads OBS's settings folder, only reading. The WebSocket password is allocated with `allocator`.
+// Only reads. The WebSocket password is allocated with `allocator`.
 probe :: proc(allocator := context.allocator) -> (p: Probe) {
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD(ignore = allocator == context.temp_allocator)
 	root, found := config_root(context.temp_allocator)
@@ -43,8 +42,7 @@ probe :: proc(allocator := context.allocator) -> (p: Probe) {
 	return
 }
 
-// `<root>\plugin_config\obs-websocket\config.json` under OBS's settings folder `root`, allocated with
-// `allocator`.
+// `<root>\plugin_config\obs-websocket\config.json` under OBS's settings folder `root`.
 websocket_config_file :: proc(root: string, allocator := context.allocator) -> string {
 	path, _ := os.join_path({root, "plugin_config", "obs-websocket", "config.json"}, allocator)
 	return path
@@ -90,14 +88,12 @@ read_websocket_config :: proc(
 	return cfg, true
 }
 
-// Frees the password read_websocket_config allocated, with context.allocator, which must be the
-// allocator that read it, and resets `cfg` to the zero value.
+// Uses context.allocator, which must be the allocator that read the password.
 websocket_config_destroy :: proc(cfg: ^Websocket_Config) {
 	delete(cfg.password)
 	cfg^ = {}
 }
 
-// The server_port of obs-websocket's settings, or DEFAULT_WEBSOCKET_PORT when it holds no port.
 @(private = "file")
 websocket_port :: proc(fields: json.Object) -> int {
 	port, is_integer := fields["server_port"].(json.Integer)
@@ -176,8 +172,6 @@ enable_websocket :: proc(
 	return port, strings.clone(secret, allocator), .Changed, ""
 }
 
-// A random password of PASSWORD_LENGTH letters and digits from the system's cryptographic generator,
-// allocated with `allocator`.
 @(private = "file")
 generate_password :: proc(allocator: runtime.Allocator) -> string {
 	ALPHABET :: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"

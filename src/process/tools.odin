@@ -6,14 +6,12 @@ import "core:os"
 import "core:strings"
 import "core:sync"
 
-// The external programs Clipmos runs; each resolves through tool_path.
 Tool :: enum {
 	Ffmpeg,
 	Ffprobe,
 	Yt_Dlp,
 }
 
-// Each tool's bare program name, as PATH lookup finds it.
 @(private)
 TOOL_NAMES :: [Tool]string {
 	.Ffmpeg  = "ffmpeg",
@@ -34,14 +32,14 @@ Tools :: struct {
 	allocator: runtime.Allocator,
 }
 
-// Resolves every tool over the app's folder and `bin_dir`, which is copied.
+// `bin_dir` is copied.
 tools_init :: proc(t: ^Tools, bin_dir: string, allocator := context.allocator) {
 	t.allocator = allocator
 	t.bin_dir = strings.clone(bin_dir, allocator)
 	t.paths = resolve_all(bin_dir, allocator)
 }
 
-// Frees the paths. Accepts Tools never made.
+// Accepts Tools never made.
 tools_destroy :: proc(t: ^Tools) {
 	if t.allocator.procedure != nil {
 		for path in t.paths {delete(path, t.allocator)}
@@ -61,7 +59,7 @@ tools_refresh :: proc(t: ^Tools) {
 	for path in stale {delete(path, t.allocator)}
 }
 
-// The argv[0] to run `tool` with, allocated with `allocator`. Safe to call from any thread.
+// Safe to call from any thread.
 tool_path :: proc(t: ^Tools, tool: Tool, allocator := context.allocator) -> string {
 	sync.mutex_lock(&t.mutex)
 	defer sync.mutex_unlock(&t.mutex)

@@ -33,7 +33,6 @@ Kind :: enum {
 	Session_Change,
 }
 
-// How strongly a marker or list badge is styled.
 Tier :: enum {
 	Normal,
 	Multikill,
@@ -137,23 +136,20 @@ kind_tier :: proc(k: Kind) -> Tier {
 	return KIND_INFO[k].tier
 }
 
-// The category of kind k; session markers have none.
 kind_category :: proc(k: Kind) -> (c: Category, ok: bool) {
 	return KIND_INFO[k].category.?
 }
 
-// The kills an event of kind k stands for at least (Kind_Info.kills).
 kind_kills :: proc(k: Kind) -> int {
 	return KIND_INFO[k].kills
 }
 
-// Whether k is a kill: a single kill or a multikill. Kills get a tick on the timeline and count toward a
-// round's best.
+// Kills get a tick on the timeline and count toward a round's best.
 kind_is_kill :: proc(k: Kind) -> bool {
 	return KIND_INFO[k].kills > 0
 }
 
-// The multikill kind of `count` >= 2 kills: 2K to 4K, or ACE from five on.
+// `count` >= 2.
 multikill_kind :: proc(count: int) -> Kind {
 	tier := clamp(count, 2, 5)
 	for info, k in KIND_INFO {
@@ -162,8 +158,7 @@ multikill_kind :: proc(count: int) -> Kind {
 	unreachable()
 }
 
-// The kind and label of a kill chain of count >= 2 kills; past five the label (temp-allocated) keeps the
-// count.
+// `count` >= 2. Past five the label (temp-allocated) keeps the count.
 multikill :: proc(count: int) -> (kind: Kind, label: string) {
 	labels := [6]string{2 = "2K Double", 3 = "3K Triple", 4 = "4K Quadra", 5 = "ACE! 5K"}
 	kind = multikill_kind(count)
@@ -197,7 +192,6 @@ CATEGORY_NAMES :: [Category]string {
 	.Bookmarks  = "bookmarks",
 }
 
-// hidden_from_names is the set of categories named in `names`; unknown names are ignored.
 hidden_from_names :: proc(names: []string) -> Hidden {
 	hidden: Hidden
 	for name in names {
@@ -210,8 +204,7 @@ hidden_from_names :: proc(names: []string) -> Hidden {
 	return hidden
 }
 
-// hidden_to_names lists the names of the categories in `hidden`, in category order; the strings are
-// CATEGORY_NAMES' own, the array is allocated with `allocator`.
+// The strings are CATEGORY_NAMES' own; the array is allocated with `allocator`.
 hidden_to_names :: proc(hidden: Hidden, allocator := context.allocator) -> [dynamic]string {
 	names := make([dynamic]string, 0, card(hidden), allocator)
 	category_names := CATEGORY_NAMES
@@ -221,7 +214,6 @@ hidden_to_names :: proc(hidden: Hidden, allocator := context.allocator) -> [dyna
 	return names
 }
 
-// Whether an event of kind k shows while the categories in `hidden` are hidden. Session markers never show.
 filter_match :: proc(k: Kind, hidden: Hidden) -> bool {
 	c, ok := kind_category(k)
 	return ok && c not_in hidden
@@ -234,15 +226,13 @@ jump_hidden :: proc(hidden, skipped: Hidden) -> Hidden {
 	return hidden if both == HIDE_ALL else both
 }
 
-// A fresh hyphenated lower-case UUID v4, allocated with the given allocator. The bytes come from the
-// system entropy source: uuid.generate_v4 requires a cryptographic generator, and the context's
-// generator need not be one (the test runner installs a non-cryptographic one).
+// The bytes come from the system entropy source: uuid.generate_v4 requires a cryptographic generator, and
+// the context's generator need not be one (the test runner installs a non-cryptographic one).
 new_id :: proc(allocator := context.allocator) -> string {
 	context.random_generator = crypto.random_generator()
 	return uuid.to_string_allocated(uuid.generate_v4(), allocator)
 }
 
-// A deep copy of e whose strings are allocated with the given allocator.
 event_clone :: proc(e: Event, allocator := context.allocator) -> Event {
 	result := e
 	result.id = strings.clone(e.id, allocator)
@@ -254,7 +244,7 @@ event_clone :: proc(e: Event, allocator := context.allocator) -> Event {
 	return result
 }
 
-// Frees e's strings, which must have been allocated with the given allocator, and zeroes it.
+// e's strings must have been allocated with `allocator`.
 event_destroy :: proc(e: ^Event, allocator := context.allocator) {
 	delete(e.id, allocator)
 	delete(e.label, allocator)

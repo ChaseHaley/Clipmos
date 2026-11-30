@@ -200,15 +200,12 @@ build_sessions :: proc(
 	return sessions
 }
 
-// Whether e, an event on a map, belongs to `block`: a game block on the same map and mode.
 @(private)
 block_is_on :: proc(block: Session_Block, e: Event) -> bool {
 	if block.is_menu || block.title != e.map_name {return false}
 	return block.subtitle == mode_subtitle(e.mode, context.temp_allocator)
 }
 
-// Ends a game block SESSION_IDLE_TAIL_MS after its last event when that is earlier than its end, and keeps
-// its rounds inside it.
 @(private)
 cap_idle_tail :: proc(block: ^Session_Block, visible: []Event) {
 	last := block.start_ms
@@ -234,7 +231,6 @@ session_at :: proc(sessions: []Session_Block, ms: i64) -> int {
 	return nearest
 }
 
-// Frees every block's strings and rounds (allocated with the array's allocator) and the array.
 sessions_destroy :: proc(s: ^[dynamic]Session_Block) {
 	allocator := s.allocator
 	for &block in s^ {
@@ -247,7 +243,6 @@ sessions_destroy :: proc(s: ^[dynamic]Session_Block) {
 	s^ = nil
 }
 
-// A block subtitle for a CS2 mode: the mode upper-cased, or "CS2" when there is none.
 @(private)
 mode_subtitle :: proc(mode: string, allocator: runtime.Allocator) -> string {
 	if mode == "" {
@@ -256,7 +251,6 @@ mode_subtitle :: proc(mode: string, allocator: runtime.Allocator) -> string {
 	return strings.to_upper(mode, allocator)
 }
 
-// Applies one non-marker event to the rounds of block.
 @(private)
 feed_round :: proc(block: ^Session_Block, e: Event, newest_ms: i64) {
 	if block.is_menu || e.mode == DEATHMATCH_MODE {

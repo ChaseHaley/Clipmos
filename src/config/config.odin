@@ -403,7 +403,7 @@ SETTINGS := [Setting]Setting_Info {
 	},
 }
 
-// The default settings; the buffer and clips folders sit under paths.videos_root.
+// The buffer and clips folders sit under paths.videos_root.
 config_default :: proc(paths: Paths, allocator := context.allocator) -> Config {
 	c := Config {
 		allocator = allocator,
@@ -469,8 +469,6 @@ config_save :: proc(c: Config, paths: Paths) -> (message: string, ok: bool) {
 	return "", true
 }
 
-// Keeps every port and count within its range, and trims the names of every list, drops empty ones and
-// falls back to the default (cs2.exe for the watched games) when none are left.
 config_clamp :: proc(c: ^Config) {
 	for &info, s in SETTINGS {
 		#partial switch info.kind {
@@ -535,7 +533,6 @@ config_check_dirs :: proc(c: Config) -> (message: string, ok: bool) {
 	return "", true
 }
 
-// A deep copy of c whose strings are allocated with allocator.
 config_clone :: proc(c: Config, allocator := context.allocator) -> Config {
 	copied := c
 	copied.allocator = allocator
@@ -552,7 +549,6 @@ config_clone :: proc(c: Config, allocator := context.allocator) -> Config {
 	return copied
 }
 
-// Frees every string and list of c, with c.allocator, and clears c.
 config_destroy :: proc(c: ^Config) {
 	if c.allocator.procedure != nil {
 		for &info, s in SETTINGS {
@@ -569,7 +565,6 @@ config_destroy :: proc(c: ^Config) {
 	c^ = {}
 }
 
-// Whether a and b hold the same value for setting s.
 setting_equal :: proc(a, b: ^Config, s: Setting) -> bool {
 	switch SETTINGS[s].kind {
 	case .Text, .Path:
@@ -591,7 +586,7 @@ setting_equal :: proc(a, b: ^Config, s: Setting) -> bool {
 	return false
 }
 
-// Gives dst src's value for setting s, copying strings with dst.allocator.
+// Strings are copied with dst.allocator.
 setting_copy :: proc(dst, src: ^Config, s: Setting) {
 	switch SETTINGS[s].kind {
 	case .Text, .Path:
@@ -609,7 +604,7 @@ setting_copy :: proc(dst, src: ^Config, s: Setting) {
 	}
 }
 
-// Replaces the list setting s with copies of names, allocated with c.allocator.
+// The copies are allocated with c.allocator.
 @(private)
 set_names :: proc(c: ^Config, s: Setting, names: []string) {
 	list := field(c, s, [dynamic]string)
@@ -618,25 +613,21 @@ set_names :: proc(c: ^Config, s: Setting, names: []string) {
 	for name in names {append(list, strings.clone(name, c.allocator))}
 }
 
-// The port or count setting s, for editing in place.
 number :: proc(c: ^Config, s: Setting) -> ^int {
 	assert(SETTINGS[s].kind == .Port || SETTINGS[s].kind == .Count)
 	return field(c, s, int)
 }
 
-// The category-set setting s, for editing in place.
 categories :: proc(c: ^Config, s: Setting) -> ^events.Hidden {
 	assert(SETTINGS[s].kind == .Categories)
 	return field(c, s, events.Hidden)
 }
 
-// The flag setting s, for editing in place.
 flag :: proc(c: ^Config, s: Setting) -> ^bool {
 	assert(SETTINGS[s].kind == .Flag)
 	return field(c, s, bool)
 }
 
-// The text, path, port, count or names setting s as the settings form shows it, allocated with allocator.
 setting_text :: proc(c: ^Config, s: Setting, allocator := context.allocator) -> string {
 	#partial switch SETTINGS[s].kind {
 	case .Text, .Path:
@@ -677,8 +668,7 @@ setting_parse :: proc(c: ^Config, s: Setting, text: string, current: ^Config) {
 	}
 }
 
-// Creates the buffer, clips, data and audio cache folders, with their parents. Errors are ignored: a folder
-// that cannot be made shows up later as a failed write with its own message.
+// Errors are ignored: a folder that cannot be made shows up later as a failed write with its own message.
 ensure_dirs :: proc(c: Config, paths: Paths) {
 	for dir in ([]string{c.buffer_dir, c.clips_dir, paths.data_dir, paths.audio_cache_dir}) {
 		if dir != "" {
@@ -779,7 +769,6 @@ encode :: proc(c: ^Config, allocator: runtime.Allocator) -> string {
 	return strings.to_string(b)
 }
 
-// The field of c that setting s describes, as a T.
 @(private)
 field :: proc(c: ^Config, s: Setting, $T: typeid) -> ^T {
 	return (^T)(uintptr(c) + SETTINGS[s].offset)
@@ -792,7 +781,6 @@ clone_names :: proc(names: []string, allocator: runtime.Allocator) -> [dynamic]s
 	return copied
 }
 
-// Writes `names` as a JSON array, one indented string per line, or `[]` when empty.
 @(private)
 write_string_list :: proc(b: ^strings.Builder, names: []string) {
 	if len(names) == 0 {
@@ -859,7 +847,6 @@ comparable_path :: proc(path: string, allocator: runtime.Allocator) -> string {
 	return strings.to_lower(strings.trim_right(slashes, "\\"), allocator)
 }
 
-// Whether the comparable path inner is strictly inside the comparable path outer.
 @(private)
 is_inside :: proc(inner, outer: string) -> bool {
 	return len(inner) > len(outer) + 1 && strings.has_prefix(inner, outer) && inner[len(outer)] == '\\'

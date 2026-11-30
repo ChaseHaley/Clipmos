@@ -20,19 +20,16 @@ SERVICES_SAVE_DEBOUNCE_MS :: 1000
 // How often the saved-clips folder is listed again (spec-buffer-ui 8: the prototype polled every 3 s).
 SERVICES_CLIPS_EVERY_MS :: 3000
 
-// A save that waits until its edits have been quiet for SERVICES_SAVE_DEBOUNCE_MS.
 Debounced :: struct {
 	pending: bool,
 	at:      i64,
 }
 
-// Marks an edit at `now`; the save comes due SERVICES_SAVE_DEBOUNCE_MS after the last one.
 debounce_touch :: proc(d: ^Debounced, now: i64) {
 	d.pending = true
 	d.at = now + SERVICES_SAVE_DEBOUNCE_MS
 }
 
-// Whether the save is due at `now`; true once per run of edits, which it then clears.
 debounce_due :: proc(d: ^Debounced, now: i64) -> bool {
 	if !d.pending || now < d.at {return false}
 	d.pending = false
@@ -84,7 +81,6 @@ Gsi_Install_State :: enum {
 	Failed,
 }
 
-// The installer's task while a run goes, and what Clipmos knows of the cfg.
 Services_Install :: struct {
 	task:  Task(Gsi_Install_Request, Gsi_Install_Result),
 	state: Gsi_Install_State,
@@ -141,10 +137,6 @@ services_init :: proc(a: ^App) {
 	}
 }
 
-/*
-Stops the services, writes any pending events.json, montage.json and config.json, and frees what services
-own: the snapshot, the GSI status, the sessions and the clips list.
-*/
 services_destroy :: proc(a: ^App) {
 	s := &a.services
 	// The GSI port goes first: stopping the recorder can wait on OBS, and a Clipmos started meanwhile
@@ -172,11 +164,6 @@ services_destroy :: proc(a: ^App) {
 	s^ = {}
 }
 
-/*
-Drains the recorder, GSI and installer inboxes, rebuilds the sessions when their inputs changed,
-refreshes the clips list every 3 s, and writes events.json, montage.json and config.json once their edits
-have been quiet for a second.
-*/
 services_poll :: proc(a: ^App) {
 	s := &a.services
 	now := services_now_ms(a)
@@ -229,15 +216,13 @@ services_poll :: proc(a: ^App) {
 	}
 }
 
-// A UI-only setting's value: a count, a flag or a set of event categories.
 Setting_Value :: union {
 	int,
 	bool,
 	events.Hidden,
 }
 
-// Sets `s`, a setting only the UI uses (no service reads it, so it skips services_apply_config), and writes
-// config.json silently once such changes stop for a second.
+// Only for settings no service reads: it skips services_apply_config.
 services_set_setting :: proc(a: ^App, s: config.Setting, value: Setting_Value) {
 	switch v in value {
 	case int:
@@ -282,7 +267,7 @@ services_apply_config :: proc(a: ^App, c: config.Config) -> (message: string, ok
 	return "", true
 }
 
-// What the recorder reads of `c`, borrowing its strings.
+// Borrows `c`'s strings.
 @(private = "file")
 services_recorder_settings :: proc(c: ^config.Config) -> recorder.Settings {
 	return {
@@ -301,13 +286,12 @@ services_recorder_settings :: proc(c: ^config.Config) -> recorder.Settings {
 	}
 }
 
-// The latest recorder snapshot; nil before the first.
+// nil before the first snapshot.
 services_snapshot :: proc(a: ^App) -> ^recorder.Snapshot {
 	if snapshot, ok := &a.services.snapshot.?; ok {return snapshot}
 	return nil
 }
 
-// Whether the recorder service runs, so commands for it are heard.
 services_recorder_running :: proc(a: ^App) -> bool {
 	return a.services.recorder_running
 }
@@ -318,7 +302,7 @@ services_gsi_status :: proc(a: ^App) -> gsi.Status {
 	return a.services.gsi_status
 }
 
-// Connect OBS when it is offline, otherwise disconnect; the recorder answers a connect with the toast.
+// The recorder answers a connect with the toast.
 services_connect_toggle :: proc(a: ^App) {
 	s := &a.services
 	if !s.recorder_running {return}
@@ -368,13 +352,12 @@ services_split_now :: proc(a: ^App) {
 	recorder.service_post(&a.services.recorder_service, recorder.Cmd_Split_Now{})
 }
 
-// Asks for a fresh buffer scan and lists the clips folder again.
 services_refresh :: proc(a: ^App) {
 	if a.services.recorder_running {recorder.service_post(&a.services.recorder_service, recorder.Cmd_Rescan{})}
 	services_refresh_clips(a)
 }
 
-// Lists the saved clips folder (one directory listing, cheap enough for the UI thread), newest first.
+// One directory listing, cheap enough for the UI thread.
 services_refresh_clips :: proc(a: ^App) {
 	buffer.clips_destroy(&a.clips)
 	a.clips = buffer.list_clips(a.config.clips_dir)
@@ -462,7 +445,6 @@ services_snapshot_drop :: proc(a: ^App) {
 	a.services.snapshot = nil
 }
 
-// Toasts the installer's result unless it is quiet.
 @(private = "file")
 services_install_poll :: proc(a: ^App) {
 	install := &a.services.install
@@ -485,8 +467,6 @@ services_install_result_destroy :: proc(result: ^Gsi_Install_Result) {
 	delete(result.message)
 }
 
-// The installer's run: writes the cfg (or, for the startup run, ensures it, quiet when it found no CS2 or an
-// up-to-date cfg) and returns what gsi found with its message (the installed path or the error).
 @(private = "file")
 services_install_run :: proc(request: ^Gsi_Install_Request) -> Gsi_Install_Result {
 	if request.auto {

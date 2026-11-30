@@ -22,21 +22,18 @@ Export_Quality :: struct {
 	plans:       [export.Compression]export.Plan,
 }
 
-// The buttons that open the popup for each export, which anchor it.
 @(private = "file")
 EXPORT_QUALITY_BUTTONS :: [Export_Source][Export_Target]string {
 	.Clip = {.Save = "dock.export", .Copy = "dock.copy"},
 	.Editor = {.Save = "editor.export", .Copy = "editor.copy"},
 }
 
-// The id of the button that opens the popup for an export of `source` to `target`; the button must use it,
-// since the popup closes when its anchor is not drawn.
+// The button must use this id, since the popup closes when its anchor is not drawn.
 export_quality_anchor :: proc(source: Export_Source, target: Export_Target) -> string {
 	buttons := EXPORT_QUALITY_BUTTONS
 	return buttons[source][target]
 }
 
-// Opens the popup for an export of `source` to `target`, or closes it when it is already open for that one.
 export_quality_toggle :: proc(a: ^App, source: Export_Source, target: Export_Target) {
 	q := &a.export_quality
 	anchor := id_of(export_quality_anchor(source, target))
@@ -51,7 +48,6 @@ export_quality_toggle :: proc(a: ^App, source: Export_Source, target: Export_Tar
 	if !export_quality_allowed(q^, q.highlight) {export_quality_step(q, 1)}
 }
 
-// Whether the popup is open for an export of `source` to `target`.
 export_quality_showing :: proc(a: ^App, source: Export_Source, target: Export_Target) -> bool {
 	return popup_is_open(a, id_of(export_quality_anchor(source, target)))
 }
@@ -110,7 +106,6 @@ export_quality_popup_draw :: proc(a: ^App) {
 	}
 }
 
-// Closes the popup and starts its export at `c`, which the next popup highlights first.
 @(private = "file")
 export_quality_choose :: proc(a: ^App, c: export.Compression) {
 	q := &a.export_quality
@@ -124,13 +119,11 @@ export_quality_choose :: proc(a: ^App, c: export.Compression) {
 	}
 }
 
-// Whether the popup offers `c`: a quality whose export can be made within its size.
 @(private = "file")
 export_quality_allowed :: proc(q: Export_Quality, c: export.Compression) -> bool {
 	return q.plans[c].fits
 }
 
-// Moves the highlight `dir` rows (-1 up, 1 down) to the next allowed quality; it stays when there is none.
 @(private = "file")
 export_quality_step :: proc(q: ^Export_Quality, dir: int) {
 	for i := int(q.highlight) + dir; i >= 0 && i < len(export.Compression); i += dir {
@@ -142,7 +135,7 @@ export_quality_step :: proc(q: ^Export_Quality, dir: int) {
 	}
 }
 
-// An expected size as the popup shows it, valid for this frame: "" when there is nothing to export.
+// Valid for this frame; "" when there is nothing to export.
 @(private = "file")
 export_quality_size :: proc(bytes: i64) -> string {
 	if bytes <= 0 {return ""}

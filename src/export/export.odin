@@ -60,14 +60,12 @@ Output :: struct {
 	limit_bytes: i64,
 }
 
-// A finished export: the new file.
 Saved :: struct {
 	filename, path: string,
 	created_ms:     i64,
 	size:           i64,
 }
 
-// Why an export did not save a file.
 Failure :: enum {
 	None,
 	Cancelled,
@@ -93,7 +91,6 @@ Failure :: enum {
 	Out_Of_Memory,
 }
 
-// The ffmpeg run an export failed at.
 Step :: enum {
 	Cut,
 	Encode,
@@ -123,7 +120,7 @@ Result :: struct {
 // Reports overall progress in [0, 1] and the current stage's text; called on the export's thread.
 Progress_Proc :: #type proc(fraction: f64, stage: string, user: rawptr)
 
-// Frees a Result's strings; `allocator` must be the one the export was given.
+// `allocator` must be the one the export was given.
 result_destroy :: proc(r: ^Result, allocator := context.allocator) {
 	delete(r.saved.filename, allocator)
 	delete(r.saved.path, allocator)
@@ -171,7 +168,6 @@ run :: proc(
 	return {failure = .Too_Large, limit_bytes = limit, limit_is_output = s.limit_is_output}
 }
 
-// Deletes a too-big export and frees its Result.
 @(private)
 discard :: proc(r: ^Result, allocator: runtime.Allocator) {
 	os.remove(r.saved.path)

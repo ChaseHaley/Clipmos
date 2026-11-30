@@ -65,12 +65,10 @@ obs_setup_run :: proc(a: ^App, with_profile: bool, quality: obs.Recording_Qualit
 	if !started {notify(a, .Error, "Could not start the OBS setup")}
 }
 
-// Whether a setup run is still going, so a second click can be shown as unavailable.
 obs_setup_running :: proc(a: ^App) -> bool {
 	return task_running(&a.obs_setup)
 }
 
-// Applies and toasts a finished setup run.
 obs_setup_poll :: proc(a: ^App) {
 	result, done := task_poll(&a.obs_setup)
 	if !done {return}
@@ -80,7 +78,6 @@ obs_setup_poll :: proc(a: ^App) {
 	a.dirty = true
 }
 
-// Waits for a setup run still going and frees it, an untaken result included.
 obs_setup_destroy :: proc(a: ^App) {
 	task_destroy(&a.obs_setup)
 }

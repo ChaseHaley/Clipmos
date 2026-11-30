@@ -55,7 +55,6 @@ launch_argv :: proc(
 	return argv[:]
 }
 
-// Whether a process image name is OBS Studio's, ignoring case.
 is_obs_process :: proc(name: string) -> bool {
 	names := OBS_PROCESS_NAMES
 	for obs_name in names {
