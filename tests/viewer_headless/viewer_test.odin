@@ -245,7 +245,7 @@ check_start_button :: proc(t: ^testing.T, a: ^app.App) {
 }
 
 // The dock's volume slider sets mpv's volume and the level survives a clip preview and the buffer reload
-// after it; the speaker button mutes and unmutes mpv.
+// after it; the speaker button mutes mpv (volume 0) and unmutes it.
 @(private = "file")
 check_volume :: proc(t: ^testing.T, a: ^app.App) {
 	pump(a, 3, nil)
@@ -255,9 +255,11 @@ check_volume :: proc(t: ^testing.T, a: ^app.App) {
 	at := [2]f32{r.x + thumb / 2 + (r.width - thumb) * 0.3, r.y + r.height / 2}
 	move(a, at)
 	click(a, at, 20_000_000_000)
-	testing.expectf(t, abs(app.viewer_volume(a) - 30) <= 1, "the slider set %d%%", app.viewer_volume(a))
+	level :: proc(a: ^app.App) -> int {return app.volume_level(app.volume_of(a, .Viewer))}
+	testing.expectf(t, abs(level(a) - 30) <= 1, "the slider set %d%%", level(a))
 	reaches :: proc(a: ^app.App) -> bool {
-		return abs(mpv_double(a, "volume") - f64(app.viewer_volume(a))) < 0.5
+		want := 0.0 if app.volume_of(a, .Viewer).muted^ else f64(level(a))
+		return abs(mpv_double(a, "volume") - want) < 0.5
 	}
 	testing.expectf(t, pump(a, 100, reaches), "mpv's volume is %v", mpv_double(a, "volume"))
 
@@ -276,16 +278,12 @@ check_volume :: proc(t: ^testing.T, a: ^app.App) {
 	centre := [2]f32{speaker.x + speaker.width / 2, speaker.y + speaker.height / 2}
 	move(a, centre)
 	click(a, centre, 23_000_000_000)
-	testing.expect(t, app.viewer_muted(a), "the speaker button did not mute")
-	muted :: proc(a: ^app.App) -> bool {
-		flag: b32
-		_ = mpv.lib.get_property(a.viewer.player.handle, "mute", .Flag, &flag)
-		return bool(flag)
-	}
-	testing.expect(t, pump(a, 100, muted), "mpv was not muted")
+	muted :: proc(a: ^app.App) -> bool {return app.volume_of(a, .Viewer).muted^}
+	testing.expect(t, muted(a), "the speaker button did not mute")
+	testing.expectf(t, pump(a, 100, reaches), "muted, mpv's volume is %v", mpv_double(a, "volume"))
 	click(a, centre, 26_000_000_000)
-	testing.expect(t, !app.viewer_muted(a), "the speaker button did not unmute")
-	testing.expect(t, pump(a, 100, proc(a: ^app.App) -> bool {return !muted(a)}), "mpv stayed muted")
+	testing.expect(t, !muted(a), "the speaker button did not unmute")
+	testing.expectf(t, pump(a, 100, reaches), "unmuted, mpv's volume is %v", mpv_double(a, "volume"))
 }
 
 // A left click on the track seeks the playhead to the clicked time, within one frame.

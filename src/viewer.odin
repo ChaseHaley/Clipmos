@@ -15,16 +15,12 @@ import "cosmos:host"
 import "cosmos:render"
 import "cosmos:ui"
 import "clipmos:buffer"
+import "clipmos:games"
 import "clipmos:mpv"
 import "clipmos:timeline"
 
 // VIEWER_SPEEDS are the playback speeds the dock's speed chips and the `[`/`]` shortcuts step through.
 VIEWER_SPEEDS :: [?]f64{0.1, 0.25, 0.5, 1, 2, 4, 8}
-
-// mpv reports nothing when the frame of a landed seek, a frame step or a play change becomes due, so frames
-// keep coming this long after one for it to show.
-@(private = "file")
-VIEWER_SETTLE_MS :: 600
 
 // How close to the loaded end, in seconds, counts as having reached it.
 @(private = "file")
@@ -83,19 +79,21 @@ Viewer :: struct {
 	// parts keep mapping EDL time to absolute time even after the buffer pruned or grew around them.
 	parts:           [dynamic]Buffer_Part,
 	parts_length:    f64,
-	// The buffer's segments differ from `parts` (it grew, finalized or pruned a segment). That alone never
-	// reloads: only reaching the loaded end, seeking outside it or losing the playhead's segment does.
+	// The buffer's segments differ from `parts` (it added, finalized or pruned a segment; the live one
+	// growing does not count). That alone never reloads: only reaching the loaded end, seeking outside it or
+	// losing the playhead's segment does.
 	stale:           bool,
 	// How many loads there have been (logged, for the reload cadence).
 	loads:           int,
 	// The last load failed; the same footage or clip is not tried again on its own.
 	load_failed:     bool,
-	// mpv had a load or a seek on its way at the last poll.
-	busy:            bool,
-	settle_until_ms: i64,
 	// The playhead as an absolute time; without one the buffer start is the playhead.
 	position_ms:     i64,
 	has_position:    bool,
+	// The EDL time the last exact seek or buffer load went to, until playback or a step moves on. mpv shows
+	// the first frame from 5 ms before the time asked for on (hrseek in mpv's player/video.c), up to a frame
+	// later; while it shows that frame the playhead stays on the time asked for.
+	sought_secs:     Maybe(f64),
 	playing:         bool,
 	speed:           f64,
 	preview:         bool,
@@ -103,8 +101,6 @@ Viewer :: struct {
 	preview_name:    string,
 	// The Editor is showing: the player is paused and not rendered.
 	suspended:       bool,
-	// A frame step waiting for a load or seek to land: 1 forward, -1 back, 0 none.
-	step:            int,
 	// The previous/next frame key held (1 forward, -1 back, 0 none); held long enough, it plays slowly that
 	// way (viewer_frame_key).
 	frame_key_dir:   int,
@@ -116,6 +112,11 @@ Viewer :: struct {
 	// Space and a press on the video: held, they play at VIEWER_FAST_SPEED (viewer_fast_hold).
 	space_hold:      Viewer_Fast_Hold,
 	click_hold:      Viewer_Fast_Hold,
+	// This frame's input to the holds: the keys shortcuts_frame took, and the press on the video viewer_draw
+	// saw. viewer_holds_update takes both at the end of the frame.
+	hold_keys:       Viewer_Hold_Keys,
+	click_pressed:   bool,
+	click_held:      bool,
 	// The event the last event seek went to (viewer_seek_event), which the next and previous event are
 	// counted from while the playhead leads up to it.
 	event_ms:           i64,
@@ -183,26 +184,44 @@ viewer_fast_hold :: proc(a: ^App, h: ^Viewer_Fast_Hold, pressed, held: bool) -> 
 	if started {
 		h.was_playing = v.playing
 		viewer_set_playing(a, true)
-		mpv.player_set_speed(&v.player, VIEWER_FAST_SPEED)
+		viewer_apply_speed(a)
 	}
 	if ended {
 		// Pausing first lets viewer_apply_speed drop the sound queued at 2x, which would hurry the picture when
 		// play resumes.
 		if !h.was_playing {viewer_set_playing(a, false)}
-		if v.player_ready {viewer_apply_speed(a, v.speed)}
+		viewer_apply_speed(a)
 	}
 	// Frames keep coming until the hold turns into playback, which draws on its own.
 	if h.hold.down && !h.hold.active {a.dirty = true}
 	return
 }
 
-// Runs Space each frame (see viewer_fast_hold): true when a tap should toggle play.
-viewer_space_key :: proc(a: ^App, pressed, held: bool) -> (tapped: bool) {
-	return viewer_fast_hold(a, &a.viewer.space_hold, pressed, held)
+// The keys that run the viewer's holds this frame: Space, and the previous/next frame keys as
+// viewer_frame_key takes them.
+Viewer_Hold_Keys :: struct {
+	space_pressed, space_held: bool,
+	frame_pressed, frame_held: int,
 }
 
-viewer_fast_playing :: proc(a: ^App) -> bool {
-	return a.viewer.space_hold.hold.active || a.viewer.click_hold.hold.active
+// Hands the holds this frame's keys; a frame that hands none, as when the keys go elsewhere, lets go of
+// every held key.
+viewer_set_hold_keys :: proc(a: ^App, keys: Viewer_Hold_Keys) {
+	a.viewer.hold_keys = keys
+}
+
+/*
+Runs every hold once a frame, after the views drew: Space and the frame keys from viewer_set_hold_keys, and
+the press on the video viewer_draw saw. A frame that drew no press (a modal is open, the video is not shown)
+lets go of it. A tap of Space or of the video toggles play.
+*/
+viewer_holds_update :: proc(a: ^App) {
+	v := &a.viewer
+	keys, click_pressed, click_held := v.hold_keys, v.click_pressed, v.click_held
+	v.hold_keys, v.click_pressed, v.click_held = {}, false, false
+	if viewer_fast_hold(a, &v.space_hold, keys.space_pressed, keys.space_held) {viewer_toggle_play(a)}
+	if viewer_fast_hold(a, &v.click_hold, click_pressed, click_held) {viewer_toggle_play(a)}
+	viewer_frame_key(a, keys.frame_pressed, keys.frame_held)
 }
 
 viewer_init :: proc(a: ^App) {
@@ -233,10 +252,9 @@ viewer_device_lost :: proc(a: ^App) {
 	}
 	v.player_ready, v.player_failed = false, false
 	video_target_lost(&v.target)
-	v.source, v.load_failed, v.busy = .None, false, false
+	v.source, v.load_failed = .None, false
 	// The new player starts forward at v.speed, with its audio track and decoder and nothing in flight, so
-	// no step, hold or restore is left over from the old one.
-	v.step, v.settle_until_ms = 0, 0
+	// no hold or restore is left over from the old one.
 	v.frame_key, v.frame_key_dir = {}, 0
 	v.space_hold, v.click_hold = {}, {}
 	v.hold_audio_off, v.hold_software = false, false
@@ -254,15 +272,13 @@ viewer_poll :: proc(a: ^App) {
 	}
 	p := &v.player
 	mpv.player_poll(p)
+	mpv.player_set_volume(p, 100 * volume_gain(volume_of(a, .Viewer)))
 	if v.source != .None && !p.state.loading && p.state.error != .Success {
 		// A failed load stops playback without a message, as the prototype did (E27).
 		v.source, v.playing, v.load_failed, v.target.has_frame = .None, false, true, false
 	}
 	busy := mpv.player_busy(p)
-	if v.busy && !busy {v.settle_until_ms = a.now_ms + VIEWER_SETTLE_MS}
-	v.busy = busy
 	viewer_hold_restore(a)
-	viewer_step_issue(a)
 	v.stale = !buffer_parts_equal(v.parts[:], desired)
 	if v.suspended {
 		return
@@ -295,7 +311,11 @@ viewer_poll :: proc(a: ^App) {
 	}
 	// Until a seek lands mpv still reports where it was.
 	if !busy && p.state.loaded {
-		v.position_ms = buffer_parts_ms(v.parts[:], p.state.time_pos)
+		sought, ok := v.sought_secs.?
+		if !ok || abs(p.state.time_pos - sought) > mpv.player_frame_secs(p) {
+			v.sought_secs = nil
+			v.position_ms = buffer_parts_ms(v.parts[:], p.state.time_pos)
+		}
 		v.has_position = true
 	}
 	clip_ended := timeline.range_valid(a.buf.range) && v.position_ms >= a.buf.range.out_ms
@@ -310,7 +330,9 @@ viewer_poll :: proc(a: ^App) {
 	at_end := !busy && (p.state.eof || (p.state.loaded && p.state.time_pos >= v.parts_length - VIEWER_END_SLACK))
 	if v.playing && at_end {
 		secs, _ := buffer_parts_secs(desired, v.position_ms)
-		if v.stale && secs < buffer_parts_total(desired) - VIEWER_MORE_SECS {
+		total := buffer_parts_total(desired)
+		grown := v.stale || total >= v.parts_length + VIEWER_MORE_SECS
+		if grown && secs < total - VIEWER_MORE_SECS {
 			// The buffer grew past the loaded end: reload and keep playing (E26).
 			viewer_load_buffer(a, v.position_ms, true, "reached the loaded end")
 		} else {
@@ -338,6 +360,11 @@ viewer_render :: proc(a: ^App) {
 	if mpv.player_render(&v.player, v.target.texture, v.target.size.x, v.target.size.y) {
 		v.target.has_frame = true
 	}
+}
+
+// Has the next viewer_render draw the frame shown again, even when mpv has no new one due.
+viewer_redraw :: proc(a: ^App) {
+	if a.viewer.player_ready {mpv.player_retarget(&a.viewer.player)}
 }
 
 // The viewer's picture for the ambient backdrop: its image key and size, when it has one.
@@ -389,9 +416,9 @@ viewer_draw :: proc(a: ^App, slot: Rect) {
 		hit := interact(a, id_of("viewer.video"), box)
 		v.hovered = hit.hovered
 		if viewer_cursor_hidden(a) {cursor_hide(a)}
-		if viewer_fast_hold(a, &v.click_hold, hit.pressed, hit.dragging || hit.pressed) {
-			viewer_toggle_play(a)
-		}
+		// A frame can build more than once; only one pass takes the press.
+		v.click_pressed = v.click_pressed || hit.pressed
+		v.click_held = v.click_held || hit.dragging || hit.pressed
 		if hit.double_clicked {
 			app_toggle_fullscreen(a)
 		}
@@ -433,7 +460,7 @@ viewer_wants_frames :: proc(a: ^App) -> bool {
 	if !v.player_ready || v.suspended {
 		return false
 	}
-	if v.playing || v.step != 0 || mpv.player_busy(&v.player) || a.now_ms < v.settle_until_ms {
+	if v.playing || mpv.player_settling(&v.player) {
 		return true
 	}
 	return v.source != .None && v.box_size != v.target.size
@@ -509,16 +536,11 @@ viewer_seek_ms :: proc(a: ^App, ms: i64, exact := true) {
 	secs, inside := buffer_parts_secs(v.parts[:], target)
 	if v.source == .Buffer && inside {
 		mpv.player_seek(&v.player, secs, exact)
+		v.sought_secs = nil
+		if exact {v.sought_secs = secs}
 		return
 	}
 	viewer_load_buffer(a, target, v.playing, "seek outside the loaded buffer")
-}
-
-viewer_seek_secs :: proc(a: ^App, track_secs: f64, exact := true) {
-	if len(a.track.items) == 0 {
-		return
-	}
-	viewer_seek_ms(a, timeline.pos_to_abs(a.track, track_secs), exact)
 }
 
 viewer_playing :: proc(a: ^App) -> bool {
@@ -564,7 +586,6 @@ viewer_set_playing :: proc(a: ^App, playing: bool) {
 		}
 	}
 	mpv.player_set_pause(p, !playing)
-	v.settle_until_ms = a.now_ms + VIEWER_SETTLE_MS
 }
 
 viewer_speed :: proc(a: ^App) -> f64 {
@@ -572,99 +593,53 @@ viewer_speed :: proc(a: ^App) -> f64 {
 }
 
 // viewer_set_speed sets the playback speed; it lasts across reloads, clip previews and view switches. A held
-// frame key keeps its own speed until it is let go.
+// key keeps its own speed until it is let go.
 viewer_set_speed :: proc(a: ^App, speed: f64) {
 	v := &a.viewer
 	v.speed = clamp(speed, VIEWER_SPEEDS[0], VIEWER_SPEEDS[len(VIEWER_SPEEDS) - 1])
-	if v.player_ready && !v.frame_key.active {
-		viewer_apply_speed(a, v.speed)
-	}
+	viewer_apply_speed(a)
+}
+
+// The speed mpv plays at: a held frame key's, else a held Space's or press's, else the chosen speed.
+@(private = "file")
+viewer_play_speed :: proc(a: ^App) -> f64 {
+	v := &a.viewer
+	if v.frame_key.active {return f64(a.config.frame_hold_speed_pct) / 100}
+	if v.space_hold.hold.active || v.click_hold.hold.active {return VIEWER_FAST_SPEED}
+	return v.speed
 }
 
 /*
-Gives mpv `speed`. While playing, the sound already queued at the old speed carries straight on and the
-picture stays within a few frames of it (VIEWER_AUDIO_BUFFER_SECS). Paused, that sound would hurry or hold
-the picture when play resumes, so an exact seek in place drops it, leaving the frame shown. It also rebuilds
-the audio chain for the new speed while paused: otherwise mpv rebuilds it when play resumes, or a frame step
-plays, with a seek of its own that drops the step. A load on its way starts with the new speed anyway.
+Gives mpv viewer_play_speed. While playing, the sound already queued at the old speed carries straight on
+and the picture stays within a few frames of it (VIEWER_AUDIO_BUFFER_SECS). Paused, that sound would hurry or
+hold the picture when play resumes, so an exact seek in place drops it, leaving the frame shown. It also
+rebuilds the audio chain for the new speed while paused: otherwise mpv rebuilds it when play resumes, or a
+frame step plays, with a seek of its own that drops the step. With the audio track off for a frame-key hold
+there is neither, and turning it back on builds the chain afresh.
 */
 @(private = "file")
-viewer_apply_speed :: proc(a: ^App, speed: f64) {
+viewer_apply_speed :: proc(a: ^App) {
 	v := &a.viewer
+	if !v.player_ready {return}
 	p := &v.player
-	if !mpv.player_set_speed(p, speed) || v.playing || v.source == .None || p.state.loading {return}
-	mpv.player_refresh_seek(p)
-}
-
-// The buffer playback volume and mute, kept in the config so they last across runs.
-@(private = "file")
-viewer_volume_setting :: proc(a: ^App) -> Volume {
-	return {&a.config.buffer_volume, &a.config.buffer_muted}
-}
-
-viewer_volume :: proc(a: ^App) -> int {
-	return volume_level(viewer_volume_setting(a))
-}
-
-viewer_muted :: proc(a: ^App) -> bool {
-	return a.config.buffer_muted
-}
-
-// viewer_set_volume sets the buffer playback volume (clamped to 0-100); a level above 0 also unmutes. The
-// config is saved shortly after the last change. In fullscreen the timeline comes out briefly to show the
-// level, also when it is already at the end it was pushed towards.
-viewer_set_volume :: proc(a: ^App, volume: int) {
-	fullscreen_flash(a, .Bottom)
-	if volume_set_level(viewer_volume_setting(a), volume) {
-		viewer_apply_volume(a)
-		services_config_changed(a)
-	}
-}
-
-viewer_set_muted :: proc(a: ^App, muted: bool) {
-	fullscreen_flash(a, .Bottom)
-	if volume_set_muted(viewer_volume_setting(a), muted) {
-		viewer_apply_volume(a)
-		services_config_changed(a)
-	}
-}
-
-viewer_toggle_mute :: proc(a: ^App) {
-	viewer_set_muted(a, !a.config.buffer_muted)
-}
-
-@(private = "file")
-viewer_apply_volume :: proc(a: ^App) {
-	v := &a.viewer
-	if !v.player_ready {
+	if !mpv.player_set_speed(p, viewer_play_speed(a)) || v.playing || v.source == .None || v.hold_audio_off {
 		return
 	}
-	mpv.player_set_volume(&v.player, f64(viewer_volume(a)))
-	mpv.player_set_mute(&v.player, a.config.buffer_muted)
+	mpv.player_refresh_seek(p)
 }
 
 // viewer_step_frame pauses, then shows exactly the next or previous frame (a held key plays instead, see
 // viewer_frame_key). The playhead follows the stepped frame through mpv's position reports on the next
-// polls. mpv drops a step asked for while a load or seek is on its way, so such a step waits in `step` for
-// viewer_poll.
+// polls.
 viewer_step_frame :: proc(a: ^App, forward: bool) {
 	v := &a.viewer
 	if !v.player_ready || v.source == .None || v.suspended {
 		return
 	}
+	v.sought_secs = nil
 	v.playing = false
 	mpv.player_set_pause(&v.player, true)
-	v.step = 1 if forward else -1
-	viewer_step_issue(a)
-}
-
-@(private = "file")
-viewer_step_issue :: proc(a: ^App) {
-	v := &a.viewer
-	if v.step == 0 || mpv.player_busy(&v.player) {return}
-	mpv.player_step(&v.player, v.step > 0)
-	v.step = 0
-	v.settle_until_ms = a.now_ms + VIEWER_SETTLE_MS
+	mpv.player_step(&v.player, forward)
 }
 
 /*
@@ -673,6 +648,7 @@ repeats included, 0 for none) and `held` the direction held now (0 for none). A 
 frame; held past VIEWER_HOLD_MS it plays that way, backward too, without sound, at the configured percent
 of normal speed, and releasing it pauses on the frame reached.
 */
+@(private = "file")
 viewer_frame_key :: proc(a: ^App, pressed, held: int) {
 	v := &a.viewer
 	if held != v.frame_key_dir {
@@ -717,7 +693,6 @@ without that fallback it stopped at EDL part boundaries. viewer_hold_restore put
 viewer_frame_key_start :: proc(a: ^App) {
 	v := &a.viewer
 	p := &v.player
-	v.step = 0
 	timeline_follow(a)
 	if !v.hold_audio_off {
 		mpv.player_set_audio(p, false)
@@ -728,7 +703,7 @@ viewer_frame_key_start :: proc(a: ^App) {
 		mpv.player_set_hwdec(p, "no")
 		v.hold_software = true
 	}
-	mpv.player_set_speed(p, f64(a.config.frame_hold_speed_pct) / 100)
+	viewer_apply_speed(a)
 	mpv.player_set_backward(p, backward)
 	mpv.player_set_pause(p, false)
 }
@@ -742,7 +717,7 @@ viewer_frame_key_stop :: proc(a: ^App) {
 	p := &v.player
 	mpv.player_set_pause(p, true)
 	mpv.player_set_backward(p, false)
-	mpv.player_set_speed(p, v.speed)
+	viewer_apply_speed(a)
 }
 
 /*
@@ -756,7 +731,7 @@ viewer_hold_restore :: proc(a: ^App, now := false) {
 	v := &a.viewer
 	if v.frame_key.active || !(v.hold_software || v.hold_audio_off) {return}
 	p := &v.player
-	if !now && (v.step != 0 || mpv.player_busy(p)) {return}
+	if !now && mpv.player_busy(p) {return}
 	if v.hold_software {
 		v.hold_software = false
 		mpv.player_set_hwdec(p, v.hwdec)
@@ -811,14 +786,12 @@ viewer_suspend :: proc(a: ^App) {
 // viewer_resume shows the buffer again, paused where it was; a buffer that changed meanwhile reloads at the
 // same position on the next poll.
 viewer_resume :: proc(a: ^App) {
-	v := &a.viewer
-	v.suspended = false
-	v.settle_until_ms = a.now_ms + VIEWER_SETTLE_MS
+	a.viewer.suspended = false
 }
 
 @(private = "file")
 viewer_has_media :: proc(a: ^App) -> bool {
-	return len(a.track.items) > 0 || len(services_segments(a)) > 0 || a.viewer.preview
+	return len(a.track.items) > 0 || a.viewer.preview
 }
 
 // viewer_target_ms is the remembered playhead, kept inside the buffer: a pruned position falls forward to the
@@ -855,8 +828,7 @@ viewer_ensure_player :: proc(a: ^App) -> bool {
 		return false
 	}
 	v.player_ready, v.hwdec = true, options.hwdec
-	mpv.player_set_speed(&v.player, v.speed)
-	viewer_apply_volume(a)
+	viewer_apply_speed(a)
 	return true
 }
 
@@ -889,6 +861,7 @@ viewer_load_buffer :: proc(a: ^App, target_ms: i64, play: bool, reason: string) 
 	v.stale = false
 	secs, _ := buffer_parts_secs(v.parts[:], target_ms)
 	v.position_ms, v.has_position = buffer_parts_ms(v.parts[:], secs), true
+	v.sought_secs = secs
 	viewer_load(a, .Buffer, buffer_edl_url(v.parts[:]), secs, play, reason)
 }
 
@@ -921,11 +894,8 @@ viewer_empty_card :: proc(a: ^App, box: Rect) {
 	}
 	heading := "Auto-record is off"
 	if a.config.auto_record {
-		games := "cs2.exe"
-		if len(a.config.watched_games) > 0 {
-			games = strings.join(a.config.watched_games[:], ", ", context.temp_allocator)
-		}
-		heading = fmt.tprintf("Waiting for %s", games)
+		watched := games.watched_format(a.config.watched_games[:], context.temp_allocator)
+		heading = fmt.tprintf("Waiting for %s", watched)
 	}
 	mark := render.draw_mark(&a.list)
 	x := math.round(box.x + (box.width - card_w) / 2)

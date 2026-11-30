@@ -705,7 +705,7 @@ windowed_cursor :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	app.viewer_set_playing(a, false)
 	defer a.config.cursor_hide_ms = config.SETTINGS[.Cursor_Hide_Ms].number
 	a.config.cursor_hide_ms = 250
-	box := a.viewer.box
+	box := app.viewer_box(a)
 	video := [2]f32{box.x + box.width / 2, box.y + box.height / 2}
 	move(a, video)
 	if !testing.expectf(t, pump(a, 400, hidden), "%s: the cursor resting on the video did not hide", name) {return}
@@ -803,7 +803,7 @@ event_ribbon :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	ribbon := a.event_ribbon.rect
 	shown := a.viewer.event_ms == base + 9500 && ribbon.height > 0
 	if !testing.expectf(t, shown, "%s: no ribbon for the ACE", name) {return}
-	box := a.viewer.box
+	box := app.viewer_box(a)
 	video_bottom := box.y + box.height
 	inside := ribbon.y >= box.y && ribbon.y + ribbon.height <= video_bottom
 	low := ribbon.y + ribbon.height >= video_bottom - 40 * a.scale
@@ -820,24 +820,32 @@ event_ribbon :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	testing.expectf(t, bottom, "%s: fullscreen ribbon %v is not at the bottom of %d", name, ribbon, a.height)
 }
 
+// Where frame_key_hold's hold started.
+@(private = "file")
+hold_start_ms: i64
+
 // Holds `,`: past the hold delay the viewer plays backward at the configured 25 %, and releasing it pauses
 // where it got to.
 @(private = "file")
 frame_key_hold :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	start, _ := app.viewer_current_ms(a)
+	hold_start_ms = start
 	app.app_event(a, input.Key_Event{window = a.window, key = .Comma, pressed = true})
 	pump(a, 10, nil)
 	app.app_event(a, input.Key_Event{window = a.window, key = .Comma, pressed = true, repeat = true})
 	playing :: proc(a: ^app.App) -> bool {return app.viewer_frame_key_playing(a)}
 	if !testing.expectf(t, pump(a, 100, playing), "%s: holding , did not start playing", name) {return}
-	time.sleep(1500 * time.Millisecond)
-	pump(a, 20, nil)
+	// mpv turns round before it plays backward, decoding again from a keyframe up to 3 s back, which took
+	// 1.5 s under load; the key stays down until the playhead went clearly past a single frame step (1/30 s).
+	went_back :: proc(a: ^app.App) -> bool {
+		at, _ := app.viewer_current_ms(a)
+		return hold_start_ms - at > 80
+	}
+	testing.expectf(t, pump(a, 500, went_back), "%s: holding , did not play backward", name)
 	app.app_event(a, input.Key_Event{window = a.window, key = .Comma, pressed = false})
 	pump(a, 10, nil)
 	testing.expectf(t, !app.viewer_frame_key_playing(a), "%s: releasing , did not stop", name)
 	stopped, _ := app.viewer_current_ms(a)
-	// 25 % for about 1.7 s is about 0.4 s back; under load mpv's backward start lags, so anything clearly past
-	// a single frame step (1/30 s) shows it played backward.
 	back := start - stopped
 	testing.expectf(t, back > 80 && back < 1500, "%s: moved back %d ms", name, back)
 	// The hold plays without the audio track, which comes back once mpv has turned round, leaving the frame.
@@ -857,7 +865,7 @@ frame_key_hold :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	}
 	space(a, true)
 	// mpv reports the new speed a poll or two after it is set.
-	fast :: proc(a: ^app.App) -> bool {return app.viewer_fast_playing(a) && viewer_speed(a) == 2}
+	fast :: proc(a: ^app.App) -> bool {return app.viewer_playing(a) && viewer_speed(a) == 2}
 	if !testing.expectf(t, pump(a, 100, fast), "%s: holding Space did not play at 2x", name) {return}
 	testing.expectf(t, app.viewer_playing(a), "%s: holding Space is not playing", name)
 	space(a, false)
@@ -1079,7 +1087,7 @@ fullscreen_panels :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	app.fullscreen_toggle_pin(a)
 	move(a, w / 2, h / 4)
 	testing.expectf(t, a.fullscreen.shown[.Bottom], "%s: the pinned dock hid", name)
-	box := a.viewer.box
+	box := app.viewer_box(a)
 	testing.expectf(t, box.y + box.height <= dock_top, "%s: the video %v runs under the dock at %v", name, box, dock_top)
 	hidden :: proc(a: ^app.App) -> bool {return a.ui.cursor == .Hidden}
 	testing.expectf(t, pump(a, 400, hidden), "%s: the resting cursor did not hide with the dock pinned", name)
@@ -1132,7 +1140,7 @@ timeline_thumbnail :: proc(t: ^testing.T, a: ^app.App, name: string) {
 	if !testing.expectf(t, surface != nil, "%s: no surface", name) {return}
 	bgra, err := render.surface_read_pixels(a.device, surface, context.temp_allocator)
 	if !testing.expectf(t, err == .None, "%s: reading the frame failed: %v", name, err) {return}
-	box := a.viewer.box
+	box := app.viewer_box(a)
 	lit := 0
 	for row in 1 ..< 8 {
 		for column in 1 ..< 8 {

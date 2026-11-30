@@ -501,8 +501,9 @@ device_make :: proc(
 }
 
 // Draws the next frame. The players draw into their textures first, on the device's immediate context;
-// the fullscreen panels settle which of them show before the views draw. `wait` waits for the swap chain's
-// room (see app_tick).
+// the fullscreen panels settle which of them show before the views draw. The viewer's holds run once the
+// views drew, on the press on the video they saw and the keys the shortcuts handed them. `wait` waits for the
+// swap chain's room (see app_tick).
 app_frame :: proc(a: ^App, wait := false) {
 	surface := host.surface_get(a.surface)
 	if surface == nil {return}
@@ -521,6 +522,7 @@ app_frame :: proc(a: ^App, wait := false) {
 	ui_frame_begin(a, frame, now)
 	fullscreen_update(a)
 	built := host.frame_build(&a.list, a.device, a, app_build)
+	viewer_holds_update(a)
 	ui_frame_end(a)
 	if !built {
 		a.dirty = true

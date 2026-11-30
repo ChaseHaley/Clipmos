@@ -170,7 +170,7 @@ run :: proc(t: ^testing.T, root: string) {
 	app.app_event(a, platform.Resize_Event{window = a.window, width = min_w, height = min_h})
 	pump(a, 3)
 	if !testing.expect(t, a.setup.shown, "a fresh machine shows no checklist") {return}
-	box := a.viewer.box
+	box := app.viewer_box(a)
 	for r, action in a.setup.buttons {
 		if r.width == 0 {continue}
 		inside :=

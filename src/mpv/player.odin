@@ -75,11 +75,14 @@ Player_State :: struct {
 	// Why the last player_load failed, or Success.
 	error:     Mpv_Error,
 	// The picture at the position asked for is decoded, so rendering now shows it rather than what was there
-	// before: mpv's Playback_Restart came after the last player_load and the last seek (see player_busy).
+	// before, and time_pos is that position: mpv's Playback_Restart came after the last player_load and the
+	// last seek, and so did a report of the position (see player_busy).
 	restarted:   bool,
 	// The loaded file's first picture is decoded: restarted has held since player_load. Until then rendering
 	// shows the blank between files.
 	first_frame: bool,
+	// The footage's frame rate as the file states it (mpv's container-fps); 0 when it states none.
+	frame_rate:  f64,
 }
 
 // One mpv instance and its Direct3D 11 render context. All its procedures run on the thread that renders
@@ -104,6 +107,9 @@ Player :: struct {
 	picture_pending: bool,
 	// A seek asked for while the file loads, sent once it has loaded.
 	queued_seek:     Maybe(Queued_Seek),
+	// A frame step asked for while a load or a seek is on its way (1 forward, -1 back, 0 none): mpv drops a
+	// step it gets then, so it waits for player_poll.
+	queued_step:     int,
 	volume_max:    f64,
 	// The values the setters last sent, so a setter sends only a change and never waits for mpv's core.
 	sent:          Player_Sent,
@@ -116,11 +122,18 @@ Player :: struct {
 	file_started:  bool,
 	seek_serial:   u64,
 	seek_replied:  bool,
+	// A Playback_Restart came, whose position player_poll asks for once every event before it is taken
+	// (see player_ask_position), and the reply_userdata of that query; 0 when none is awaited.
+	restart_heard:   bool,
+	position_serial: u64,
 	// When the restart awaited began: the last seek, or the loaded file's File_Loaded.
 	restart_since: time.Tick,
+	// When the player last started settling (see player_settling).
+	settle_since:  time.Tick,
 }
 
 // The values a player's setters last sent; mpv's own defaults until then.
+@(private)
 Player_Sent :: struct {
 	paused, muted, backward: bool,
 	audio:                   bool,
@@ -146,12 +159,21 @@ so nothing waits on it for good. Decoding a 2 s keyframe interval of 1440p60 in 
 */
 RESTART_TIMEOUT :: 2 * time.Second
 
+// mpv sends no event when the frame of a landed seek, a frame step or a play change becomes due, so frames
+// keep coming this long after one for it to show (player_settling).
+SETTLE :: 600 * time.Millisecond
+
+// The frame rate player_frame_secs assumes for footage whose file states none: OBS records the owner's
+// games at 60 fps.
+DEFAULT_FRAME_RATE :: 60
+
 // The properties a player observes; each value is the reply_userdata of its Property_Change events.
 @(private)
 Observed :: enum u64 {
 	Time_Pos = 1,
 	Pause,
 	Eof_Reached,
+	Frame_Rate,
 }
 
 @(private)
@@ -161,10 +183,11 @@ Observed_Property :: struct {
 }
 
 @(private)
-observed_properties := [Observed]Observed_Property {
+OBSERVED_PROPERTIES :: [Observed]Observed_Property {
 	.Time_Pos    = {"time-pos", .Double},
 	.Pause       = {"pause", .Flag},
 	.Eof_Reached = {"eof-reached", .Flag},
+	.Frame_Rate  = {"container-fps", .Double},
 }
 
 // Makes a player that calls `waker` from mpv's threads whenever it has events or a frame, so the UI loop
@@ -249,7 +272,8 @@ player_create :: proc(
 	if err := Mpv_Error(lib.request_log_messages(p.handle, "warn")); err != .Success {
 		log.warnf("asking for mpv's log failed: %s", error_text(err))
 	}
-	for property, which in observed_properties {
+	properties := OBSERVED_PROPERTIES
+	for property, which in properties {
 		err := Mpv_Error(lib.observe_property(p.handle, u64(which), property.name, property.format))
 		if err != .Success {log.warnf("observing mpv's %s failed: %s", property.name, error_text(err))}
 	}
@@ -305,6 +329,7 @@ player_load :: proc(p: ^Player, url: string, start: f64 = 0) {
 	p.had_media = true
 	p.load_serial = player_next_serial(p)
 	p.load_replied, p.file_started, p.seek_serial, p.queued_seek = false, false, 0, nil
+	p.queued_step, p.restart_heard, p.position_serial = 0, false, 0
 	s := &p.state
 	s.loading, s.loaded, s.eof, s.error, s.restarted, s.first_frame = true, false, false, .Success, false, false
 	start_option := fmt.tprintf("start=%.3f", max(start, 0))
@@ -318,6 +343,7 @@ player_stop :: proc(p: ^Player) {
 	if p.handle == nil {return}
 	_ = player_send(p, 0, "stop")
 	p.load_serial, p.load_replied, p.file_started, p.seek_serial, p.queued_seek = 0, false, false, 0, nil
+	p.queued_step, p.restart_heard, p.position_serial = 0, false, 0
 	s := &p.state
 	s.loading, s.loaded, s.eof, s.restarted, s.first_frame = false, false, false, false, false
 }
@@ -336,37 +362,53 @@ player_seek :: proc(p: ^Player, seconds: f64, exact: bool) {
 }
 
 // Seeks exactly to the frame shown, which drops the sound mpv has queued; paused, the picture stays as it is.
+// A file still loading has no sound queued yet, so then it does nothing.
 player_refresh_seek :: proc(p: ^Player) {
-	if p.handle == nil {return}
+	if p.handle == nil || p.state.loading {return}
 	_ = player_send(p, player_mark_seek(p), "seek", "0", "relative+exact")
 }
 
 // Shows the next or the previous frame and pauses there. Stepping back is an exact seek; stepping forward
-// plays one frame, which mpv does not report, so state.restarted stays as it was.
+// plays one frame, which mpv does not report, so state.restarted stays as it was. While a load or a seek is
+// on its way the step waits for it, the last one asked for counting; playing drops it.
 player_step :: proc(p: ^Player, forward: bool) {
 	if p.handle == nil {return}
-	if forward {
-		_ = player_send(p, 0, "frame-step")
-	} else {
-		_ = player_send(p, player_mark_seek(p), "frame-back-step")
-	}
+	p.queued_step = 1 if forward else -1
+	player_send_step(p)
 }
 
 /*
-Whether a load or a seek is still on its way: the position reported is the one before it, and the picture
-shown may be too. A player whose file loaded but which hears no Playback_Restart for RESTART_TIMEOUT counts
-as restarted (see RESTART_TIMEOUT), so this ends; player_poll notices, so keep polling while it holds.
+Whether a load, a seek or a frame step is still on its way: the position reported is the one before it,
+and the picture shown may be too. A player whose file loaded but which hears no Playback_Restart for
+RESTART_TIMEOUT counts as restarted (see RESTART_TIMEOUT), so this ends; player_poll notices, so keep
+polling while it holds.
 */
 player_busy :: proc(p: ^Player) -> bool {
-	return p.state.loading || (p.state.loaded && !p.state.restarted)
+	return player_in_flight(p) || p.queued_step != 0
 }
 
+// Whether frames should keep coming for the picture to catch up: the player is busy, or a seek landed, a
+// frame step went out or play started or stopped less than SETTLE ago.
+player_settling :: proc(p: ^Player) -> bool {
+	return player_busy(p) || time.tick_since(p.settle_since) < SETTLE
+}
+
+// How long one frame of the loaded footage lasts, in seconds; DEFAULT_FRAME_RATE's when its file states no
+// frame rate.
+player_frame_secs :: proc(p: ^Player) -> f64 {
+	rate := p.state.frame_rate
+	return 1 / (rate if rate > 0 else DEFAULT_FRAME_RATE)
+}
+
+// Pauses or plays; playing drops a frame step still waiting (player_step).
 player_set_pause :: proc(p: ^Player, paused: bool) {
 	if p.handle == nil {return}
+	if !paused {p.queued_step = 0}
 	// keep-open pauses at the end of the file on its own, so the state mpv reports counts too.
 	if p.sent.paused == paused && p.state.paused == paused {return}
 	p.sent.paused = paused
 	player_set(p, "pause", "yes" if paused else "no")
+	p.settle_since = time.tick_now()
 }
 
 /*
@@ -447,10 +489,15 @@ player_poll :: proc(p: ^Player) {
 		event := lib.wait_event(p.handle, 0)
 		#partial switch event.event_id {
 		case .None:
+			if p.restart_heard {
+				p.restart_heard = false
+				player_ask_position(p)
+			}
 			if p.state.loaded && !p.state.restarted && time.tick_since(p.restart_since) >= RESTART_TIMEOUT {
 				log.debugf("mpv reported no restart within %v; taking it as restarted", RESTART_TIMEOUT)
 				player_restarted(p)
 			}
+			player_send_step(p)
 			return
 		case .Property_Change:
 			player_property(p, Observed(event.reply_userdata), (^Mpv_Event_Property)(event.data))
@@ -466,7 +513,11 @@ player_poll :: proc(p: ^Player) {
 				}
 			}
 		case .Playback_Restart:
-			if p.state.loaded && (p.seek_serial == 0 || p.seek_replied) {player_restarted(p)}
+			if p.state.loaded && (p.seek_serial == 0 || p.seek_replied) {p.restart_heard = true}
+		case .Get_Property_Reply:
+			if event.reply_userdata != 0 && event.reply_userdata == p.position_serial {
+				player_position_reply(p, Mpv_Error(event.error), (^Mpv_Event_Property)(event.data))
+			}
 		case .End_File:
 			if !p.file_started {continue}
 			end := (^Mpv_Event_End_File)(event.data)
@@ -533,9 +584,56 @@ player_reply :: proc(p: ^Player, id: u64, err: Mpv_Error, command: ^Mpv_Event_Co
 	}
 }
 
+/*
+mpv queues Playback_Restart as it happens, but an observed property's new value only once its core reads
+the property, later in its loop; wait_event hands out the queued events first and the property changes
+after (mpv_wait_event in mpv's player/client.c). So a time_pos read before the seek can still come after
+the restart, and right after it time_pos can be the position from before the seek. The restart therefore
+counts once mpv has answered a query for the position, sent when wait_event has nothing left, so the answer
+comes after every older value. A position that did not change brings no Property_Change at all, so waiting
+for one would not do.
+*/
+@(private)
+player_ask_position :: proc(p: ^Player) {
+	p.position_serial = player_next_serial(p)
+	err := Mpv_Error(lib.get_property_async(p.handle, p.position_serial, "time-pos", .Double))
+	if err != .Success {
+		log.warnf("asking mpv for the position failed: %s", error_text(err))
+		p.position_serial = 0
+		player_restarted(p)
+	}
+}
+
+@(private)
+player_position_reply :: proc(p: ^Player, err: Mpv_Error, property: ^Mpv_Event_Property) {
+	p.position_serial = 0
+	if err == .Success && property.format == .Double {p.state.time_pos = (^f64)(property.data)^}
+	player_restarted(p)
+}
+
 @(private)
 player_restarted :: proc(p: ^Player) {
 	p.state.restarted, p.state.first_frame = true, true
+	p.settle_since = time.tick_now()
+}
+
+@(private)
+player_in_flight :: proc(p: ^Player) -> bool {
+	return p.state.loading || (p.state.loaded && !p.state.restarted)
+}
+
+// Sends the queued frame step once nothing is in flight that would make mpv drop it.
+@(private)
+player_send_step :: proc(p: ^Player) {
+	if p.queued_step == 0 || player_in_flight(p) {return}
+	forward := p.queued_step > 0
+	p.queued_step = 0
+	if forward {
+		_ = player_send(p, 0, "frame-step")
+	} else {
+		_ = player_send(p, player_mark_seek(p), "frame-back-step")
+	}
+	p.settle_since = time.tick_now()
 }
 
 // Copies the RGBA image screenshot-raw returned into p.picture: a map of w, h, stride, format and data.
@@ -593,6 +691,7 @@ player_next_serial :: proc(p: ^Player) -> u64 {
 @(private)
 player_mark_seek :: proc(p: ^Player) -> u64 {
 	p.seek_serial, p.seek_replied = player_next_serial(p), false
+	p.restart_heard, p.position_serial = false, 0
 	p.state.restarted = false
 	p.restart_since = time.tick_now()
 	return p.seek_serial
@@ -628,6 +727,8 @@ player_property :: proc(p: ^Player, which: Observed, property: ^Mpv_Event_Proper
 		p.state.paused = property_flag(property)
 	case .Eof_Reached:
 		p.state.eof = property_flag(property)
+	case .Frame_Rate:
+		p.state.frame_rate = property.format == .Double ? (^f64)(property.data)^ : 0
 	}
 }
 

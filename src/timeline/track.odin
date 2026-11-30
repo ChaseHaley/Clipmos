@@ -23,22 +23,15 @@ Track :: struct {
 	total_secs: f64,
 }
 
-// track_build lays `segments` (ascending, as the buffer scan returns them) back to back with gaps collapsed.
-// The active segment's duration is extended to `now_ms` so the live timeline keeps growing between buffer
-// snapshots; it never shrinks below the scanned duration. `items` is allocated with `allocator`; release it
-// with `track_destroy`.
+// track_build lays `segments` (ascending, as the buffer scan returns them) back to back with gaps collapsed,
+// each as long as segment_secs makes it at `now_ms`, so the live timeline keeps growing between buffer
+// snapshots. `items` is allocated with `allocator`; release it with `track_destroy`.
 track_build :: proc(segments: []buffer.Segment, now_ms: i64, allocator := context.allocator) -> Track {
 	track := Track {
 		items = make([dynamic]Item, 0, len(segments), allocator),
 	}
 	for segment in segments {
-		duration := segment.duration_secs
-		if !(duration > 0) || math.is_inf(duration) {
-			duration = 0
-		}
-		if segment.is_active {
-			duration = max(duration, f64(now_ms - segment.start_ms) / 1000)
-		}
+		duration := segment_secs(segment, now_ms)
 		append(
 			&track.items,
 			Item {
@@ -51,6 +44,13 @@ track_build :: proc(segments: []buffer.Segment, now_ms: i64, allocator := contex
 		track.total_secs += duration
 	}
 	return track
+}
+
+// How many seconds of footage `segment` holds at `now_ms`: its scanned duration, and for the file OBS is
+// still writing never less than the time since it began (buffer.segment_end). The buffer EDLs the viewer and
+// the thumbnail play give each segment this length too.
+segment_secs :: proc(segment: buffer.Segment, now_ms: i64) -> f64 {
+	return max(segment.duration_secs, f64(buffer.segment_end(segment, now_ms) - segment.start_ms) / 1000)
 }
 
 track_destroy :: proc(t: ^Track) {

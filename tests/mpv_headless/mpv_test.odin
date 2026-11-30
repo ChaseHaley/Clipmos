@@ -106,6 +106,9 @@ play :: proc(t: ^testing.T, clip, awkward: string) {
 	duration = property_double(&p, "duration")
 	testing.expectf(t, abs(duration - 3) < 0.1, "the EDL lasts %v s, not 3", duration)
 	testing.expectf(t, abs(p.state.time_pos - 2.5) < 0.05, "the EDL started at %v s, not 2.5", p.state.time_pos)
+	// The clip is 30 fps, which an EDL of it reports too.
+	frame := mpv.player_frame_secs(&p)
+	testing.expectf(t, abs(frame - 1.0 / 30) < 0.001, "an EDL frame lasts %v s, not 1/30", frame)
 
 	music: mpv.Player
 	options := mpv.Player_Options{kind = .Audio, ao = "null", volume_max = 300}

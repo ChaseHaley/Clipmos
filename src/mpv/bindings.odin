@@ -226,23 +226,22 @@ Library :: struct {
 	__handle: dynlib.Library,
 	client_api_version: proc "c" () -> c.ulong,
 	error_string: proc "c" (error: c.int) -> cstring,
-	free: proc "c" (data: rawptr),
 	create: proc "c" () -> ^Mpv_Handle,
 	initialize: proc "c" (ctx: ^Mpv_Handle) -> c.int,
-	destroy: proc "c" (ctx: ^Mpv_Handle),
 	terminate_destroy: proc "c" (ctx: ^Mpv_Handle),
 	set_option_string: proc "c" (ctx: ^Mpv_Handle, name, data: cstring) -> c.int,
-	// args ends with nil.
-	command: proc "c" (ctx: ^Mpv_Handle, args: [^]cstring) -> c.int,
 	// mpv copies args; the reply is a Command_Reply event carrying reply_userdata.
 	command_async: proc "c" (ctx: ^Mpv_Handle, reply_userdata: u64, args: [^]cstring) -> c.int,
-	set_property: proc "c" (ctx: ^Mpv_Handle, name: cstring, format: Mpv_Format, data: rawptr) -> c.int,
 	set_property_string: proc "c" (ctx: ^Mpv_Handle, name, data: cstring) -> c.int,
-	// data points at a c.int for Flag, i64 for Int64, f64 for Double, or a cstring for String, which the
-	// caller frees with `free`.
+	// data points at a c.int for Flag, i64 for Int64 or f64 for Double.
 	get_property: proc "c" (ctx: ^Mpv_Handle, name: cstring, format: Mpv_Format, data: rawptr) -> c.int,
-	// The result is freed with `free`.
-	get_property_string: proc "c" (ctx: ^Mpv_Handle, name: cstring) -> cstring,
+	// The value comes in a Get_Property_Reply event carrying reply_userdata.
+	get_property_async: proc "c" (
+		ctx: ^Mpv_Handle,
+		reply_userdata: u64,
+		name: cstring,
+		format: Mpv_Format,
+	) -> c.int,
 	observe_property: proc "c" (
 		ctx: ^Mpv_Handle,
 		reply_userdata: u64,
@@ -267,7 +266,6 @@ Library :: struct {
 		callback: Mpv_Callback,
 		data: rawptr,
 	),
-	render_context_report_swap: proc "c" (ctx: ^Mpv_Render_Context),
 	render_context_free: proc "c" (ctx: ^Mpv_Render_Context),
 }
 
