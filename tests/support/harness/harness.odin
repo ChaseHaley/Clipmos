@@ -398,6 +398,22 @@ viewer_player :: proc(a: ^clipmos.App) -> ^mpv.Player {
 	return &a.viewer.player
 }
 
+// The Editor's initialized players of `kind`, borrowed until the next turn; frame scratch. The harness
+// locates them so tests can ask mpv what it plays without depending on the preview's player-ring layout.
+editor_players :: proc(a: ^clipmos.App, kind: mpv.Player_Kind) -> []^mpv.Player {
+	players := make([dynamic]^mpv.Player, context.temp_allocator)
+	if kind == .Audio {
+		for &audio in a.editor.player.audio {
+			if audio.player.handle != nil {append(&players, &audio.player)}
+		}
+	} else {
+		for &slot in a.editor.player.slots {
+			if slot.player.handle != nil {append(&players, &slot.player)}
+		}
+	}
+	return players[:]
+}
+
 // The number property `name` as mpv reports it for `p` now; not ok while mpv has none.
 property :: proc(p: ^mpv.Player, name: cstring) -> (value: f64, ok: bool) {
 	ok = mpv.Mpv_Error(mpv.lib.get_property(p.handle, name, .Double, &value)) == .Success

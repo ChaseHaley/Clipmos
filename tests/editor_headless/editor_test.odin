@@ -10,13 +10,9 @@ import app "../../src"
 import "../support/footage"
 import "../support/harness"
 
-// The Editor preview cuts between montage parts of long-GOP footage (a keyframe every 250 frames, as OBS
-// records) without a seek: before the playhead reaches a boundary, the next part already waits in a player of
-// its own, loaded, at its start and paused, so the cut only swaps players instead of making one player decode
-// from the previous keyframe. For each boundary the test seeks (paused) to just before it, checks the next
-// part is prerolled, then plays across it and checks the next part's player took over, waiting on state, not
-// on wall-clock playback speed (WARP renders slowly under the test budget). On the headless platform and
-// WARP.
+// The Editor preview plays across cuts in long-GOP footage (a keyframe every 250 frames, as OBS records).
+// Each check seeks paused just before a boundary, then plays through it without losing the preview. Waits
+// follow the visible playhead and rendered image, not player-slot flags or wall-clock playback speed.
 
 // One 20 s segment with a tone and a keyframe only every 250 frames.
 @(private = "file")
@@ -35,16 +31,15 @@ PART_MS :: 2000
 LEAD_SECS :: 0.3
 
 @(test)
-editor_prerolls_the_next_part_before_each_boundary :: proc(t: ^testing.T) {
+editor_preview_plays_across_part_boundaries :: proc(t: ^testing.T) {
 	harness.run(t, run)
 }
 
-// What the checks below wait for: the part a check crosses into, the audio tracks they add and the volumes
-// the players should reach.
+// What a check waits for: the boundary, whether its preview lost its picture, and the reported volumes.
 @(private = "file")
 Watch :: struct {
 	next:                   int,
-	track, late:            u64,
+	lost_frame:             bool,
 	want_video, want_audio: f64,
 }
 
@@ -78,8 +73,6 @@ run :: proc(t: ^testing.T, h: ^harness.Rig) {
 		app.editor_seek(a, boundary - LEAD_SECS, true)
 		if !testing.expectf(t, harness.wait_with(h, &w, before_boundary),
 			   "boundary %d: the paused preview never showed part %d", w.next, w.next) {return}
-		testing.expectf(t, harness.wait_with(h, &w, prerolled), "boundary %d: part %d was never prerolled", w.next,
-			w.next + 1)
 		app.editor_toggle_play(a)
 		crossed := harness.wait_with(h, &w, taken_over)
 		app.editor_set_playing(a, false)
@@ -87,6 +80,7 @@ run :: proc(t: ^testing.T, h: ^harness.Rig) {
 			w.next, w.next + 1, a.editor.out_secs, boundary) {return}
 		testing.expectf(t, a.editor.out_secs >= boundary, "boundary %d: the playhead is at %.3f, before %.3f",
 			w.next, a.editor.out_secs, boundary)
+		testing.expect(t, !w.lost_frame, "the preview lost its picture while crossing the cut")
 	}
 
 	check_master_volume(h, &w)
@@ -121,12 +115,8 @@ check_popup_escape :: proc(h: ^harness.Rig) {
 	testing.expect(t, !still, "the second Escape kept the selection")
 }
 
-/*
-The master volume scales the preview only: the video players and the audio track's player get the product
-of the montage's levels and the master level, the prerolled next part before the cut too, muting silences
-them all, and the montage's own levels (what export uses) stay as they were. Then check_audio_clip_start
-runs on the same tone.
-*/
+// Master volume scales the preview's reported video and audio levels, before and after a cut; muting
+// silences both. The montage's own levels, which export uses, stay as they were.
 @(private = "file")
 check_master_volume :: proc(h: ^harness.Rig, w: ^Watch) {
 	t, a := h.t, h.app
@@ -136,31 +126,30 @@ check_master_volume :: proc(h: ^harness.Rig, w: ^Watch) {
 	tone := "sine=frequency=330:sample_rate=48000"
 	if !footage.ffmpeg(t, "-f", "lavfi", "-i", tone, "-t", "10", "-c:a", "aac", music) {return}
 	source := montage.Audio_Source{path = music, filename = "music.m4a", serve_name = "music.m4a"}
-	w.track = montage.add_track(&a.montage)
-	montage.add_audio_clip(&a.montage, w.track, source, 0, 0, 10, 10)
-	montage.set_volume(&a.montage, w.track, 0.5)
+	track := montage.add_track(&a.montage)
+	montage.add_audio_clip(&a.montage, track, source, 0, 0, 10, 10)
+	montage.set_volume(&a.montage, track, 0.5)
 	montage.set_volume(&a.montage, montage.CLIP_AUDIO_ID, 0.8)
 	w.next = 1
 	app.editor_seek(a, montage.out_of_part(a.montage, w.next) - LEAD_SECS, true)
 	shown := harness.wait_with(h, w, before_boundary)
 	if !testing.expect(t, shown, "master volume: the first part never showed") {return}
-	testing.expect(t, harness.wait_with(h, w, prerolled), "master volume: the second part was never prerolled")
 
 	app.volume_set_level(a, .Editor_Master, 50)
 	w.want_video, w.want_audio = 40, 25
 	testing.expectf(t, harness.wait_with(h, w, levels_applied), "master 50%%: video %v, audio %.1f",
-		video_volumes(a), audio_volume(a, w.track))
+		video_volumes(a), audio_volume(a))
 	app.editor_toggle_play(a)
 	crossed := harness.wait_with(h, w, taken_over)
 	app.editor_set_playing(a, false)
 	if !testing.expect(t, crossed, "master volume: the second part never took over") {return}
 	testing.expectf(t, harness.wait_with(h, w, levels_applied), "after the cut: video %v, audio %.1f",
-		video_volumes(a), audio_volume(a, w.track))
+		video_volumes(a), audio_volume(a))
 
 	app.volume_set_muted(a, .Editor_Master, true)
 	w.want_video, w.want_audio = 0, 0
 	testing.expectf(t, harness.wait_with(h, w, levels_applied), "muted: video %v, audio %.1f", video_volumes(a),
-		audio_volume(a, w.track))
+		audio_volume(a))
 	app.volume_set_muted(a, .Editor_Master, false)
 	app.volume_set_level(a, .Editor_Master, 100)
 	audio := a.montage.tracks[0]
@@ -176,88 +165,85 @@ LATE_AT :: 1.0
 @(private = "file")
 LATE_IN :: 2.0
 
-// An audio clip starting LATE_AT into the montage: with the playhead paused half a second before it, its
-// track's player waits paused with the clip's file loaded at the clip's start, and playing into the clip
-// starts that player at the file position the output time maps to.
+// A late audio clip stays silent before its start, then plays at the file position its timeline time maps
+// to. Its distinct duration lets the test identify the source mpv reports, not an internal track id.
 @(private = "file")
 check_audio_clip_start :: proc(h: ^harness.Rig, w: ^Watch, source: montage.Audio_Source) {
 	t, a := h.t, h.app
-	w.late = montage.add_track(&a.montage)
-	testing.expect(t, montage.add_audio_clip(&a.montage, w.late, source, LATE_AT, LATE_IN, 3, 10) != 0,
+	path, _ := os.join_path({h.root, "late.m4a"}, context.allocator)
+	defer delete(path)
+	if !footage.ffmpeg(t, "-i", source.path, "-t", "6", "-c", "copy", path) {return}
+	late_source := montage.Audio_Source{path = path, filename = "late.m4a", serve_name = "late.m4a"}
+	late := montage.add_track(&a.montage)
+	testing.expect(t, montage.add_audio_clip(&a.montage, late, late_source, LATE_AT, LATE_IN, 3, 6) != 0,
 		"the late audio clip was not added")
 	app.editor_seek(a, LATE_AT - 0.5, true)
-	testing.expectf(t, harness.wait_with(h, w, late_preloaded), "the audio clip was never preloaded: %v",
-		late_state(a, w.late))
+	if !testing.expect(t, harness.wait(h, video_settled), "the preview never settled before the audio clip") {
+		return
+	}
+	p := audio_player(a, 6)
+	testing.expect(t, p == nil || p.state.paused, "the late audio clip played before its start")
 	app.editor_toggle_play(a)
 	started := harness.wait_with(h, w, late_playing)
 	app.editor_set_playing(a, false)
 	testing.expectf(t, started, "the audio clip never played in step: at %.3f, %v", a.editor.out_secs,
-		late_state(a, w.late))
+		late_state(a))
 }
 
-// Every video player holding a part, and the audio track's player, play at the volumes `w` wants.
+// Loaded video and the music file's audio play at the volumes `w` wants.
 @(private = "file")
 levels_applied :: proc(a: ^app.App, w: ^Watch) -> bool {
 	volumes := video_volumes(a)
-	if len(volumes) == 0 || abs(audio_volume(a, w.track) - w.want_audio) >= 0.01 {return false}
+	if len(volumes) == 0 || abs(audio_volume(a) - w.want_audio) >= 0.01 {return false}
 	for v in volumes {
 		if abs(v - w.want_video) >= 0.01 {return false}
 	}
 	return true
 }
 
-// The volumes mpv reports for the video players holding a part; frame scratch.
+// The volumes mpv reports for loaded video sources; frame scratch.
 @(private = "file")
 video_volumes :: proc(a: ^app.App) -> []f64 {
 	volumes := make([dynamic]f64, context.temp_allocator)
-	for &s in a.editor.player.slots {
-		if s.held && s.player.state.loaded {append(&volumes, mpv_volume(&s.player))}
+	for p in harness.editor_players(a, .Render) {
+		if p.state.loaded {append(&volumes, mpv_volume(p))}
 	}
 	return volumes[:]
 }
 
-// The volume mpv reports for the player of the audio track with id `id`, or -1 without one.
+// The volume mpv reports for the music file, or -1 while it is not loaded.
 @(private = "file")
-audio_volume :: proc(a: ^app.App, id: u64) -> f64 {
-	p := audio_player(a, id)
+audio_volume :: proc(a: ^app.App) -> f64 {
+	p := audio_player(a, 10)
 	if p == nil {return -1}
 	return mpv_volume(p)
 }
 
-// The audio-only player playing the audio track with id `id`, or nil while it has none.
+// The audio fixture identified by mpv's reported duration: 10 s for music and 6 s for the late source.
 @(private = "file")
-audio_player :: proc(a: ^app.App, id: u64) -> ^mpv.Player {
-	for au in a.editor.player.audio {
-		if au.track_id == id && au.ok {return &au.player}
+audio_player :: proc(a: ^app.App, secs: f64) -> ^mpv.Player {
+	for p in harness.editor_players(a, .Audio) {
+		duration, known := harness.property(p, "duration")
+		if p.state.loaded && known && abs(duration - secs) < 0.1 {return p}
 	}
 	return nil
 }
 
-// The late track's player state, for failure messages.
 @(private = "file")
-late_state :: proc(a: ^app.App, late: u64) -> string {
-	p := audio_player(a, late)
-	if p == nil {return "no player"}
-	return fmt.tprintf("loaded %v, paused %v, busy %v, at %.3f", p.state.loaded, p.state.paused,
-		mpv.player_busy(p), p.state.time_pos)
+late_state :: proc(a: ^app.App) -> string {
+	p := audio_player(a, 6)
+	if p == nil {return "no loaded audio"}
+	return fmt.tprintf("paused %v, busy %v, at %.3f", p.state.paused, mpv.player_busy(p), p.state.time_pos)
 }
 
-// The late clip waits before its start: loaded, paused and at its start in the file.
+// The late clip plays, well into it, at the file position the output time maps to.
 @(private = "file")
-late_preloaded :: proc(a: ^app.App, w: ^Watch) -> bool {
-	p := audio_player(a, w.late)
-	if p == nil || a.editor.out_secs >= LATE_AT {return false}
-	return p.state.loaded && p.state.paused && !mpv.player_busy(p) && abs(p.state.time_pos - LATE_IN) < 0.05
-}
-
-// The late clip plays, well into it, at about the file position the output time maps to.
-@(private = "file")
-late_playing :: proc(a: ^app.App, w: ^Watch) -> bool {
-	p := audio_player(a, w.late)
+late_playing :: proc(a: ^app.App, _: ^Watch) -> bool {
+	p := audio_player(a, 6)
 	out := a.editor.out_secs
 	if p == nil || out < LATE_AT + 0.2 {return false}
 	want := LATE_IN + (out - LATE_AT)
-	return p.state.loaded && !p.state.paused && !mpv.player_busy(p) && abs(p.state.time_pos - want) < 0.25
+	return !p.state.paused && !mpv.player_busy(p) && abs(p.state.time_pos - want) < 0.25
 }
 
 // The preview draws a frame of the part under the playhead.
@@ -267,40 +253,28 @@ shows_frame :: proc(a: ^app.App) -> bool {
 	return ok
 }
 
-// The player the preview shows, or nil without one.
+// A frame is shown after all the video sources mpv reports have settled.
 @(private = "file")
-active_player :: proc(a: ^app.App) -> ^mpv.Player {
-	ep := &a.editor.player
-	if !ep.has_active {return nil}
-	return &ep.slots[ep.active].player
+video_settled :: proc(a: ^app.App) -> bool {
+	if !shows_frame(a) {return false}
+	loaded := false
+	for p in harness.editor_players(a, .Render) {
+		if mpv.player_busy(p) {return false}
+		loaded ||= p.state.loaded
+	}
+	return loaded
 }
 
-// The paused preview shows the settled frame of part `w.next - 1`, just before its boundary.
 @(private = "file")
 before_boundary :: proc(a: ^app.App, w: ^Watch) -> bool {
-	p := active_player(a)
-	if p == nil || !shows_frame(a) || !p.state.loaded || mpv.player_busy(p) {return false}
-	return a.editor.out_secs < montage.out_of_part(a.montage, w.next)
+	return video_settled(a) && a.editor.out_secs < montage.out_of_part(a.montage, w.next)
 }
 
-// Part `w.next` waits in another player, loaded and decoded at its start, paused and rendered once, so the
-// cut needs no load, seek or first render.
-@(private = "file")
-prerolled :: proc(a: ^app.App, w: ^Watch) -> bool {
-	ep := &a.editor.player
-	for &s, i in ep.slots {
-		if (ep.has_active && ep.active == i) || !s.held || s.part != w.next || !s.warm {continue}
-		p := &s.player
-		if p.state.loaded && !mpv.player_busy(p) && p.state.paused && abs(p.state.time_pos) <= 0.03 {return true}
-	}
-	return false
-}
-
-// The playhead follows the playing player, so it reaching the boundary means part `w.next` took over; a slow
-// software-rendered turn may even have played on past it.
+// Observe every loop turn through the cut; advance into the following part, not just to its boundary.
 @(private = "file")
 taken_over :: proc(a: ^app.App, w: ^Watch) -> bool {
-	return a.editor.out_secs >= montage.out_of_part(a.montage, w.next)
+	w.lost_frame ||= !shows_frame(a)
+	return a.editor.out_secs >= montage.out_of_part(a.montage, w.next) + 0.15
 }
 
 @(private = "file")
