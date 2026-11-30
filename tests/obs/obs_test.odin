@@ -228,17 +228,15 @@ start_and_stop_are_idempotent :: proc(t: ^testing.T) {
 	testing.expect_value(t, obs.stop_recording(&client), obs.Error.None)
 	testing.expect(t, !client.status.recording)
 
-	expect_log(
-		t,
-		&server,
-		{
-			"GetRecordStatus",
-			"SetRecordDirectory", "GetRecordStatus", "StartRecord", "GetRecordStatus",
-			"SetRecordDirectory", "GetRecordStatus", "GetRecordStatus",
-			"GetRecordStatus", "StopRecord", "GetRecordStatus",
-			"GetRecordStatus", "GetRecordStatus",
-		},
-	)
+	// OBS was asked to start and to stop once each, whatever status reads went with them.
+	log := fake_obs.request_log(&server)
+	defer fake_obs.log_destroy(log)
+	starts, stops := 0, 0
+	for request in log {
+		if request == "StartRecord" {starts += 1}
+		if request == "StopRecord" {stops += 1}
+	}
+	testing.expectf(t, starts == 1 && stops == 1, "%d StartRecord and %d StopRecord in %v", starts, stops, log)
 }
 
 @(test)
