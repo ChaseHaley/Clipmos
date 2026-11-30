@@ -145,10 +145,10 @@ left_rail_body :: proc(a: ^App, body: Rect) {
 	// unless sessions are marked, and keeps its play mark either way. When it changes the list scrolls it
 	// into view.
 	current := sessions_current(a)
-	current_id := a.sessions[current].id if current >= 0 else ""
+	current_id := a.sessions.blocks[current].id if current >= 0 else ""
 	reveal := left_rail_keep_id(&a.left_rail.current_session, current_id)
 	marking := len(sessions_marked(a)) > 0
-	for &session, i in a.sessions {
+	for &session, i in a.sessions.blocks {
 		y += gap
 		card := Rect{x, y, w, card_h}
 		y += card_h
@@ -212,7 +212,7 @@ left_rail_body :: proc(a: ^App, body: Rect) {
 	}
 
 	if current >= 0 {
-		active := &a.sessions[current]
+		active := &a.sessions.blocks[current]
 		if len(active.rounds) > 0 {
 			y += dp(a, LEFT_RAIL_ROUNDS_MARGIN_TOP)
 			header := Rect{body.x, y, body.width, dp(a, RAIL_HEAD_HEIGHT)}
@@ -230,20 +230,20 @@ left_rail_body :: proc(a: ^App, body: Rect) {
 // its mark, first marking the current session; Shift marks the range from the last clicked card.
 @(private = "file")
 left_rail_session_click :: proc(a: ^App, i: int) {
-	session := a.sessions[i]
+	session := a.sessions.blocks[i]
 	anchor := -1
-	for s, k in a.sessions {
+	for s, k in a.sessions.blocks {
 		if s.id == a.left_rail.session_anchor {anchor = k}
 	}
 	switch {
 	case .Shift in a.ui.modifiers && anchor >= 0:
 		for k in min(anchor, i) ..= max(anchor, i) {
-			sessions_mark(a, a.sessions[k].id, true)
+			sessions_mark(a, a.sessions.blocks[k].id, true)
 		}
 	case .Control in a.ui.modifiers:
 		if len(sessions_marked(a)) == 0 {
 			if current := sessions_current(a); current >= 0 {
-				sessions_mark(a, a.sessions[current].id, true)
+				sessions_mark(a, a.sessions.blocks[current].id, true)
 			}
 		}
 		sessions_mark(a, session.id, !sessions_is_marked(a, session.id))
@@ -257,8 +257,9 @@ left_rail_session_click :: proc(a: ^App, i: int) {
 	}
 }
 
-// What a session card shows. exclude is a control inside the card (the trash button) whose clicks must not
-// select the card; title_inset keeps the title clear of it; current marks the session the playhead is in.
+// What a session card shows. exclude lists the controls inside the card (the keep and trash buttons) whose
+// clicks must not select the card; title_inset keeps the title clear of them; current marks the session the
+// playhead is in.
 @(private = "file")
 Left_Rail_Card :: struct {
 	title, sub:    string,

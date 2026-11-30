@@ -9,7 +9,6 @@ import "core:os"
 import "core:log"
 import "core:thread"
 import "core:time"
-import "clipmos:buffer"
 import "clipmos:config"
 import "clipmos:events"
 import "clipmos:montage"
@@ -129,10 +128,10 @@ app_init :: proc(a: ^App, driver: render.Driver, options: App_Options) -> bool {
 	// keeps drawing at its new size.
 	platform.set_modal_loop_callback(&a.desktop, app_modal_tick, a)
 
+	a.now_ms = app_wall_ms(a)
 	process.tools_init(&a.tools, a.paths.tools_dir)
 	a.config = config.config_load(a.paths)
-	a.kept = make([dynamic]buffer.Kept)
-	buffer.kept_load(&a.kept, a.paths.kept_file)
+	sessions_init(a)
 	events.store_load(&a.event_store, a.paths.events_file, sessions_kept_spans(a))
 	events.store_migrate_kills(&a.event_store, i64(a.config.multikill_window_secs) * 1000)
 	montage.montage_init(&a.montage)
@@ -151,7 +150,6 @@ app_init :: proc(a: ^App, driver: render.Driver, options: App_Options) -> bool {
 	services_init(a)
 	a.started = true
 	telemetry_start(a)
-	services_refresh_clips(a)
 	tray_sync(a)
 	// With `--minimized` the window stays hidden in the tray, or minimized, and never draws until opened.
 	if a.options.minimized && !tray_hide(a) {app_show(a, minimized = true)}
@@ -275,7 +273,7 @@ app_destroy :: proc(a: ^App) {
 		history_destroy(a)
 		montage.montage_destroy(&a.montage)
 		events.store_destroy(&a.event_store)
-		buffer.kept_destroy(&a.kept)
+		sessions_destroy(a)
 		config.config_destroy(&a.config)
 		a.loaded = false
 	}
@@ -351,17 +349,24 @@ app_wait :: proc(a: ^App) {
 @(private = "file")
 MODAL_FRAME_WAIT_MS :: 20
 
+@(private = "file")
+app_wall_ms :: proc(a: ^App) -> i64 {
+	return time.time_to_unix_nano(host.clock_wall(&a.clock)) / i64(time.Millisecond)
+}
+
 // `wait_frames` waits for the swap chain's room, as a tick inside Windows' size/move loop must; the main
 // loop already waited in app_wait.
 app_tick :: proc(a: ^App, wait_frames := false) {
 	polled, _ := platform.poll_events(&a.desktop)
 	for event in polled {app_event(a, event)}
 	now := host.clock_now(&a.clock)
+	a.now_ms = app_wall_ms(a)
 	if time.tick_diff(app_deadline(a), now) >= 0 {a.dirty = true}
 	if time.tick_diff(a.heartbeat, now) >= 0 {a.heartbeat = time.tick_add(now, HEARTBEAT)}
 	if ui_tick(a, now) {a.dirty = true}
 	if overlays_tick(a, now) {a.dirty = true}
 	services_poll(a)
+	timeline.track_advance(&a.track, services_segments(a), a.now_ms)
 	obs_setup_poll(a)
 	settings_poll(a)
 	jobs_poll(a)
@@ -385,6 +390,7 @@ app_tick :: proc(a: ^App, wait_frames := false) {
 		app_frame(a, wait_frames)
 		telemetry_frame(a, time.tick_since(frame_start))
 	}
+	telemetry_tick(a, now)
 }
 
 // The tick Windows' size/move loop runs while the user drags the window frame. It runs inside the main
@@ -502,9 +508,6 @@ app_frame :: proc(a: ^App, wait := false) {
 	now := host.clock_now(&a.clock)
 	frame, ready := host.frame_begin(surface, now, wait ? MODAL_FRAME_WAIT_MS : 0)
 	if !ready {return}
-	a.now_ms = time.time_to_unix_nano(host.clock_wall(&a.clock)) / i64(time.Millisecond)
-	timeline.track_destroy(&a.track)
-	a.track = timeline.track_build(services_segments(a), a.now_ms)
 	// The thumbnail's picture becomes an image before the players draw: mpv leaves its target bound, and an
 	// upload's mip generation after the viewer had drawn blanked the viewer's picture.
 	thumbnail_render(a)
@@ -621,9 +624,11 @@ app_build :: proc(a: ^App) {
 	dock_popups_draw(a)
 	event_filter_popup_draw(a)
 	export_quality_popup_draw(a)
+	editor_popups_draw(a)
 	topbar_menu_draw(a)
 	layer_pop(a)
 	shortcuts_frame(a)
+	editor_shortcuts_frame(a)
 	settings_draw(a)
 	overlays_draw(a, toast_area)
 }

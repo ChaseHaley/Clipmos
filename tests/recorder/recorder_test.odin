@@ -153,7 +153,6 @@ Rig :: struct {
 	disconnected_seen:  bool,
 	notices:            [dynamic]string,
 	cleared:            int,
-	deleted_ranges:     int,
 	fake_started:       bool,
 	service_started:    bool,
 	// The scene check and scene name of the latest snapshot; the name is owned.
@@ -286,8 +285,6 @@ drain :: proc(t: ^testing.T, r: ^Rig) {
 			append(&r.notices, strings.clone(v.text))
 		case recorder.Cleared:
 			r.cleared += 1
-		case recorder.Deleted_Range:
-			r.deleted_ranges += 1
 		case recorder.Pruned:
 		}
 		recorder.message_destroy(&m)
@@ -485,7 +482,7 @@ connected_notice :: proc(t: ^testing.T, r: ^Rig) -> bool {
 
 @(private = "file")
 buffer_replies :: proc(t: ^testing.T, r: ^Rig) -> bool {
-	if r.cleared != 1 || r.deleted_ranges != 1 {return false}
+	if r.cleared != 1 {return false}
 	if !has_notice(r, "Cleared buffer (0 segments deleted)") {return false}
 	return has_notice(r, `Deleted "Mirage" (0 segments removed)`)
 }

@@ -147,7 +147,7 @@ timeline_fit_span :: proc(a: ^App, start_ms, end_ms: i64) {
 
 timeline_fit_session :: proc(a: ^App) {
 	if i := sessions_current(a); i >= 0 {
-		session := a.sessions[i]
+		session := a.sessions.blocks[i]
 		timeline_fit_span(a, session.start_ms, session.end_ms)
 	} else {
 		timeline_fit(a)
@@ -326,7 +326,7 @@ timeline_track_input :: proc(a: ^App, track: Rect, hit: Interaction, has_track: 
 timeline_mark_press :: proc(a: ^App, x: f32, owner: Id) {
 	tl := &a.timeline
 	mark_in(a, timeline_time_at(a, tl.track, x))
-	start := a.buf.range.in_ms
+	start := a.clip_range.in_ms
 	viewer_seek_ms(a, start, true)
 	tl.drag, tl.drag_ms = .Mark_End, start
 	tl.mark_press_x, tl.mark_moved, tl.mark_start, tl.mark_owner = x, false, false, owner
@@ -352,7 +352,7 @@ timeline_mark_end_input :: proc(a: ^App, track: Rect) {
 	} else if target == tl.drag_ms {
 		return
 	}
-	tl.mark_start = timeline.range_drag(&a.buf.range, tl.mark_start, target)
+	tl.mark_start = timeline.range_drag(&a.clip_range, tl.mark_start, target)
 	tl.drag_ms = target
 	viewer_seek_ms(a, target, false)
 }
@@ -390,7 +390,7 @@ timeline_draw_ruler :: proc(a: ^App, track: Rect) {
 	first_ms := a.track.items[0].start_ms
 	// Muted rather than accent so a session start never reads as the playhead.
 	color := pal.muted
-	for block in a.sessions {
+	for block in a.sessions.blocks {
 		if block.start_ms <= first_ms {
 			continue
 		}
@@ -414,7 +414,7 @@ timeline_draw_session :: proc(a: ^App, track: Rect) {
 	if i < 0 {
 		return
 	}
-	session := a.sessions[i]
+	session := a.sessions.blocks[i]
 	lo := math.round(timeline_x(a, timeline.abs_to_pos_snapped(a.track, session.start_ms)))
 	hi := math.round(timeline_x(a, timeline.abs_to_pos_snapped(a.track, session.end_ms)))
 	lo, hi = max(lo, track.x), min(hi, track.x + track.width)
@@ -440,7 +440,7 @@ timeline_band :: proc(a: ^App, track: Rect) -> (band: Rect, ok: bool) {
 // gap snaps to the next segment so it stays visible (E23).
 @(private = "file")
 timeline_bound_x :: proc(a: ^App, track: Rect, start: bool) -> (x: f32, ok: bool) {
-	r := a.buf.range
+	r := a.clip_range
 	set := r.has_in if start else r.has_out
 	if !set || len(a.track.items) == 0 {
 		return
@@ -890,7 +890,7 @@ timeline_draw_handles :: proc(a: ^App, clip: Rect, track: Rect, modal: bool) {
 	layer_push(a, clip)
 	defer layer_pop(a)
 	half := dp(a, 6)
-	whole := timeline.range_valid(a.buf.range)
+	whole := timeline.range_valid(a.clip_range)
 	kinds := [2]Timeline_Drag{.In_Handle, .Out_Handle}
 	for kind, i in kinds {
 		x := timeline_bound_x(a, track, kind == .In_Handle) or_continue
@@ -918,7 +918,7 @@ timeline_draw_handles :: proc(a: ^App, clip: Rect, track: Rect, modal: bool) {
 timeline_handle_input :: proc(a: ^App, track: Rect, kind: Timeline_Drag, hit: Interaction) {
 	tl := &a.timeline
 	if hit.pressed && tl.drag == .None {
-		r := a.buf.range
+		r := a.clip_range
 		tl.drag = kind
 		tl.drag_ms = r.in_ms if kind == .In_Handle else r.out_ms
 		tl.move_range = .Alt in a.ui.modifiers && timeline.range_valid(r)
@@ -937,10 +937,10 @@ timeline_handle_input :: proc(a: ^App, track: Rect, kind: Timeline_Drag, hit: In
 	target := timeline_time_at(a, track, hit.pos.x)
 	if tl.move_range {
 		first, last, _ := timeline.track_span(a.track)
-		timeline.range_move(&a.buf.range, tl.move_from, target - tl.move_press_ms, first, last)
-		target = a.buf.range.in_ms if kind == .In_Handle else a.buf.range.out_ms
+		timeline.range_move(&a.clip_range, tl.move_from, target - tl.move_press_ms, first, last)
+		target = a.clip_range.in_ms if kind == .In_Handle else a.clip_range.out_ms
 	} else if target != tl.drag_ms {
-		start := timeline.range_drag(&a.buf.range, kind == .In_Handle, target)
+		start := timeline.range_drag(&a.clip_range, kind == .In_Handle, target)
 		tl.drag = .In_Handle if start else .Out_Handle
 	}
 	if target == tl.drag_ms {

@@ -256,21 +256,17 @@ right_rail_filter_layout :: proc(a: ^App, area: Rect, rects: ^[RIGHT_RAIL_CHIPS]
 	gap := dp(a, RIGHT_RAIL_FILTER_GAP)
 	chip_h := dp(a, RIGHT_RAIL_CHIP_HEIGHT)
 	left := area.x + side
-	right := area.x + area.width - side
-	x := left
-	y := area.y + dp(a, RIGHT_RAIL_FILTER_TOP)
+	top := area.y + dp(a, RIGHT_RAIL_FILTER_TOP)
+	next: [2]f32
 	labels := EVENT_CATEGORY_LABELS
 	for i in 0 ..< RIGHT_RAIL_CHIPS {
 		label := "All" if i == 0 else labels[events.Category(i - 1)]
-		w := button_width(a, label, .None, .Chip)
-		if x > left && x + w > right {
-			x = left
-			y += chip_h + gap
-		}
-		rects[i] = Rect{x, y, w, chip_h}
-		x += w + gap
+		chip := chip_wrap(a, label, area.width - 2 * side, chip_h, gap, &next)
+		chip.x += left
+		chip.y += top
+		rects[i] = chip
 	}
-	return y + chip_h + dp(a, RIGHT_RAIL_FILTER_BOTTOM) - area.y
+	return top + next.y + chip_h + dp(a, RIGHT_RAIL_FILTER_BOTTOM) - area.y
 }
 
 @(private = "file")

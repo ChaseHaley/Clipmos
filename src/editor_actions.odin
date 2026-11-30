@@ -2,8 +2,8 @@ package main
 
 import "core:fmt"
 import "core:math"
-import "cosmos:input"
 import "clipmos:montage"
+import "clipmos:timeline"
 
 // The fade the menu's Fade in and Fade out give an audio clip, at most half the clip.
 EDITOR_FADE_SECS :: 1.0
@@ -31,11 +31,21 @@ Editor_Action :: enum {
 	Delete_Track,
 	Undo,
 	Redo,
-}
-
-Editor_Chord :: struct {
-	key:       input.Key,
-	modifiers: input.Modifiers,
+	Play_Pause,
+	Seek_Back,
+	Seek_Forward,
+	Previous_Edit,
+	Next_Edit,
+	Start,
+	End,
+	Step_Back,
+	Step_Forward,
+	Volume_Up,
+	Volume_Down,
+	Zoom_In,
+	Zoom_Out,
+	Fit,
+	Clear_Selection,
 }
 
 // What an action acts on when run from its keys, the transport or the inspector (editor_act).
@@ -44,7 +54,7 @@ Editor_Target :: enum {
 	Selection,
 	// The selected audio clip while the playhead is inside it, else the part under the playhead.
 	Playhead,
-	// Nothing: Undo and Redo.
+	// No selected target: history, playback and view actions.
 	None,
 }
 
@@ -54,7 +64,7 @@ Editor_Action_Info :: struct {
 	label:    string,
 	glyph:    Glyph,
 	shortcut: string,
-	keys:     [3]Editor_Chord,
+	keys:     [3]Key_Chord,
 	target:   Editor_Target,
 	danger:   bool,
 }
@@ -81,6 +91,24 @@ editor_actions := [Editor_Action]Editor_Action_Info {
 	.Delete_Track = {"Delete track", .Trash, "", {}, .Selection, true},
 	.Undo = {"Undo", .None, "Ctrl+Z", {{.Z, {.Control}}, {}, {}}, .None, false},
 	.Redo = {"Redo", .None, "Ctrl+Y", {{.Y, {.Control}}, {.Z, {.Control, .Shift}}, {}}, .None, false},
+	.Play_Pause = {"Play", .Play, "Space", {{key = .Space}, {}, {}}, .None, false},
+	.Seek_Back = {"Back 1 second", .Rewind, "Left", {{key = .Arrow_Left}, {}, {}}, .None, false},
+	.Seek_Forward = {"Forward 1 second", .Fast_Forward, "Right", {{key = .Arrow_Right}, {}, {}}, .None, false},
+	.Previous_Edit = {"Previous edit point", .Left, "Ctrl+Left",
+		{{.Arrow_Left, {.Control}}, {}, {}}, .None, false},
+	.Next_Edit = {"Next edit point", .Right, "Ctrl+Right", {{.Arrow_Right, {.Control}}, {}, {}}, .None, false},
+	.Start = {"Go to start", .None, "Home", {{key = .Home}, {}, {}}, .None, false},
+	.End = {"Go to end", .None, "End", {{key = .End}, {}, {}}, .None, false},
+	// Shift on "," and "." produces "<" and ">", which step the same way.
+	.Step_Back = {"Previous frame", .Step_Back, ",", {{key = .Comma}, {.Comma, {.Shift}}, {}}, .None, false},
+	.Step_Forward = {"Next frame", .Step_Forward, ".", {{key = .Period}, {.Period, {.Shift}}, {}}, .None, false},
+	.Volume_Up = {"Volume up", .Volume, "Up", {{key = .Arrow_Up}, {}, {}}, .None, false},
+	.Volume_Down = {"Volume down", .Volume, "Down", {{key = .Arrow_Down}, {}, {}}, .None, false},
+	.Zoom_In = {"Zoom in", .Zoom_In, "+",
+		{{key = .Equal}, {.Equal, {.Shift}}, {key = .Numpad_Add}}, .None, false},
+	.Zoom_Out = {"Zoom out", .Zoom_Out, "-", {{key = .Minus}, {key = .Numpad_Subtract}, {}}, .None, false},
+	.Fit = {"Fit everything", .None, "0", {{key = .Digit_0}, {key = .Numpad_0}, {}}, .None, false},
+	.Clear_Selection = {"Clear selection", .Close, "Escape", {{key = .Escape}, {}, {}}, .None, false},
 }
 
 editor_action_tip :: proc(action: Editor_Action) -> string {
@@ -94,11 +122,15 @@ editor_action_width :: proc(a: ^App, action: Editor_Action, kind := Button_Kind.
 	return button_width(a, info.label, info.glyph, kind)
 }
 
-editor_action_keys :: proc(a: ^App) {
+// Called after the popup layer has taken its keys, as for the Buffer's shortcuts.
+editor_shortcuts_frame :: proc(a: ^App) {
+	if a.mode != .Editor || len(a.montage.parts) == 0 || text_focused(a) || modal_open(a) {return}
 	for info, action in editor_actions {
 		for chord in info.keys {
 			if chord == {} || !key_pressed(a, chord.key, chord.modifiers) {continue}
 			editor_act(a, action)
+			// The Editor already drew this frame; show the action's result on the next one.
+			a.dirty = true
 			break
 		}
 	}
@@ -131,10 +163,38 @@ editor_playhead_target :: proc(a: ^App) -> u64 {
 }
 
 // Runs `action` on the part, audio clip or track with id `target`, or on the Clip Audio track
-// (montage.CLIP_AUDIO_ID); Undo and Redo take none.
+// (montage.CLIP_AUDIO_ID); actions with target .None need no id.
 editor_act_on :: proc(a: ^App, action: Editor_Action, target: u64) {
 	m := &a.montage
 	switch action {
+	case .Play_Pause:
+		editor_toggle_play(a)
+	case .Seek_Back:
+		editor_seek(a, a.editor.out_secs - EDITOR_KEY_SEEK_SECS, true)
+	case .Seek_Forward:
+		editor_seek(a, a.editor.out_secs + EDITOR_KEY_SEEK_SECS, true)
+	case .Previous_Edit:
+		editor_jump_edit(a, -1)
+	case .Next_Edit:
+		editor_jump_edit(a, 1)
+	case .Start:
+		editor_seek(a, 0, true)
+	case .End:
+		editor_seek(a, montage.total_out_secs(m^), true)
+	case .Step_Back, .Step_Forward:
+		editor_step_frame(a, action == .Step_Forward)
+	case .Volume_Up:
+		volume_nudge(a, .Editor_Master, 1)
+	case .Volume_Down:
+		volume_nudge(a, .Editor_Master, -1)
+	case .Zoom_In:
+		editor_zoom(a, timeline.BUTTON_ZOOM, a.editor.out_secs)
+	case .Zoom_Out:
+		editor_zoom(a, 1 / timeline.BUTTON_ZOOM, a.editor.out_secs)
+	case .Fit:
+		editor_zoom_fit(a)
+	case .Clear_Selection:
+		editor_select(a, 0)
 	case .Undo:
 		if !history_undo(a) {notify(a, .Info, "Nothing to undo")}
 	case .Redo:

@@ -6,7 +6,6 @@ import "core:strconv"
 import "core:strings"
 import "clipmos:audiolib"
 import "clipmos:montage"
-import "clipmos:timeline"
 
 // Layout of the Editor body, in DIPs.
 EDITOR_PAD_X :: 10
@@ -17,6 +16,7 @@ EDITOR_TRANSPORT_H :: 36
 EDITOR_TIMELINE_MIN_SHARE :: 0.28
 EDITOR_TIMELINE_MAX_SHARE :: 0.5
 EDITOR_TITLE_FIELD_W :: 200
+EDITOR_TITLE_FIELD_MIN_W :: 60
 EDITOR_ROW_H :: 28
 EDITOR_CHIP_H :: 24
 EDITOR_CAPTION_H :: 18
@@ -122,7 +122,6 @@ editor_draw :: proc(a: ^App, r: Rect) -> (toast_area: Rect) {
 		editor_empty_draw(a, r)
 		return r
 	}
-	editor_keys(a)
 	body := r
 	gap := dp(a, ISLAND_GAP)
 	timeline := cut_bottom(&body, editor_timeline_h(a, r.height))
@@ -135,9 +134,14 @@ editor_draw :: proc(a: ^App, r: Rect) -> (toast_area: Rect) {
 	editor_inspector_draw(a, inspector)
 	editor_transport_draw(a, transport)
 	editor_timeline_draw(a, timeline)
+	return body
+}
+
+// The Editor's popup layer, alongside the app's other popups and before either view's shortcuts.
+editor_popups_draw :: proc(a: ^App) {
+	if a.mode != .Editor || len(a.montage.parts) == 0 {return}
 	volume_popup_draw(a, .Editor_Master)
 	editor_menu_draw(a)
-	return body
 }
 
 editor_speed_label :: proc(speed: f64) -> string {
@@ -181,39 +185,6 @@ editor_jump_edit :: proc(a: ^App, dir: int) {
 	editor_seek(a, best, true)
 }
 
-// The Editor's keys: those of the Editor actions (editor_actions), and Space to play; the arrows seek a
-// second and, with Ctrl, jump between edit points; Home and End go to either end; "," and "." step a frame;
-// Up and Down set the master volume; + - and 0 zoom; Escape clears the selection. Up, Down and Escape are an
-// open popup's.
-@(private = "file")
-editor_keys :: proc(a: ^App) {
-	if text_focused(a) || modal_open(a) {return}
-	e := &a.editor
-	if key_pressed(a, .Space) {editor_toggle_play(a)}
-	editor_action_keys(a)
-	if key_pressed(a, .Arrow_Left) {editor_seek(a, e.out_secs - EDITOR_KEY_SEEK_SECS, true)}
-	if key_pressed(a, .Arrow_Right) {editor_seek(a, e.out_secs + EDITOR_KEY_SEEK_SECS, true)}
-	if key_pressed(a, .Arrow_Left, {.Control}) {editor_jump_edit(a, -1)}
-	if key_pressed(a, .Arrow_Right, {.Control}) {editor_jump_edit(a, 1)}
-	if key_pressed(a, .Home) {editor_seek(a, 0, true)}
-	if key_pressed(a, .End) {editor_seek(a, montage.total_out_secs(a.montage), true)}
-	if !popup_any_open(a) {
-		if key_pressed(a, .Arrow_Up) {volume_nudge(a, .Editor_Master, 1)}
-		if key_pressed(a, .Arrow_Down) {volume_nudge(a, .Editor_Master, -1)}
-		if key_pressed(a, .Escape) {editor_select(a, 0)}
-	}
-	// "," and "." step a frame; with Shift they are "<" and ">", which step the same way.
-	if key_pressed(a, .Comma) || key_pressed(a, .Comma, {.Shift}) {editor_step_frame(a, false)}
-	if key_pressed(a, .Period) || key_pressed(a, .Period, {.Shift}) {editor_step_frame(a, true)}
-	if key_pressed(a, .Equal) || key_pressed(a, .Equal, {.Shift}) || key_pressed(a, .Numpad_Add) {
-		editor_zoom(a, timeline.BUTTON_ZOOM, e.out_secs)
-	}
-	if key_pressed(a, .Minus) || key_pressed(a, .Numpad_Subtract) {
-		editor_zoom(a, 1 / timeline.BUTTON_ZOOM, e.out_secs)
-	}
-	if key_pressed(a, .Digit_0) || key_pressed(a, .Numpad_0) {editor_zoom_fit(a)}
-}
-
 @(private = "file")
 editor_empty_draw :: proc(a: ^App, r: Rect) {
 	pal := palette(a)
@@ -245,6 +216,7 @@ editor_transport_draw :: proc(a: ^App, r: Rect) {
 	row.y += (r.height - dp(a, EDITOR_ROW_H)) / 2
 	row.height = dp(a, EDITOR_ROW_H)
 	gap := dp(a, EDITOR_GAP)
+	small_gap := dp(a, 4)
 
 	back :: "Back to Buffer"
 	back_rect := cut_left(&row, button_width(a, back, .Left, .Ghost))
@@ -254,19 +226,24 @@ editor_transport_draw :: proc(a: ^App, r: Rect) {
 	_ = cut_left(&row, gap)
 	playing := editor_playing(a)
 	icon := dp(a, EDITOR_ROW_H)
-	if icon_button(a, id_of("editor.step_back"), cut_left(&row, icon), .Step_Back, "Previous frame (,)") {
-		editor_step_frame(a, false)
+	if icon_button(a, id_of("editor.step_back"), cut_left(&row, icon), editor_actions[.Step_Back].glyph,
+		   editor_action_tip(.Step_Back)) {
+		editor_act(a, .Step_Back)
 	}
-	_ = cut_left(&row, dp(a, 4))
-	play_label := "Pause" if playing else "Play"
-	play_glyph: Glyph = .Pause if playing else .Play
-	pw := max(button_width(a, "Play", .Play, .Primary), button_width(a, "Pause", .Pause, .Primary))
-	if button(a, id_of("editor.play"), cut_left(&row, pw), play_label, .Primary, play_glyph, tooltip = "Space") {
-		editor_toggle_play(a)
+	_ = cut_left(&row, small_gap)
+	play := editor_actions[.Play_Pause]
+	play_label := "Pause" if playing else play.label
+	play_glyph: Glyph = .Pause if playing else play.glyph
+	pw := max(button_width(a, play.label, play.glyph, .Primary), button_width(a, "Pause", .Pause, .Primary))
+	if button(
+		a, id_of("editor.play"), cut_left(&row, pw), play_label, .Primary, play_glyph, tooltip = play.shortcut,
+	) {
+		editor_act(a, .Play_Pause)
 	}
-	_ = cut_left(&row, dp(a, 4))
-	if icon_button(a, id_of("editor.step_forward"), cut_left(&row, icon), .Step_Forward, "Next frame (.)") {
-		editor_step_frame(a, true)
+	_ = cut_left(&row, small_gap)
+	if icon_button(a, id_of("editor.step_forward"), cut_left(&row, icon), editor_actions[.Step_Forward].glyph,
+		   editor_action_tip(.Step_Forward)) {
+		editor_act(a, .Step_Forward)
 	}
 
 	// The master volume folds into a popup when the rest of the row would not fit beside its slider.
@@ -278,15 +255,30 @@ editor_transport_draw :: proc(a: ^App, r: Rect) {
 	clock_w := text_width(a, clock, .Mono) + gap
 	job := jobs_status(a)
 	exporting := job.kind == .Export_Montage
-	export_label := "Copying..." if job.target == .Copy else "Rendering..."
+	export_label := "Copying..." if job.target == .Copy else "Exporting..."
 	if !exporting {
 		export_label = fmt.tprintf("Export (%s)", timeline_duration_text(jobs_editor_export_secs(a), true))
 	}
 	export_w := button_width(a, export_label, .Download, .Primary)
-	rest := gap * 6 + split_w + clock_w + export_w + icon + dp(a, 60)
-	if exporting {rest += icon + gap}
-	folded := row.width - rest < icon + volume_slider_room(a) + dp(a, 4)
-	_ = cut_left(&row, dp(a, 4))
+	// Lay out the right-hand controls once, then fold the volume against the space they leave.
+	cancel_rect: Rect
+	if exporting {
+		cancel_rect = cut_right(&row, icon)
+		_ = cut_right(&row, gap)
+	}
+	export_rect := cut_right(&row, export_w)
+	_ = cut_right(&row, gap)
+	copy_rect := cut_right(&row, icon)
+	stage_rect: Rect
+	if exporting && job.stage != "" {
+		_ = cut_right(&row, gap)
+		stage_rect = cut_right(&row, min(text_width(a, job.stage, .Small), dp(a, 220)))
+	}
+	_ = cut_right(&row, gap)
+	// What the row's left side still needs, with the title field's least width.
+	rest := small_gap + gap + split_w + gap * 2 + clock_w + dp(a, EDITOR_TITLE_FIELD_MIN_W)
+	folded := row.width - rest < icon + volume_slider_room(a)
+	_ = cut_left(&row, small_gap)
 	volume_control_draw(a, .Editor_Master, &row, folded)
 	_ = cut_left(&row, gap)
 	split_r := cut_left(&row, split_w)
@@ -297,19 +289,14 @@ editor_transport_draw :: proc(a: ^App, r: Rect) {
 	text(a, cut_left(&row, clock_w), clock, .Mono, pal.text)
 
 	if exporting {
-		cancel := cut_right(&row, dp(a, EDITOR_ROW_H))
-		if icon_button(a, id_of("editor.export.cancel"), cancel, .Close, "Cancel export") {jobs_cancel(a)}
-		_ = cut_right(&row, gap)
+		if icon_button(a, id_of("editor.export.cancel"), cancel_rect, .Close, "Cancel export") {jobs_cancel(a)}
 	}
-	export_rect := cut_right(&row, export_w)
 	busy := job.busy
 	export_open := export_quality_showing(a, .Editor, .Save)
 	export_id := id_of(export_quality_anchor(.Editor, .Save))
 	if button(a, export_id, export_rect, export_label, .Primary, .Download, !busy, export_open) {
 		export_quality_toggle(a, .Editor, .Save)
 	}
-	_ = cut_right(&row, gap)
-	copy_rect := cut_right(&row, icon)
 	copy_open := export_quality_showing(a, .Editor, .Copy)
 	copy_id := id_of(export_quality_anchor(.Editor, .Copy))
 	if icon_button(a, copy_id, copy_rect, .Copy, "Copy to clipboard", !busy, selected = copy_open) {
@@ -322,17 +309,12 @@ editor_transport_draw :: proc(a: ^App, r: Rect) {
 		bar.width *= f32(clamp(job.fraction, 0, 1))
 		accent_bar(a, bar, pal.accent)
 		layer_pop(a)
-		if job.stage != "" {
-			stage_w := min(text_width(a, job.stage, .Small), dp(a, 220))
-			_ = cut_right(&row, gap)
-			text(a, cut_right(&row, stage_w), job.stage, .Small, pal.muted, .Right)
-		}
+		if job.stage != "" {text(a, stage_rect, job.stage, .Small, pal.muted, .Right)}
 	}
-	_ = cut_right(&row, gap)
 	title_w := min(dp(a, EDITOR_TITLE_FIELD_W), row.width)
-	if title_w > dp(a, 60) {
+	if title_w > dp(a, EDITOR_TITLE_FIELD_MIN_W) {
 		title_rect := cut_right(&row, title_w)
-		typed, _, commit := bound_field(a, id_of("editor.title"), title_rect, &e.title_field, 0, a.montage.title,
+		typed, _, commit, _ := bound_field(a, id_of("editor.title"), title_rect, &e.title_field, 0, a.montage.title,
 			"Export filename...", live = true)
 		if commit {montage.set_title(&a.montage, typed)}
 	}
@@ -371,8 +353,9 @@ editor_part_inspector_draw :: proc(a: ^App, area: ^Rect, part: montage.Part) {
 	_ = cut_top(area, small_gap)
 
 	label_rect := cut_top(area, dp(a, EDITOR_ROW_H))
-	label, to, commit := bound_field(a, id_of("editor.label"), label_rect, &e.label_field, part.id, part.label,
-		"Clip label", live = true)
+	label, to, commit, _ := bound_field(
+		a, id_of("editor.label"), label_rect, &e.label_field, part.id, part.label, "Clip label", live = true,
+	)
 	if commit {montage.set_label(&a.montage, to, label)}
 	_ = cut_top(area, gap)
 
@@ -506,7 +489,8 @@ editor_level_row :: proc(
 	pal := palette(a)
 	row := r
 	text(a, cut_left(&row, dp(a, 64)), label, .Small, pal.muted)
-	text(a, cut_right(&row, text_width(a, "200%", .Mono) + dp(a, 2)), readout, .Mono, pal.muted, .Right)
+	readout_w := max(text_width(a, editor_percent(hi), .Mono), text_width(a, readout, .Mono)) + dp(a, 2)
+	text(a, cut_right(&row, readout_w), readout, .Mono, pal.muted, .Right)
 	_ = cut_right(&row, dp(a, EDITOR_GAP))
 	return slider(a, id, row, value, 0, hi, 0.01)
 }
@@ -535,7 +519,7 @@ editor_speed_fine_draw :: proc(a: ^App, r: Rect, id: u64) {
 
 	shown := editor_speed_digits(a.montage.parts[index].speed)
 	field_id := id_of("editor.speed_value")
-	text_in, to, commit := bound_field(a, field_id, field_rect, &e.speed_field, id, shown, "1")
+	text_in, to, commit, _ := bound_field(a, field_id, field_rect, &e.speed_field, id, shown, "1")
 	if commit {
 		typed_text := strings.trim_space(strings.trim_suffix(strings.trim_space(text_in), "x"))
 		if typed, ok := strconv.parse_f64(typed_text); ok && typed > 0 {editor_set_speed(a, to, typed)}

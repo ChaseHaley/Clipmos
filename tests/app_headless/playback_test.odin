@@ -327,7 +327,7 @@ play_clip_stops_at_the_clip_end :: proc(t: ^testing.T) {
 		paused :: proc(a: ^app.App) -> bool {return !app.viewer_playing(a)}
 		if !testing.expect(t, harness.wait(h, paused), "the clip played on past its end") {return}
 		at, _ := app.viewer_current_ms(a)
-		out := a.buf.range.out_ms
+		out := a.clip_range.out_ms
 		testing.expectf(t, at >= out && at < out + 500, "Play clip paused at %v, not at the clip's end %v", at, out)
 	})
 }

@@ -13,9 +13,9 @@ import app "../../src"
 import "../support/footage"
 import "../support/harness"
 
-// Deleting a session through the app's real path (services_delete_session, the recorder thread, its
-// Deleted_Range reply) must remove only that session: the owner deleted a short "Main Menu" block and lost
-// the game he entered from the menu. The buffer is eight one-minute dummy segments (the probe fails on them,
+// Deleting a session through the app and recorder must remove only that session: the owner deleted
+// a short "Main Menu" block and lost the game he entered from the menu. The buffer holds eight
+// one-minute dummy segments (the probe fails on them,
 // so their file times give their spans); the menu block lies inside segment 4, and game B opens in the same
 // segment with a GSI packet whose events share one timestamp, which is also the menu block's end.
 
@@ -113,7 +113,7 @@ run :: proc(t: ^testing.T, h: ^harness.Rig, mode: Delete_Mode) {
 	}
 	app.services_refresh(a)
 	have_buffer :: proc(a: ^app.App) -> bool {
-		return len(app.services_segments(a)) == SEGMENTS && len(a.sessions) == 3
+		return len(app.services_segments(a)) == SEGMENTS && len(a.sessions.blocks) == 3
 	}
 	// The first scan runs ffprobe on every dummy file (it fails, and the file times are used), which takes
 	// a while.
@@ -153,7 +153,7 @@ Deletes the sessions titled `titles` in one go through the app's path and waits 
 delete_sessions :: proc(h: ^harness.Rig, titles: []string, replies: int, segments: []int) -> bool {
 	t, a := h.t, h.app
 	ids := make([dynamic]string, context.temp_allocator)
-	for session in a.sessions {
+	for session in a.sessions.blocks {
 		if slice.contains(titles, session.title) {append(&ids, session.id)}
 	}
 	if !testing.expectf(t, len(ids) == len(titles), "sessions %v were not all derived", titles) {return false}
@@ -183,7 +183,7 @@ DELETED_TOAST :: `toast: Deleted "`
 @(private = "file")
 expect_sessions :: proc(t: ^testing.T, a: ^app.App, want: []string, loc := #caller_location) {
 	titles := make([dynamic]string, context.temp_allocator)
-	for session in a.sessions {append(&titles, session.title)}
+	for session in a.sessions.blocks {append(&titles, session.title)}
 	testing.expectf(t, slice.equal(titles[:], want), "sessions: %v, want %v", titles, want, loc = loc)
 }
 
@@ -228,7 +228,7 @@ segment_numbers :: proc(a: ^app.App) -> []int {
 @(private = "file")
 log_state :: proc(a: ^app.App, base: i64) {
 	b := strings.builder_make(context.temp_allocator)
-	for session in a.sessions {
+	for session in a.sessions.blocks {
 		fmt.sbprintf(&b, "\n  session %q %d..%d s", session.title, (session.start_ms - base) / 1000,
 			(session.end_ms - base) / 1000)
 	}

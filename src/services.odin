@@ -2,7 +2,6 @@ package main
 
 import "core:fmt"
 import "core:log"
-import "core:time"
 import "clipmos:buffer"
 import "clipmos:config"
 import "clipmos:events"
@@ -64,10 +63,6 @@ Services :: struct {
 	// config.json edits that need no service (the Buffer view's volume), written when quiet.
 	config_save:      Debounced,
 	clips_at:         i64,
-	// What a.sessions was last built from; none before the first build.
-	sessions_built:   Maybe(Sessions_Inputs),
-	// Delete-session replies the recorder still owes; each one rescans the buffer when it lands.
-	deletes_pending:  int,
 	install:          Services_Install,
 }
 
@@ -111,8 +106,7 @@ services_init :: proc(a: ^App) {
 	s.waker = host.waker_platform(&a.desktop)
 	s.recorder_batch = make([dynamic]recorder.Message)
 	s.gsi_batch = make([dynamic]gsi.Message)
-	a.sessions = make([dynamic]events.Session_Block)
-	a.clips = make([dynamic]buffer.Clip)
+	services_refresh_clips(a)
 	if !a.options.services {return}
 	onboarding_autodetect(a)
 	settings := services_recorder_settings(&a.config)
@@ -123,7 +117,7 @@ services_init :: proc(a: ^App) {
 		&a.tools,
 		s.waker,
 		{},
-		a.kept[:],
+		a.sessions.kept[:],
 	)
 	if !s.recorder_running {
 		notify(a, .Error, "Could not start the recorder service")
@@ -159,14 +153,13 @@ services_destroy :: proc(a: ^App) {
 	services_snapshot_drop(a)
 	status: gsi.Message = s.gsi_status
 	gsi.message_destroy(&status)
-	sessions_destroy(a)
 	buffer.clips_destroy(&a.clips)
 	s^ = {}
 }
 
 services_poll :: proc(a: ^App) {
 	s := &a.services
-	now := services_now_ms(a)
+	now := a.now_ms
 	if s.recorder_running {
 		_ = host.inbox_take(recorder.service_inbox(&s.recorder_service), &s.recorder_batch)
 		for &m in s.recorder_batch {
@@ -232,7 +225,7 @@ services_set_setting :: proc(a: ^App, s: config.Setting, value: Setting_Value) {
 	case events.Hidden:
 		config.categories(&a.config, s)^ = v
 	}
-	debounce_touch(&a.services.config_save, services_now_ms(a))
+	debounce_touch(&a.services.config_save, a.now_ms)
 }
 
 /*
@@ -302,6 +295,10 @@ services_gsi_status :: proc(a: ^App) -> gsi.Status {
 	return a.services.gsi_status
 }
 
+services_gsi_install_state :: proc(a: ^App) -> Gsi_Install_State {
+	return a.services.install.state
+}
+
 // The recorder answers a connect with the toast.
 services_connect_toggle :: proc(a: ^App) {
 	s := &a.services
@@ -346,6 +343,16 @@ services_clear_buffer :: proc(a: ^App) {
 	recorder.service_post(&a.services.recorder_service, recorder.Cmd_Clear_Buffer{})
 }
 
+services_delete_range :: proc(a: ^App, start_ms, end_ms: i64, title: string) {
+	if !a.services.recorder_running {return}
+	recorder.service_post(&a.services.recorder_service, recorder.Cmd_Delete_Range{start_ms, end_ms, title})
+}
+
+services_set_kept :: proc(a: ^App, kept: []buffer.Kept) {
+	if !a.services.recorder_running {return}
+	recorder.service_post(&a.services.recorder_service, recorder.Cmd_Set_Kept{kept})
+}
+
 // Finalizes the segment being recorded now (used before exporting a range that reaches into it).
 services_split_now :: proc(a: ^App) {
 	if !a.services.recorder_running {return}
@@ -362,7 +369,7 @@ services_refresh_clips :: proc(a: ^App) {
 	buffer.clips_destroy(&a.clips)
 	a.clips = buffer.list_clips(a.config.clips_dir)
 	a.dirty = true
-	a.services.clips_at = services_now_ms(a) + SERVICES_CLIPS_EVERY_MS
+	a.services.clips_at = a.now_ms + SERVICES_CLIPS_EVERY_MS
 }
 
 // The buffer segments of the latest snapshot, oldest first; empty before the first snapshot.
@@ -370,12 +377,6 @@ services_segments :: proc(a: ^App) -> []buffer.Segment {
 	snapshot := services_snapshot(a)
 	if snapshot == nil {return nil}
 	return snapshot.buffer.segments[:]
-}
-
-// The wall clock in Unix epoch milliseconds, from the app clock so headless tests can step it. Unlike
-// a.now_ms it is current outside the frame build too.
-services_now_ms :: proc(a: ^App) -> i64 {
-	return time.time_to_unix_nano(host.clock_wall(&a.clock)) / i64(time.Millisecond)
 }
 
 /*
@@ -407,6 +408,7 @@ services_recorder_message :: proc(a: ^App, m: ^recorder.Message) {
 		// The snapshot moves into the services; the message is left empty so its destroy frees nothing.
 		a.services.snapshot = v
 		v = {}
+		timeline.track_rebuild(&a.track, services_segments(a), a.now_ms)
 	case recorder.Notice:
 		notify(a, .Error if v.failed else .Success, v.text)
 	case recorder.Pruned:
@@ -414,11 +416,7 @@ services_recorder_message :: proc(a: ^App, m: ^recorder.Message) {
 	case recorder.Cleared:
 		// The recorder already posted the "Cleared buffer" toast; reset what pointed into the old buffer (E18).
 		events.store_clear(&a.event_store)
-		timeline.range_clear(&a.buf.range)
-	case recorder.Deleted_Range:
-		// The events and the selection changed when the delete was asked; the recorder has posted the
-		// toast, and the snapshot after its rescan shows the files gone.
-		a.services.deletes_pending = max(a.services.deletes_pending - 1, 0)
+		timeline.range_clear(&a.clip_range)
 	}
 }
 

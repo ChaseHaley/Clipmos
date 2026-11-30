@@ -27,6 +27,14 @@ track_build :: proc(segments: []buffer.Segment, now_ms: i64, allocator := contex
 	track := Track {
 		items = make([dynamic]Item, 0, len(segments), allocator),
 	}
+	track_rebuild(&track, segments, now_ms)
+	return track
+}
+
+// The segment list comes from a single scan, with at most its last segment active.
+track_rebuild :: proc(track: ^Track, segments: []buffer.Segment, now_ms: i64) {
+	clear(&track.items)
+	track.total_secs = 0
 	for segment in segments {
 		duration := segment_secs(segment, now_ms)
 		append(
@@ -40,7 +48,16 @@ track_build :: proc(segments: []buffer.Segment, now_ms: i64, allocator := contex
 		)
 		track.total_secs += duration
 	}
-	return track
+}
+
+track_advance :: proc(track: ^Track, segments: []buffer.Segment, now_ms: i64) {
+	if len(segments) == 0 {return}
+	last := segments[len(segments) - 1]
+	if !last.is_active {return}
+	item := &track.items[len(track.items) - 1]
+	item.duration_secs = segment_secs(last, now_ms)
+	item.end_ms = item.start_ms + i64(item.duration_secs * 1000)
+	track.total_secs = item.start_sec + item.duration_secs
 }
 
 // The file OBS is still writing holds at least the time since it began (buffer.segment_end). The buffer EDLs

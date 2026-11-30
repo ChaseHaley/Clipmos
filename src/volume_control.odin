@@ -23,17 +23,19 @@ Volume_Of :: enum {
 @(private = "file")
 Volume_Names :: struct {
 	name, speaker, slider, popup_mute, popup_slider: string,
+	flash_bottom: bool,
 }
 
 @(private = "file")
 VOLUME_NAMES :: [Volume_Of]Volume_Names {
-	.Viewer = {"Volume", "dock.volume", "dock.volume_slider", "volume_popup.mute", "volume_popup.slider"},
+	.Viewer = {"Volume", "dock.volume", "dock.volume_slider", "volume_popup.mute", "volume_popup.slider", true},
 	.Editor_Master = {
 		"Master volume",
 		"editor.master",
 		"editor.master_slider",
 		"editor.master_popup.mute",
 		"editor.master_popup.slider",
+		false,
 	},
 }
 
@@ -60,38 +62,35 @@ volume_of :: proc(a: ^App, of: Volume_Of) -> Volume {
 // The players take it on their next poll. In fullscreen the dock, which holds the viewer's control, comes out
 // briefly to show its level, also when it is already at the end it was pushed towards.
 volume_set_level :: proc(a: ^App, of: Volume_Of, level: int) {
-	if of == .Viewer {fullscreen_flash(a, .Bottom)}
-	v := volume_of(a, of)
-	clamped := clamp(level, 0, 100)
-	settings := VOLUME_SETTINGS
-	if clamped != v.level {services_set_setting(a, settings[of][0], clamped)}
-	if clamped > 0 && v.muted {services_set_setting(a, settings[of][1], false)}
+	volume_set(a, of, level = level)
 }
 
 volume_set_muted :: proc(a: ^App, of: Volume_Of, muted: bool) {
-	if of == .Viewer {fullscreen_flash(a, .Bottom)}
-	if volume_of(a, of).muted == muted {return}
+	volume_set(a, of, muted = muted)
+}
+
+@(private = "file")
+volume_set :: proc(a: ^App, of: Volume_Of, level: Maybe(int) = nil, muted: Maybe(bool) = nil) {
+	if volume_names(of).flash_bottom {fullscreen_flash(a, .Bottom)}
+	v := volume_of(a, of)
 	settings := VOLUME_SETTINGS
-	services_set_setting(a, settings[of][1], muted)
-}
-
-@(private = "file")
-volume_level_of :: proc(a: ^App, of: Volume_Of) -> int {
-	return volume_of(a, of).level
-}
-
-@(private = "file")
-volume_muted_of :: proc(a: ^App, of: Volume_Of) -> bool {
-	return volume_of(a, of).muted
+	if value, given := level.?; given {
+		clamped := clamp(value, 0, 100)
+		if clamped != v.level {services_set_setting(a, settings[of][0], clamped)}
+		if clamped > 0 && v.muted {services_set_setting(a, settings[of][1], false)}
+	}
+	if value, given := muted.?; given && value != v.muted {
+		services_set_setting(a, settings[of][1], value)
+	}
 }
 
 @(private = "file")
 volume_toggle_mute_of :: proc(a: ^App, of: Volume_Of) {
-	volume_set_muted(a, of, !volume_muted_of(a, of))
+	volume_set_muted(a, of, !volume_of(a, of).muted)
 }
 
 volume_nudge :: proc(a: ^App, of: Volume_Of, steps: int) {
-	volume_set_level(a, of, volume_level_of(a, of) + steps * VOLUME_STEP)
+	volume_set_level(a, of, volume_of(a, of).level + steps * VOLUME_STEP)
 }
 
 volume_slider_room :: proc(a: ^App) -> f32 {
@@ -104,7 +103,7 @@ volume_control_draw :: proc(a: ^App, of: Volume_Of, row: ^Rect, folded: bool) {
 	if h > row.width {return}
 	speaker := id_of(names.speaker)
 	icon_r := cut_left(row, h)
-	tip := "Unmute" if volume_muted_of(a, of) else "Mute"
+	tip := "Unmute" if volume_of(a, of).muted else "Mute"
 	if folded {tip = fmt.tprintf("%s (%s)", names.name, volume_keys(of))}
 	open := popup_is_open(a, speaker)
 	if icon_button(a, speaker, icon_r, volume_glyph(a, of), tip, true, .Normal, folded && open) {
@@ -124,7 +123,7 @@ volume_keys :: proc(of: Volume_Of) -> string {
 		actions := &BUFFER_ACTIONS
 		return fmt.tprintf("%s / %s", actions[.Volume_Up].hint, actions[.Volume_Down].hint)
 	case .Editor_Master:
-		return "Up / Down"
+		return fmt.tprintf("%s / %s", editor_actions[.Volume_Up].shortcut, editor_actions[.Volume_Down].shortcut)
 	}
 	return ""
 }
@@ -138,12 +137,12 @@ volume_popup_draw :: proc(a: ^App, of: Volume_Of) {
 	if !open {return}
 	defer popup_end(a)
 	row := rect_inset(panel, pad, pad)
-	tip := "Unmute" if volume_muted_of(a, of) else "Mute"
+	tip := "Unmute" if volume_of(a, of).muted else "Mute"
 	if icon_button(a, id_of(names.popup_mute), cut_left(&row, h), volume_glyph(a, of), tip) {
 		volume_toggle_mute_of(a, of)
 	}
 	_ = cut_left(&row, gap)
-	level := fmt.tprintf("%d%%", volume_level_of(a, of))
+	level := fmt.tprintf("%d%%", volume_of(a, of).level)
 	text(a, cut_right(&row, level_w), level, .Small, palette(a).muted, .Right)
 	_ = cut_right(&row, dp(a, 8))
 	volume_slider(a, of, id_of(names.popup_slider), row)
@@ -154,14 +153,15 @@ volume_popup_draw :: proc(a: ^App, of: Volume_Of) {
 
 @(private = "file")
 volume_glyph :: proc(a: ^App, of: Volume_Of) -> Glyph {
-	return .Mute if volume_muted_of(a, of) || volume_level_of(a, of) == 0 else .Volume
+	v := volume_of(a, of)
+	return .Mute if v.muted || v.level == 0 else .Volume
 }
 
 @(private = "file")
 volume_slider :: proc(a: ^App, of: Volume_Of, id: Id, r: Rect) {
-	value := f64(volume_level_of(a, of))
+	value := f64(volume_of(a, of).level)
 	if slider(a, id, r, &value, 0, 100, 1) {volume_set_level(a, of, int(math.round(value)))}
-	tooltip_set(a, id, r, fmt.tprintf("%s %d%%", volume_names(of).name, volume_level_of(a, of)))
+	tooltip_set(a, id, r, fmt.tprintf("%s %d%%", volume_names(of).name, volume_of(a, of).level))
 	volume_wheel(a, of, r)
 }
 

@@ -44,9 +44,11 @@ VIEWER_AUDIO_BUFFER_SECS :: 0.05
 @(private = "file")
 VIEWER_BACKWARD_STEP_SECS :: 3
 
-// How long Space, a press on the video or a frame key is held before it plays instead of acting once, and how
-// fast Space and the press play.
+// How long Space, a press on the video or a frame key is held before it plays instead of acting once, and
+// how fast Space and the press play.
+@(private = "file")
 VIEWER_HOLD_MS :: 300
+@(private = "file")
 VIEWER_FAST_SPEED :: 2.0
 
 Viewer_Source :: enum {
@@ -306,7 +308,7 @@ viewer_poll :: proc(a: ^App) {
 		}
 		v.has_position = true
 	}
-	clip_ended := timeline.range_valid(a.buf.range) && v.position_ms >= a.buf.range.out_ms
+	clip_ended := timeline.range_valid(a.clip_range) && v.position_ms >= a.clip_range.out_ms
 	if v.playing_clip && v.playing && v.has_position && clip_ended {
 		viewer_set_playing(a, false)
 	}
@@ -534,8 +536,8 @@ viewer_toggle_play :: proc(a: ^App) {
 
 // Plays the clip range from its start, pausing at its end.
 viewer_play_clip :: proc(a: ^App) {
-	if !timeline.range_valid(a.buf.range) {return}
-	viewer_seek_ms(a, a.buf.range.in_ms)
+	if !timeline.range_valid(a.clip_range) {return}
+	viewer_seek_ms(a, a.clip_range.in_ms)
 	viewer_set_playing(a, true)
 	a.viewer.playing_clip = true
 }

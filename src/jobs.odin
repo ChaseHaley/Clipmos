@@ -176,7 +176,7 @@ range no longer touches the segment OBS is recording (or fails it after 20 s).
 jobs_poll :: proc(a: ^App) {
 	j := &a.jobs
 	if j.waiting {
-		now := services_now_ms(a)
+		now := a.now_ms
 		if snapshot := services_snapshot(a); snapshot != nil && snapshot.scanned_ms > j.wait_after_scan_ms &&
 		   !jobs_touches_active(j.pending.request, services_segments(a), now) {
 			j.waiting = false
@@ -402,6 +402,7 @@ jobs_montage_audio :: proc(
 	return clips[:]
 }
 
+@(private = "file")
 // The most bytes a copy for the clipboard may take; 0 for any size.
 jobs_copy_limit :: proc(a: ^App) -> i64 {
 	return i64(a.config.copy_limit_mb) * 1_000_000
@@ -425,7 +426,7 @@ jobs_start :: proc(a: ^App, e: Jobs_Export) {
 	j.pending = e
 	jobs_begin(a, e.kind, "")
 	j.status.target = e.target
-	now := services_now_ms(a)
+	now := a.now_ms
 	if services_recorder_running(a) && jobs_touches_active(e.request, services_segments(a), now) {
 		j.waiting = true
 		j.wait_since_ms = now

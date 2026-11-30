@@ -147,12 +147,6 @@ settings_draw :: proc(a: ^App) {
 		settings_close(a)
 		return
 	}
-	if s.games_menu.open && key_pressed(a, .Escape) {
-		games_menu_close(&s.games_menu)
-	} else if key_pressed(a, .Escape) {
-		settings_close(a)
-		return
-	}
 
 	margin := dp(a, SETTINGS_MARGIN)
 	width := max(0, min(dp(a, SETTINGS_WIDTH), window.width - 2 * margin))
@@ -202,6 +196,10 @@ settings_draw :: proc(a: ^App) {
 	if button(a, id_of("settings.save"), save_rect, "Save Settings", .Primary) {submit = true}
 	stroke(a, panel, pal.border, radius)
 	games_menu_draw(a)
+	if key_pressed(a, .Escape) {
+		settings_close(a)
+		return
+	}
 	if submit {settings_save(a)}
 }
 
@@ -343,8 +341,7 @@ settings_form :: proc(a: ^App, r: Rect, submit: ^bool) {
 	_ = settings_check_row(a, &f, "settings.with_windows", "Start with Windows", &s.with_windows)
 	settings_check(a, &f, "settings.to_tray", "Minimize to tray on close", .Minimize_To_Tray)
 
-	// The picker open over the form has the wheel.
-	scroll_end(a, scroll_id, &s.scroll, r, f.y - f.gap + pad_y - origin, wheel = !s.games_menu.open)
+	scroll_end(a, scroll_id, &s.scroll, r, f.y - f.gap + pad_y - origin)
 }
 
 @(private = "file")
@@ -378,15 +375,12 @@ settings_jump_field :: proc(a: ^App, f: ^Settings_Form) {
 	gap, chip_h := dp(a, SETTINGS_BUTTON_GAP), dp(a, SETTINGS_CHIP_H)
 	// Laid out first, relative to the chips' top left, so the row is taken at its height.
 	chips: [events.Category]Rect
-	x, y: f32
+	next: [2]f32
 	for c in events.Category {
-		w := button_width(a, labels[c], .None, .Chip)
-		if x > 0 && x + w > f.width {x, y = 0, y + chip_h + gap}
-		chips[c] = {x, y, w, chip_h}
-		x += w + gap
+		chips[c] = chip_wrap(a, labels[c], f.width, chip_h, gap, &next)
 	}
 	label_h := dp(a, SETTINGS_LABEL_H)
-	r := settings_row(f, label_h + dp(a, SETTINGS_LABEL_GAP) + y + chip_h)
+	r := settings_row(f, label_h + dp(a, SETTINGS_LABEL_GAP) + next.y + chip_h)
 	label_rect := Rect{r.x, r.y, r.width, label_h}
 	text(a, label_rect, "H and L jump to", .Small, pal.muted)
 	text(a, label_rect, "Else any shown event", .Small, pal.muted, .Right)
@@ -563,8 +557,7 @@ settings_games_field :: proc(a: ^App, r: Rect, submit: ^bool) {
 	changed, submitted := text_field(a, id_of("settings.watched_games"), r, f, config.DEFAULT_WATCHED_GAME)
 	if changed {settings_edit_text(a, .Watched_Games)}
 	if submitted {submit^ = true}
-	s.games_menu.anchor = add_rect
-	if button(a, id_of("settings.watched_games", 1), add_rect, "Add Running...", .Normal, .Plus) {
+	if button(a, games_menu_anchor(), add_rect, "Add Running...", .Normal, .Plus) {
 		games_menu_open(a)
 	}
 }

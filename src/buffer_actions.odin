@@ -163,7 +163,7 @@ buffer_action_info :: proc(a: ^App, action: Buffer_Action) -> Buffer_Action_Info
 		if app_fullscreen(a) {info.glyph, info.tip = .Exit_Fullscreen, "Exit fullscreen"}
 	case .Fit_Session:
 		if i := sessions_current(a); i >= 0 {
-			info.tip = fmt.tprintf(`Zoom to fit "%s"`, a.sessions[i].title)
+			info.tip = fmt.tprintf(`Zoom to fit "%s"`, a.sessions.blocks[i].title)
 		}
 	}
 	return info
@@ -184,7 +184,7 @@ a range, and Start/End clip a time to set.
 buffer_action_enabled :: proc(a: ^App, action: Buffer_Action, at_ms: Maybe(i64) = nil) -> bool {
 	if modal_open(a) {return false}
 	_, has_current := viewer_current_ms(a)
-	valid := timeline.range_valid(a.buf.range)
+	valid := timeline.range_valid(a.clip_range)
 	view, scale := a.timeline.view, timeline_scale(a)
 	switch action {
 	case .Play_Pause, .Back_5s, .Step_Back, .Step_Forward, .Forward_5s:
@@ -193,7 +193,7 @@ buffer_action_enabled :: proc(a: ^App, action: Buffer_Action, at_ms: Maybe(i64) 
 		_, given := at_ms.?
 		return given || has_current
 	case .Clear_Range:
-		return a.buf.range.has_in || a.buf.range.has_out
+		return a.clip_range.has_in || a.clip_range.has_out
 	case .Play_Clip:
 		return has_current && valid
 	case .Add_To_Editor:
@@ -239,9 +239,9 @@ buffer_action_run :: proc(a: ^App, action: Buffer_Action, at_ms: Maybe(i64) = ni
 	case .Start_Clip:
 		mark_in(a, buffer_action_ms(a, at_ms))
 	case .End_Clip:
-		timeline.range_mark_out(&a.buf.range, buffer_action_ms(a, at_ms))
+		timeline.range_mark_out(&a.clip_range, buffer_action_ms(a, at_ms))
 	case .Clear_Range:
-		timeline.range_clear(&a.buf.range)
+		timeline.range_clear(&a.clip_range)
 	case .Play_Clip:
 		viewer_play_clip(a)
 	case .Bookmark:
@@ -271,7 +271,7 @@ buffer_action_ms :: proc(a: ^App, at_ms: Maybe(i64) = nil) -> i64 {
 	if ms, ok := at_ms.?; ok {return ms}
 	if ms, ok := viewer_current_ms(a); ok {return ms}
 	if len(services_segments(a)) > 0 {return services_snapshot(a).buffer.newest_ms}
-	return services_now_ms(a)
+	return a.now_ms
 }
 
 // mark_in sets the clip start (4.8, E5); on an empty range it also opens AUTO_CLIP_MS of it, up to the
@@ -279,12 +279,12 @@ buffer_action_ms :: proc(a: ^App, at_ms: Maybe(i64) = nil) -> i64 {
 mark_in :: proc(a: ^App, ms: i64) {
 	_, buffer_end, has_track := timeline.track_span(a.track)
 	auto_len := i64(AUTO_CLIP_MS) if a.config.auto_clip_bounds && has_track else 0
-	timeline.range_mark_in(&a.buf.range, ms, auto_len, buffer_end)
+	timeline.range_mark_in(&a.clip_range, ms, auto_len, buffer_end)
 }
 
 // The text is valid for this frame.
 range_length_text :: proc(a: ^App) -> string {
-	return timeline_duration_text(f64(timeline.range_duration_ms(a.buf.range)) / 1000)
+	return timeline_duration_text(f64(timeline.range_duration_ms(a.clip_range)) / 1000)
 }
 
 buffer_seek_by :: proc(a: ^App, delta_ms: i64) {
@@ -298,7 +298,7 @@ buffer_seek_by :: proc(a: ^App, delta_ms: i64) {
 // 5.1); the range stays set. In fullscreen the right rail comes out briefly to show it.
 @(private = "file")
 buffer_add_range_to_montage :: proc(a: ^App) {
-	r := a.buf.range
+	r := a.clip_range
 	label := fmt.tprintf("%s (%s)", timeline_clock_text(r.in_ms), range_length_text(a))
 	if montage.add_part(&a.montage, r.in_ms, r.out_ms, label) == 0 {
 		return

@@ -89,7 +89,7 @@ start_scene :: proc(h: ^harness.Rig) -> bool {
 	// A turn rebuilds the sessions after the store changed, as after a GSI event.
 	harness.pump(h)
 	dust2 := false
-	for session in a.sessions {
+	for session in a.sessions.blocks {
 		if session.title == "de_dust2" {dust2 = true}
 	}
 	if !testing.expect(t, dust2, "no de_dust2 session was derived") {return false}

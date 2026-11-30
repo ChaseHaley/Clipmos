@@ -136,7 +136,7 @@ check_start_button :: proc(h: ^harness.Rig) {
 	if !testing.expect(t, harness.wait(h, shows), "the seek showed no frame") {return}
 	playhead, _ := app.viewer_current_ms(a)
 	if !harness.click_control(h, "dock.start_clip") {return}
-	r := a.buf.range
+	r := a.clip_range
 	testing.expect(t, r.has_in && r.has_out, "Start clip opened no range")
 	testing.expect_value(t, r.in_ms, playhead)
 	testing.expect_value(t, r.out_ms - r.in_ms, i64(30_000))

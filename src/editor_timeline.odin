@@ -25,6 +25,9 @@ EDITOR_LANE_AUDIO_H :: 44
 EDITOR_LANE_GAP :: 4
 EDITOR_ADD_ROW_H :: 26
 EDITOR_SCROLLBAR_H :: 8
+EDITOR_TIMELINE_INSET_X :: 10
+EDITOR_TIMELINE_INSET_Y :: 8
+EDITOR_TIMELINE_GAP :: 4
 // How far inside a clip from its edge the pointer takes the edge, so neighbours never share one, and how
 // big a fade handle is.
 EDITOR_EDGE_GRAB :: 6
@@ -52,14 +55,11 @@ EDITOR_TICK_MINOR_MIN :: 10
 EDITOR_WAVE_COLUMN :: 2
 EDITOR_WAVE_MAX :: 4096
 EDITOR_VOLUME_STEP :: 0.05
-// A clip's volume line runs on a decibel scale from silence at the clip's bottom through EDITOR_GAIN_FLOOR_DB
-// to EDITOR_GAIN_TOP_DB (a gain of 2) at its top, which puts full gain at 80% of the clip's height, out of
-// the way of a press in its middle that moves it.
+// A clip's volume line runs on a decibel scale from silence at the clip's bottom through
+// EDITOR_GAIN_FLOOR_DB to a gain of EDITOR_GAIN_TOP, the largest montage clip gain, at its top, which puts
+// full gain at about 80% of the clip's height, out of the way of a press in its middle that moves it.
 EDITOR_GAIN_FLOOR_DB :: -24.0
-EDITOR_GAIN_TOP_DB :: 6.0206
-// One frame of 60 fps footage: the step of the frame keys near a part's end, and how far before the part's
-// end an end trim lands the playhead.
-EDITOR_FRAME_SECS :: 1.0 / 60
+EDITOR_GAIN_TOP :: max(montage.PART_VOLUME_MAX, montage.AUDIO_VOLUME_MAX)
 // The lanes' background, which the right-click menu anchors to.
 EDITOR_LANES_ID :: "editor.lanes"
 // What a part whose footage left the buffer shows; preview and export skip it.
@@ -183,8 +183,8 @@ editor_timeline_destroy :: proc(a: ^App) {
 }
 
 editor_timeline_height :: proc(a: ^App) -> f32 {
-	return dp(a, 16) + dp(a, EDITOR_RULER_H) + dp(a, 4) + editor_rows_height(a) + dp(a, 4) +
-		dp(a, EDITOR_SCROLLBAR_H)
+	return dp(a, 2 * EDITOR_TIMELINE_INSET_Y + EDITOR_RULER_H + 2 * EDITOR_TIMELINE_GAP +
+		EDITOR_SCROLLBAR_H) + editor_rows_height(a)
 }
 
 // The output time the timeline spans: the montage, and any audio past its end.
@@ -229,15 +229,15 @@ editor_timeline_draw :: proc(a: ^App, r: Rect) {
 	tl := &e.timeline
 	pal := palette(a)
 	glass_island(a, r)
-	inner := rect_inset(r, dp(a, 10), dp(a, 8))
+	inner := rect_inset(r, dp(a, EDITOR_TIMELINE_INSET_X), dp(a, EDITOR_TIMELINE_INSET_Y))
 	bar_row := cut_bottom(&inner, dp(a, EDITOR_SCROLLBAR_H))
-	_ = cut_bottom(&inner, dp(a, 4))
+	_ = cut_bottom(&inner, dp(a, EDITOR_TIMELINE_GAP))
 	heads := cut_left(&inner, dp(a, EDITOR_TRACK_HEAD_W))
 	_ = cut_left(&inner, dp(a, 10))
 	corner := cut_top(&heads, dp(a, EDITOR_RULER_H))
 	ruler := cut_top(&inner, dp(a, EDITOR_RULER_H))
-	_ = cut_top(&heads, dp(a, 4))
-	_ = cut_top(&inner, dp(a, 4))
+	_ = cut_top(&heads, dp(a, EDITOR_TIMELINE_GAP))
+	_ = cut_top(&inner, dp(a, EDITOR_TIMELINE_GAP))
 	area := inner
 	heads.height = area.height
 	bar := Rect{area.x, bar_row.y, area.width, bar_row.height}
@@ -405,21 +405,20 @@ editor_zoom_buttons :: proc(a: ^App, corner: Rect) {
 	tl := &a.editor.timeline
 	row := corner
 	size := row.height
-	playhead := a.editor.out_secs
 	fit_label :: "Fit"
 	fit_r := cut_right(&row, button_width(a, fit_label, .None, .Chip))
-	fit_tip :: "Fit everything (0)"
-	if button(a, id_of("editor.zoom_fit"), fit_r, fit_label, .Chip, selected = tl.view.fit, tooltip = fit_tip) {
-		editor_zoom_fit(a)
+	if button(a, id_of("editor.zoom_fit"), fit_r, fit_label, .Chip, selected = tl.view.fit,
+		   tooltip = editor_action_tip(.Fit)) {
+		editor_act(a, .Fit)
 	}
 	_ = cut_right(&row, dp(a, 4))
-	if icon_button(a, id_of("editor.zoom_in"), cut_right(&row, size), .Zoom_In, "Zoom in (+)",
-		   timeline.view_can_zoom(tl.view, tl.scale, true)) {
-		editor_zoom(a, timeline.BUTTON_ZOOM, playhead)
+	if icon_button(a, id_of("editor.zoom_in"), cut_right(&row, size), editor_actions[.Zoom_In].glyph,
+		   editor_action_tip(.Zoom_In), timeline.view_can_zoom(tl.view, tl.scale, true)) {
+		editor_act(a, .Zoom_In)
 	}
-	if icon_button(a, id_of("editor.zoom_out"), cut_right(&row, size), .Zoom_Out, "Zoom out (-)",
-		   timeline.view_can_zoom(tl.view, tl.scale, false)) {
-		editor_zoom(a, 1 / timeline.BUTTON_ZOOM, playhead)
+	if icon_button(a, id_of("editor.zoom_out"), cut_right(&row, size), editor_actions[.Zoom_Out].glyph,
+		   editor_action_tip(.Zoom_Out), timeline.view_can_zoom(tl.view, tl.scale, false)) {
+		editor_act(a, .Zoom_Out)
 	}
 }
 
@@ -979,19 +978,21 @@ editor_gain_line :: proc(
 }
 
 // Where gain `gain` sits on a clip's height, 0 at the bottom to 1 at the top: silence at the bottom, then
-// decibels from EDITOR_GAIN_FLOOR_DB to EDITOR_GAIN_TOP_DB.
+// decibels from EDITOR_GAIN_FLOOR_DB up to EDITOR_GAIN_TOP's.
 @(private = "file")
 editor_gain_share :: proc(gain: f64) -> f64 {
 	if !(gain > 0) {return 0}
+	top := 20 * math.log10(EDITOR_GAIN_TOP)
 	db := 20 * math.log10(gain)
-	return clamp((db - EDITOR_GAIN_FLOOR_DB) / (EDITOR_GAIN_TOP_DB - EDITOR_GAIN_FLOOR_DB), 0, 1)
+	return clamp((db - EDITOR_GAIN_FLOOR_DB) / (top - EDITOR_GAIN_FLOOR_DB), 0, 1)
 }
 
 // The gain at `share` of a clip's height; the inverse of editor_gain_share, silence at the bottom.
 @(private = "file")
 editor_gain_at :: proc(share: f64) -> f64 {
 	if share <= 0 {return 0}
-	db := EDITOR_GAIN_FLOOR_DB + clamp(share, 0, 1) * (EDITOR_GAIN_TOP_DB - EDITOR_GAIN_FLOOR_DB)
+	top := 20 * math.log10(EDITOR_GAIN_TOP)
+	db := EDITOR_GAIN_FLOOR_DB + clamp(share, 0, 1) * (top - EDITOR_GAIN_FLOOR_DB)
 	return math.pow(10, db / 20)
 }
 
@@ -1087,7 +1088,7 @@ editor_head_draw :: proc(a: ^App, row: Editor_Row) -> bool {
 	} else {
 		_ = cut_right(&inner, control)
 	}
-	pct_w := text_width(a, "150%", .Mono) + dp(a, 2)
+	pct_w := text_width(a, editor_percent(max_volume), .Mono) + dp(a, 2)
 	text(a, cut_right(&inner, pct_w), editor_percent(volume), .Mono, pal.muted, .Right)
 	_ = cut_right(&inner, gap)
 	name_w := min(text_width(a, "Clip Audio", .Small) + gap, inner.width - dp(a, EDITOR_SLIDER_MIN_W))
@@ -1095,11 +1096,11 @@ editor_head_draw :: proc(a: ^App, row: Editor_Row) -> bool {
 	if row.kind == .Track && tl.rename == target {
 		field_r := Rect{name_r.x, name_r.y, name_r.width + inner.width, name_r.height}
 		field_id := id_of("editor.track_name")
-		typed, to, commit := bound_field(a, field_id, field_r, &tl.rename_field, target, name, "Track name")
+		typed, to, commit, left := bound_field(a, field_id, field_r, &tl.rename_field, target, name, "Track name")
 		if commit {montage.set_track_name(m, to, typed)}
-		if commit || a.ui.focus != field_id {
+		if commit || left {
 			tl.rename = 0
-			if a.ui.focus == field_id {focus_clear(a)}
+			if !left {focus_clear(a)}
 		}
 		return false
 	}
@@ -1322,6 +1323,8 @@ editor_part_trim_update :: proc(a: ^App, t: f64, held: bool) {
 		return
 	}
 	part := m.parts[index]
+	// mpv reports source-frame duration; the timeline measures output time, including the part's speed.
+	frame := editor_part_frame_secs(a, index) / part.speed
 	// The part as pressed, which the pointer's travel maps against.
 	pressed := part
 	pressed.start_ms, pressed.end_ms = d.start_ms, d.end_ms
@@ -1341,7 +1344,7 @@ editor_part_trim_update :: proc(a: ^App, t: f64, held: bool) {
 	}
 	if held {
 		shown := montage.part_offset_at(pressed, f64(d.pending_ms))
-		shown = clamp(shown, 0, max(d.out_len - EDITOR_FRAME_SECS, 0))
+		shown = clamp(shown, 0, max(d.out_len - frame, 0))
 		editor_set_scrubbing(a, true)
 		editor_seek(a, d.out_start + shown, false)
 		return
@@ -1351,7 +1354,7 @@ editor_part_trim_update :: proc(a: ^App, t: f64, held: bool) {
 	editor_set_scrubbing(a, false)
 	start := montage.out_of_part(m^, index)
 	land := start
-	if d.edge == .End {land = max(start, start + montage.part_out_secs(m.parts[index]) - EDITOR_FRAME_SECS)}
+	if d.edge == .End {land = max(start, start + montage.part_out_secs(m.parts[index]) - frame)}
 	editor_seek(a, land, true)
 	d^ = {}
 }

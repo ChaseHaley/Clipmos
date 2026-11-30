@@ -117,9 +117,6 @@ Pruned :: struct {
 // Clear Buffer finished: the UI resets what pointed into the old buffer (spec-recording 4.5).
 Cleared :: struct {}
 
-// A delete-range finished; the UI removed the events when it asked for it (spec-recording 4.6).
-Deleted_Range :: struct {}
-
 /*
 What the service posts to its inbox. Every message is allocated with the allocator that was current
 when `service_start` ran; whoever takes one frees it with `message_destroy` under that allocator.
@@ -129,7 +126,6 @@ Message :: union {
 	Notice,
 	Pruned,
 	Cleared,
-	Deleted_Range,
 }
 
 message_destroy :: proc(m: ^Message) {
@@ -141,7 +137,7 @@ message_destroy :: proc(m: ^Message) {
 		buffer.summary_destroy(&v.buffer)
 	case Notice:
 		delete(v.text)
-	case Pruned, Cleared, Deleted_Range:
+	case Pruned, Cleared:
 	}
 	m^ = nil
 }
@@ -521,7 +517,6 @@ run_command :: proc(s: ^Service, cmd: ^Command) {
 		summary := buffer.scan(s.cfg.buffer_dir, &s.cache, s.client.status.recording, now_ms())
 		defer buffer.summary_destroy(&summary)
 		deleted := buffer.delete_range(&summary, c.start_ms, c.end_ms)
-		post(s, Deleted_Range{})
 		notice(s, `Deleted "%s" (%d segments removed)`, c.title, deleted)
 	case Cmd_Split_Now:
 		if observe_recording(s) {

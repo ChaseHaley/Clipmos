@@ -145,7 +145,7 @@ dock_status_text :: proc(a: ^App) -> string {
 	if ms, ok := viewer_current_ms(a); ok {
 		status = timeline_clock_text(ms)
 	}
-	if timeline.range_valid(a.buf.range) {
+	if timeline.range_valid(a.clip_range) {
 		clip := range_length_text(a)
 		status = fmt.tprintf("%s · %s", status, clip) if status != "" else clip
 	}

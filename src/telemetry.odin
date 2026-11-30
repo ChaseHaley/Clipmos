@@ -264,7 +264,11 @@ telemetry_frame :: proc(a: ^App, took: time.Duration) {
 		t.slow_frames += 1
 		log.warnf("slow frame: %.0f ms in the %v view (playing %v)", ms, a.mode, viewer_playing(a))
 	}
-	if time.tick_diff(t.summary_at, host.clock_now(&a.clock)) >= 0 {telemetry_summary(a)}
+}
+
+telemetry_tick :: proc(a: ^App, now: time.Tick) {
+	t := &a.telemetry
+	if t.frame_ms != nil && time.tick_diff(t.summary_at, now) >= 0 {telemetry_summary(a)}
 }
 
 @(private = "file")
@@ -300,8 +304,8 @@ telemetry_summary :: proc(a: ^App) {
 		segments,
 		gb,
 		len(a.event_store.events),
-		len(a.sessions),
-		len(a.kept),
+		len(a.sessions.blocks),
+		len(a.sessions.kept),
 	)
 	clear(&t.frame_ms)
 	t.slow_frames = 0

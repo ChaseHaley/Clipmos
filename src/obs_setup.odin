@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:strings"
 import "clipmos:config"
 import "clipmos:obs"
+import "cosmos:host"
 
 /*
 The one-click OBS setup (Settings' Set Up OBS button, and the setup checklist): it turns on OBS's WebSocket
@@ -60,7 +61,7 @@ obs_setup_run :: proc(a: ^App, with_profile: bool, quality: obs.Recording_Qualit
 		obs_setup_work,
 		obs_setup_request_destroy,
 		obs_setup_result_destroy,
-		a.services.waker,
+		host.waker_platform(&a.desktop),
 	)
 	if !started {notify(a, .Error, "Could not start the OBS setup")}
 }

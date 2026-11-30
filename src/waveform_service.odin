@@ -115,10 +115,9 @@ waveform_poll :: proc(a: ^App) -> []Waveform_Duration {
 	}
 	if s.worker == nil || !worker_take(s.worker, &s.batch) {return nil}
 	a.dirty = true
-	now := services_now_ms(a)
 	learned := make([dynamic]Waveform_Duration, 0, len(s.batch), context.temp_allocator)
 	for &result in s.batch {
-		if waveform_apply(s, &result, now) {
+		if waveform_apply(s, &result, a.now_ms) {
 			path := strings.clone(result.request.path, context.temp_allocator)
 			append(&learned, Waveform_Duration{path = path, secs = result.secs})
 		}
@@ -154,7 +153,7 @@ waveform_footage_columns :: proc(a: ^App, from_ms, to_ms: f64, out: []f32) {
 	s := &a.waveforms
 	slice.fill(out, 0)
 	if len(out) == 0 || to_ms <= from_ms || s.worker == nil {return}
-	now := services_now_ms(a)
+	now := a.now_ms
 	to := (to_ms - from_ms) / 1000
 	segments := services_segments(a)
 	// Every unknown span is marked before any peak is folded in, so a column shared by two segments shows

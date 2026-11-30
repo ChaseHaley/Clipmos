@@ -13,7 +13,7 @@ Bound_Field :: struct {
 /*
 Draws the field for `target`, the part, track or other thing whose value reads as `model`. Returns the
 text to apply and the id of what it was typed for: with `live`, after every change; otherwise on Enter or
-when the field loses the keys, after which it shows the montage's value again.
+when the field loses the keys, after which it shows the montage's value again. `left` reports losing focus.
 */
 bound_field :: proc(
 	a: ^App,
@@ -28,6 +28,7 @@ bound_field :: proc(
 	typed: string,
 	to: u64,
 	commit: bool,
+	left: bool,
 ) {
 	if b.target != target || (!b.focused && field_text(&b.field) != model) {
 		field_set(&b.field, model)
@@ -35,10 +36,10 @@ bound_field :: proc(
 	}
 	changed, submitted := text_field(a, id, r, &b.field, placeholder)
 	focused := a.ui.focus == id
-	left := b.focused && !focused
+	left = b.focused && !focused
 	b.focused = focused
 	typed, to = field_text(&b.field), b.target
-	if live {return typed, to, changed}
+	if live {return typed, to, changed, left}
 	commit = submitted || left
 	if commit {b.target = 0}
 	return

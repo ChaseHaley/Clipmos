@@ -75,13 +75,8 @@ App :: struct {
 	config:           config.Config,
 	options:          App_Options,
 	event_store:      events.Store,
-	// Rebuilt by sessions_rebuild when the events or the buffer change.
-	sessions:         [dynamic]events.Session_Block,
-	// The sessions marked with Ctrl/Shift+click for deleting several at once, owned ids (sessions.odin).
-	session_marks:    [dynamic]string,
-	// The sessions kept out of the rolling buffer (buffer.Kept, ids owned), saved in kept.json.
-	kept:             [dynamic]buffer.Kept,
-	// Rebuilt every frame from snapshot.buffer.segments and now_ms.
+	sessions:         Sessions,
+	// The track follows recorder snapshots and advances its live end on each tick.
 	track:            timeline.Track,
 	// Newest first; refreshed by the services every 3 s and after an export.
 	clips:            [dynamic]buffer.Clip,
@@ -92,11 +87,11 @@ App :: struct {
 	services:         Services,
 	obs_setup:        Obs_Setup,
 	update:           App_Update,
-	// The wall clock at the start of the frame, in Unix milliseconds.
+	// The wall clock at the start of the tick, in Unix milliseconds.
 	now_ms:           i64,
 	mode:             View_Mode,
 	ui:               Ui,
-	buf:              Buffer_State,
+	clip_range:       timeline.Range,
 	viewer:           Viewer,
 	timeline:         Timeline_View,
 	thumbnail:        Timeline_Thumbnail,
@@ -115,10 +110,4 @@ App :: struct {
 	setup:            Setup_Checklist,
 	tray:             Tray,
 	telemetry:        Telemetry,
-}
-
-// The Buffer view's shared selection: the rails, the viewer and the dock all read and write it.
-Buffer_State :: struct {
-	// The clip range; only timeline.Range's procs write it (buffer_actions.odin).
-	range:           timeline.Range,
 }

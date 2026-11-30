@@ -410,6 +410,9 @@ Ui :: struct {
 	popup:          Id,
 	popup_opened:   u64,
 	popup_built:    u64,
+	// The modal scope that opened the popup, and whether its contents are being built now.
+	popup_modal:    Id,
+	popup_scope:    bool,
 	// True on the second build of a frame after an atlas reset: the first build already acted on the input.
 	replay:         bool,
 	attempt:        int,
@@ -533,6 +536,7 @@ ui_build_begin :: proc(a: ^App) {
 	u.clip_depth = 0
 	u.clips[0] = {0, 0, f32(a.width), f32(a.height)}
 	u.modal_scope = 0
+	u.popup_scope = false
 	u.focus_seen = false
 	u.cursor = .Arrow
 	u.tooltip.offered = 0
@@ -553,7 +557,7 @@ ui_frame_end :: proc(a: ^App) {
 	u.wheel, u.wheel_taken = {}, false
 	u.mouse_pressed, u.mouse_released = {}, {}
 	if u.focus != 0 && !u.focus_seen {u.focus = 0}
-	if u.popup != 0 && u.popup_built != u.build && u.popup_opened != u.build {u.popup = 0}
+	if u.popup != 0 && u.popup_built != u.build && u.popup_opened != u.build {popup_close(a)}
 	tooltip_commit(a)
 	if u.pointer_inside || u.active[.Left] != 0 || u.active[.Right] != 0 {
 		_ = platform.window_set_cursor(&a.desktop, a.window, u.cursor)
@@ -604,7 +608,8 @@ modal_enter :: proc(a: ^App, id: Id) {
 	u.modal_count += 1
 }
 
-// Closes modal surface `id`; the one under it, if any, takes the input again.
+// Closes modal surface `id`, with the popup it opened if any; the one under it, if any, takes the input
+// again.
 modal_leave :: proc(a: ^App, id: Id) {
 	u := &a.ui
 	kept := 0
@@ -614,6 +619,7 @@ modal_leave :: proc(a: ^App, id: Id) {
 		kept += 1
 	}
 	u.modal_count = kept
+	if u.popup != 0 && u.popup_modal == id {popup_close(a)}
 }
 
 modal_open :: proc(a: ^App) -> bool {
@@ -636,14 +642,17 @@ ui_blocked :: proc(a: ^App) -> bool {
 	return u.modal_count > 0 && u.modal_scope != u.modals[u.modal_count - 1]
 }
 
-// Opens the popup anchored on control `anchor`, closing any other.
+// Opens the popup anchored on control `anchor`, closing any other, in the modal scope open now if any.
 popup_open :: proc(a: ^App, anchor: Id) {
 	a.ui.popup, a.ui.popup_opened = anchor, a.ui.build
+	a.ui.popup_modal = a.ui.modal_scope
+	focus_clear(a)
 	a.dirty = true
 }
 
 popup_close :: proc(a: ^App) {
 	a.ui.popup = 0
+	a.ui.popup_modal = 0
 }
 
 popup_toggle :: proc(a: ^App, anchor: Id) {
@@ -684,7 +693,9 @@ POPUP_GAP :: 4
 Starts the open popup of `anchor`: a `size` panel, at least as wide as the anchor's rect as the last frame
 registered it, on `side` of that rect (on the other side when only that one has room), lined up with its
 `align` edge and kept inside the window; `pill` rounds its ends. It is drawn on glass on a layer over
-everything and takes the pointer from what is under it. False when that popup is not open, or closes now:
+everything and takes the pointer from what is under it. One opened in a modal surface also takes the keys,
+the wheel and every press outside it from that surface until popup_end. False when that popup is not open,
+or closes now:
 on a press outside it and its anchor (but those of the frame it opened in), Escape, a modal surface or its
 anchor no longer drawn. Opened this frame by a shortcut before its anchor was ever drawn (under a hidden
 panel), it shows from the next frame. A true return is closed by popup_end.
@@ -727,11 +738,12 @@ popup_begin_over :: proc(a: ^App, anchor: Id, panel: Rect) -> (shown: Rect, ok: 
 }
 
 popup_end :: proc(a: ^App) {
+	a.ui.popup_scope = false
 	layer_pop(a)
 }
 
 // The rect of open popup `anchor`'s anchor in the last frame, or false when the popup is not open or closes
-// on Escape, a modal surface or its anchor gone.
+// on Escape, a modal surface, its own modal's scope or its anchor gone.
 @(private = "file")
 popup_live :: proc(a: ^App, anchor: Id) -> (at: Rect, ok: bool) {
 	u := &a.ui
@@ -739,7 +751,8 @@ popup_live :: proc(a: ^App, anchor: Id) -> (at: Rect, ok: bool) {
 	u.popup_built = u.build
 	drawn: bool
 	at, drawn = ui_region_prev(a, anchor)
-	if ui_blocked(a) || key_pressed(a, .Escape) || (!drawn && u.popup_opened != u.build) {
+	if ui_blocked(a) || u.popup_modal != u.modal_scope || key_pressed(a, .Escape) ||
+	   (!drawn && u.popup_opened != u.build) {
 		popup_close(a)
 		return
 	}
@@ -763,6 +776,17 @@ popup_show :: proc(a: ^App, anchor: Id, panel: Rect, keep: Rect, pill: bool) -> 
 		}
 	}
 	layer_push(a, {0, 0, f32(a.width), f32(a.height)})
+	if u.popup_modal != 0 {
+		// A popup in a modal surface dismisses on a press outside it, without activating the surface's
+		// form or scrim underneath.
+		catcher := interact(a, Id(u64(anchor) ~ 0x6a09e667f3bcc909), {0, 0, f32(a.width), f32(a.height)})
+		if catcher.pressed || catcher.right_clicked {
+			popup_close(a)
+			layer_pop(a)
+			return
+		}
+	}
+	u.popup_scope = true
 	glass_popup(a, shown, ui.pill_radius(shown) if pill else -1)
 	_ = interact(a, Id(u64(anchor) ~ 0x7f4a7c159e3779b9), shown)
 	return shown, true
@@ -952,10 +976,12 @@ interact :: proc(a: ^App, id: Id, r: Rect, cursor: platform.Cursor_Shape = .Arro
 }
 
 // Takes the wheel turned since the last frame when the pointer was over `r`, in notches (positive = away
-// from the user). Shift turns a vertical wheel into a horizontal one. Only the first taker gets it.
+// from the user); a modal surface's open popup has the wheel until it is drawn. Shift turns a vertical wheel
+// into a horizontal one. Only the first taker gets it.
 wheel_take :: proc(a: ^App, r: Rect) -> (notches_y, notches_x: f32) {
 	u := &a.ui
 	if u.replay || u.wheel_taken || (u.wheel.x == 0 && u.wheel.y == 0) || ui_blocked(a) {return}
+	if u.popup != 0 && u.popup_modal != 0 && !u.popup_scope {return}
 	if !rect_contains(ui_clip(a, r), u.wheel_pos) {return}
 	u.wheel_taken = true
 	notches_x, notches_y = u.wheel.x, u.wheel.y
@@ -1081,6 +1107,15 @@ button_width :: proc(a: ^App, label: string, glyph: Glyph = .None, kind: Button_
 	}
 	if label != "" {w += text_width(a, label, button_text_kind(kind))}
 	return math.ceil(w)
+}
+
+// Takes the next chip in a wrapping row, relative to its top left; `next` starts at zero.
+chip_wrap :: proc(a: ^App, label: string, width, height, gap: f32, next: ^[2]f32) -> Rect {
+	w := button_width(a, label, .None, .Chip)
+	if next.x > 0 && next.x + w > width {next.x, next.y = 0, next.y + height + gap}
+	r := Rect{next.x, next.y, w, height}
+	next.x += w + gap
+	return r
 }
 
 // A button; true when it was clicked. A disabled button shows faded, keeps its tooltip and never fires.

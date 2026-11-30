@@ -349,7 +349,7 @@ setup_inputs :: proc(a: ^App) -> Setup_Inputs {
 		inputs.scene_check = snapshot.scene_check
 	}
 	inputs.cs2_watched = games.watches(a.config.watched_games[:], gsi.CS2_EXE)
-	inputs.gsi = a.services.install.state
+	inputs.gsi = services_gsi_install_state(a)
 	return inputs
 }
 
@@ -425,7 +425,7 @@ setup_row_draw :: proc(a: ^App, r: Rect, state: Setup_State, row: Setup_Row, sho
 	title_h := dp(a, SETUP_TITLE_H)
 	size := dp(a, SETUP_DOT)
 	mark := Rect{content.x, math.round(content.y + (title_h - size) / 2), size, size}
-	fill(a, mark, setup_state_color(pal, state), ui.pill_radius(mark))
+	fill(a, mark, dot_color(a, setup_state_dot(state)), ui.pill_radius(mark))
 	_ = cut_left(&content, size + dp(a, SETUP_DOT_GAP))
 	text(a, cut_top(&content, title_h), row.title, .Body, pal.text)
 	if show_detail {text(a, cut_top(&content, dp(a, SETUP_DETAIL_H)), row.detail, .Small, pal.muted)}
@@ -440,17 +440,18 @@ setup_row_draw :: proc(a: ^App, r: Rect, state: Setup_State, row: Setup_Row, sho
 }
 
 @(private = "file")
-setup_state_color :: proc(pal: ^Palette, state: Setup_State) -> [4]f32 {
+setup_state_dot :: proc(state: Setup_State) -> Dot {
 	switch state {
 	case .Ok:
-		return pal.success
+		return .Ok
 	case .Needed:
-		return pal.warning
+		return .Warning
 	case .Failed:
-		return pal.danger
+		return .Danger
 	case .Pending, .Hidden:
+		return .Muted
 	}
-	return pal.faint
+	return .Muted
 }
 
 // What a row's button does: opens OBS's download page or Settings (for the OBS Executable), runs the

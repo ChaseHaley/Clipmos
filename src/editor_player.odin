@@ -21,9 +21,10 @@ EDITOR_AUDIO_LEAD_SECS :: 1.5
 // An audio track's player gets a new volume only when it moves further than this, so a fade does not send
 // one every frame.
 EDITOR_AUDIO_VOLUME_STEP :: 0.5
-// The loudest volume the preview's players play at, mpv's volume-max: the Clip Audio volume at its maximum
-// times a part's, or an audio clip's gain times its track's volume, reaches three times full scale.
-EDITOR_VOLUME_MAX :: 300
+// The loudest volume the preview's players play at, mpv's volume-max: the larger of the Clip Audio
+// volume times a part's gain and an audio track's volume times its clip's gain, all at their maxima.
+EDITOR_VOLUME_MAX :: max(montage.CLIP_VOLUME_MAX * montage.PART_VOLUME_MAX,
+	montage.TRACK_VOLUME_MAX * montage.AUDIO_VOLUME_MAX) * 100
 // Playing from within this many seconds of the end starts again from the beginning (spec-montage 4.3).
 EDITOR_RESTART_SECS :: 0.15
 // How many video players the preview keeps: the one playing and the next parts, each loaded, at its start
@@ -273,6 +274,18 @@ editor_seek :: proc(a: ^App, out_secs: f64, exact: bool) {
 	editor_activate(a, sources, index, local, exact, ep.want_play)
 }
 
+// A source frame of this part, not output time: callers working on the montage divide by its speed.
+// Never borrow another part's rate; unloaded footage uses mpv's normal unknown-rate fallback.
+editor_part_frame_secs :: proc(a: ^App, part: int) -> f64 {
+	for &s in a.editor.player.slots {
+		if s.ok && s.held && s.part == part && s.player.state.loaded {
+			return mpv.player_frame_secs(&s.player)
+		}
+	}
+	unloaded: mpv.Player
+	return mpv.player_frame_secs(&unloaded)
+}
+
 // Stepping past either end of a part shows the neighbouring part's first or last frame.
 editor_step_frame :: proc(a: ^App, forward: bool) {
 	e := &a.editor
@@ -300,7 +313,7 @@ editor_step_frame :: proc(a: ^App, forward: bool) {
 		previous := editor_previous_covered(sources, s.part)
 		if previous < 0 {return}
 		parts := sources[previous].parts
-		at := max(buffer_parts_total(parts) - frame, 0)
+		at := max(buffer_parts_total(parts) - editor_part_frame_secs(a, previous), 0)
 		e.out_secs = editor_part_out(a, previous, parts, at)
 		editor_activate(a, sources, previous, at, true, false)
 		return

@@ -24,7 +24,7 @@ right_click_opens_the_timeline_menu :: proc(t: ^testing.T) {
 		if !testing.expect(t, harness.wait_drawn(h, "timeline_menu.item", start_item), "no timeline menu") {return}
 		harness.capture(h, "timeline_menu")
 		if !harness.click_control(h, "timeline_menu.item", start_item) {return}
-		r := a.buf.range
+		r := a.clip_range
 		testing.expectf(t, r.has_in && r.in_ms == want, "the menu's Start clip started the clip at %v, not %v",
 			r.in_ms, want)
 	})
@@ -109,7 +109,7 @@ track_click_seeks_without_setting_the_clip :: proc(t: ^testing.T) {
 		app.viewer_set_playing(a, false)
 		app.buffer_action_run(a, .Clear_Range)
 		round: events.Round_Block
-		for session in a.sessions {
+		for session in a.sessions.blocks {
 			if len(session.rounds) > 1 {round = session.rounds[1]}
 		}
 		if !testing.expect(t, round.end_ms > round.start_ms, "no second round") {return}
@@ -120,7 +120,7 @@ track_click_seeks_without_setting_the_clip :: proc(t: ^testing.T) {
 		if !testing.expect(t, harness.wait(h, viewer_shows), "the click showed no frame") {return}
 		got, _ := app.viewer_current_ms(a)
 		testing.expectf(t, abs(got - want) <= 34, "a click at %v seeked to %v", want, got)
-		unset := !a.buf.range.has_in && !a.buf.range.has_out
+		unset := !a.clip_range.has_in && !a.clip_range.has_out
 		testing.expect(t, unset, "a track click set the clip")
 	})
 }
@@ -185,9 +185,9 @@ session_card_fits_the_timeline :: proc(t: ^testing.T) {
 		events.store_add(&a.event_store, menu)
 		harness.pump(h, 3)
 		current := app.sessions_current(a)
-		ends := current >= 0 && a.sessions[current].title == "de_dust2" && a.sessions[current].end_ms == base + 8000
+		ends := current >= 0 && a.sessions.blocks[current].title == "de_dust2" && a.sessions.blocks[current].end_ms == base + 8000
 		if !testing.expect(t, ends, "de_dust2 does not end at the menu") {return}
-		session := a.sessions[current]
+		session := a.sessions.blocks[current]
 		app.timeline_fit_session(a)
 		harness.pump(h, 2)
 		track := track_rect(h)
@@ -244,7 +244,7 @@ double_click_marks_the_clip :: proc(t: ^testing.T) {
 		app.buffer_action_run(a, .Clear_Range)
 		x := x_of(a, base + 6500)
 		harness.double_click(h, {x, y})
-		b := a.buf.range
+		b := a.clip_range
 		want := time_at(h, x)
 		lone := b.has_in && !b.has_out && b.in_ms == want
 		testing.expectf(t, lone, "the double click left in %v %v, out %v %v; want in %v", b.has_in, b.in_ms,
@@ -254,7 +254,7 @@ double_click_marks_the_clip :: proc(t: ^testing.T) {
 		harness.drag(h, {x, y}, {moved_x, y})
 		// A press right after a handle's release is swallowed.
 		harness.pump(h, 10)
-		b = a.buf.range
+		b = a.clip_range
 		want = time_at(h, moved_x)
 		testing.expectf(t, b.has_in && !b.has_out && b.in_ms == want, "the lone start went to %v, not %v",
 			b.in_ms, want)
@@ -264,7 +264,7 @@ double_click_marks_the_clip :: proc(t: ^testing.T) {
 		app.buffer_action_run(a, .Clear_Range)
 		x = x_of(a, base + 4500)
 		harness.double_click(h, {x, y})
-		b = a.buf.range
+		b = a.clip_range
 		buffer_end := segments[len(segments) - 1].end_ms
 		want = time_at(h, x)
 		opened := b.has_in && b.in_ms == want && b.has_out && b.out_ms == buffer_end
@@ -276,7 +276,7 @@ double_click_marks_the_clip :: proc(t: ^testing.T) {
 		x = x_of(a, base + 9500) + 4
 		marker_y := track.y + track.height * app.TIMELINE_MARKER_ROW
 		harness.double_click(h, {x, marker_y})
-		b = a.buf.range
+		b = a.clip_range
 		want = time_at(h, x)
 		at, _ := app.viewer_current_ms(a)
 		on_marker := b.has_in && b.in_ms == want && abs(at - want) <= 5
@@ -288,7 +288,7 @@ double_click_marks_the_clip :: proc(t: ^testing.T) {
 		x = x_of(a, base + 2000)
 		end_x := x_of(a, base + 5000)
 		harness.drag(h, {x, y}, {end_x, y}, double = true)
-		b = a.buf.range
+		b = a.clip_range
 		want_in, want_out := time_at(h, x), time_at(h, end_x)
 		pulled := b.has_in && b.has_out && b.in_ms == want_in && b.out_ms == want_out
 		testing.expectf(t, pulled, "the double-click drag made %v-%v, want %v-%v", b.in_ms, b.out_ms, want_in,
@@ -299,7 +299,7 @@ double_click_marks_the_clip :: proc(t: ^testing.T) {
 		x = x_of(a, base + 6000)
 		back_x := x_of(a, base + 3000)
 		harness.drag(h, {x, y}, {back_x, y}, double = true)
-		b = a.buf.range
+		b = a.clip_range
 		want_in, want_out = time_at(h, back_x), time_at(h, x)
 		swapped := b.has_in && b.has_out && b.in_ms == want_in && b.out_ms == want_out
 		testing.expectf(t, swapped, "dragged back, the clip is %v-%v, want %v-%v", b.in_ms, b.out_ms, want_in,
@@ -323,10 +323,10 @@ alt_drag_moves_the_whole_range :: proc(t: ^testing.T) {
 		track := track_rect(h)
 		from := [2]f32{x_of(a, start + 5000), track.y + track.height / 2}
 		harness.drag(h, from, from + {60, 0}, {.Alt})
-		moved_in := a.buf.range.in_ms - start
-		moved_out := a.buf.range.out_ms - (start + 5000)
+		moved_in := a.clip_range.in_ms - start
+		moved_out := a.clip_range.out_ms - (start + 5000)
 		testing.expectf(t, moved_in > 0, "the range did not move (in moved %d ms)", moved_in)
 		testing.expect_value(t, moved_out, moved_in)
-		testing.expect_value(t, a.buf.range.out_ms - a.buf.range.in_ms, i64(5000))
+		testing.expect_value(t, a.clip_range.out_ms - a.clip_range.in_ms, i64(5000))
 	})
 }

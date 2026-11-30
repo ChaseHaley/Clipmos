@@ -8,6 +8,7 @@ package main
 
 import "core:fmt"
 import "clipmos:export"
+import "clipmos:timeline"
 
 /*
 The popup: open for an export of `source` to `target`, above the button it opened from. `highlight` is the
@@ -19,6 +20,7 @@ Export_Quality :: struct {
 	source:      Export_Source,
 	target:      Export_Target,
 	highlight:   export.Compression,
+	range:       timeline.Range,
 	plans:       [export.Compression]export.Plan,
 }
 
@@ -43,7 +45,8 @@ export_quality_toggle :: proc(a: ^App, source: Export_Source, target: Export_Tar
 	}
 	popup_open(a, anchor)
 	q.source, q.target = source, target
-	q.plans = jobs_export_plans(a, source, target, a.buf.range)
+	q.range = a.clip_range
+	q.plans = jobs_export_plans(a, source, target, q.range)
 	q.highlight = q.compression
 	if !export_quality_allowed(q^, q.highlight) {export_quality_step(q, 1)}
 }
@@ -113,7 +116,7 @@ export_quality_choose :: proc(a: ^App, c: export.Compression) {
 	popup_close(a)
 	switch q.source {
 	case .Clip:
-		jobs_export_clip(a, q.target, c, a.buf.range)
+		jobs_export_clip(a, q.target, c, q.range)
 	case .Editor:
 		jobs_export_editor(a, q.target, c)
 	}
