@@ -162,7 +162,6 @@ summary_destroy :: proc(s: ^Summary) {
 	s^ = {}
 }
 
-// Drops segment `i`, whose file is gone, from `s` and its totals.
 @(private)
 summary_remove :: proc(s: ^Summary, i: int) {
 	allocator := s.segments.allocator

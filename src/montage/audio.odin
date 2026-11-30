@@ -42,8 +42,6 @@ audio_clip_end :: proc(c: Audio_Clip) -> f64 {
 	return c.at_secs + c.length_secs
 }
 
-// Returns the clip's fade envelope at output time t: 0 outside the clip, rising linearly through the fade
-// in and falling through the fade out, 1 between.
 audio_fade_gain :: proc(c: Audio_Clip, t: f64) -> f64 {
 	local := t - c.at_secs
 	if local < 0 || local > c.length_secs {
@@ -60,7 +58,6 @@ audio_fade_gain :: proc(c: Audio_Clip, t: f64) -> f64 {
 	return gain
 }
 
-// Returns the clip of the track playing at output time t: at_secs <= t < its end.
 audio_clip_at :: proc(track: Audio_Track, t: f64) -> (index: int, ok: bool) {
 	for c, i in track.clips {
 		if c.at_secs <= t && t < audio_clip_end(c) {
@@ -70,7 +67,6 @@ audio_clip_at :: proc(track: Audio_Track, t: f64) -> (index: int, ok: bool) {
 	return -1, false
 }
 
-// Returns the first clip of the track starting after output time t.
 audio_clip_after :: proc(track: Audio_Track, t: f64) -> (index: int, ok: bool) {
 	for c, i in track.clips {
 		if c.at_secs > t {
@@ -89,7 +85,6 @@ find_track :: proc(m: Montage, id: u64) -> (index: int, ok: bool) {
 	return -1, false
 }
 
-// Returns where the audio clip with the given id is: its track's index and its index on that track.
 find_audio_clip :: proc(m: Montage, id: u64) -> (track, clip: int, ok: bool) {
 	for t, ti in m.tracks {
 		for c, ci in t.clips {
@@ -101,8 +96,6 @@ find_audio_clip :: proc(m: Montage, id: u64) -> (track, clip: int, ok: bool) {
 	return -1, -1, false
 }
 
-// Appends an empty audio track named "Audio <n>", with n the first number no track's name uses, and
-// returns its id.
 add_track :: proc(m: ^Montage) -> u64 {
 	allocator := m.parts.allocator
 	n := len(m.tracks) + 1
@@ -131,7 +124,6 @@ add_track :: proc(m: ^Montage) -> u64 {
 	return track.id
 }
 
-// Removes the track with the given id and every clip on it; false when there is none.
 remove_track :: proc(m: ^Montage, id: u64) -> bool {
 	index, ok := find_track(m^, id)
 	if !ok {
@@ -143,8 +135,7 @@ remove_track :: proc(m: ^Montage, id: u64) -> bool {
 	return true
 }
 
-// Moves the track with the given id delta places (negative = up), stopping at either end. Returns false
-// when the track does not exist or cannot move.
+// A negative `delta` moves the track up.
 move_track :: proc(m: ^Montage, id: u64, delta: int) -> bool {
 	index, ok := find_track(m^, id)
 	if !ok {
@@ -173,9 +164,6 @@ set_track_name :: proc(m: ^Montage, id: u64, name: string) {
 	m.revision += 1
 }
 
-// Returns the start nearest to `at` (never below 0) at which a clip `length` long fits on the track
-// without overlapping any clip but the one with id `exclude`. The space after the last clip is unbounded,
-// so there always is one.
 audio_free_at :: proc(track: Audio_Track, exclude: u64, at, length: f64) -> f64 {
 	best := math.INF_F64
 	gap_start := 0.0
@@ -198,8 +186,6 @@ audio_free_at :: proc(track: Audio_Track, exclude: u64, at, length: f64) -> f64 
 	return best
 }
 
-// Reports whether a clip `length` long fits at `at` on the track without overlapping any clip but the one
-// with id `exclude`.
 audio_fits :: proc(track: Audio_Track, exclude: u64, at, length: f64) -> bool {
 	return at >= 0 && audio_free_at(track, exclude, at, length) == at
 }
@@ -260,8 +246,6 @@ place_audio_clip :: proc(m: ^Montage, source: Audio_Source, at, length, file_sec
 	return add_audio_clip(m, add_track(m), source, start, 0, playable, file_secs)
 }
 
-// Returns the index of the first track, top down, where a clip `length` long fits at `at`; place_audio_clip
-// puts a clip there.
 track_with_room :: proc(m: Montage, at, length: f64) -> (index: int, found: bool) {
 	for track, i in m.tracks {
 		if audio_fits(track, 0, at, length) {return i, true}
@@ -269,8 +253,6 @@ track_with_room :: proc(m: Montage, at, length: f64) -> (index: int, found: bool
 	return -1, false
 }
 
-// Moves the audio clip with the given id onto the track with id `track_id`, at the free start nearest to
-// `at`. Returns false when either does not exist or the clip stays where it was.
 move_audio_clip :: proc(m: ^Montage, id: u64, track_id: u64, at: f64) -> bool {
 	ti, ci, ok := find_audio_clip(m^, id)
 	target, found := find_track(m^, track_id)
@@ -369,7 +351,6 @@ split_audio_clip :: proc(m: ^Montage, id: u64, t: f64) -> u64 {
 	return right.id
 }
 
-// Removes the audio clip with the given id; false when there is none. Its track stays.
 remove_audio_clip :: proc(m: ^Montage, id: u64) -> bool {
 	ti, ci, ok := find_audio_clip(m^, id)
 	if !ok {
@@ -381,8 +362,6 @@ remove_audio_clip :: proc(m: ^Montage, id: u64) -> bool {
 	return true
 }
 
-// Copies the audio clip with the given id to the free start nearest to its end on its own track, and
-// returns the copy's id, or 0 when there is no such clip.
 duplicate_audio_clip :: proc(m: ^Montage, id: u64) -> u64 {
 	ti, ci, ok := find_audio_clip(m^, id)
 	if !ok {
@@ -437,7 +416,6 @@ set_audio_file_secs :: proc(m: ^Montage, path: string, secs: f64) {
 	}
 }
 
-// Reports whether any audio clip plays the library file `serve_name`.
 uses_audio_source :: proc(m: Montage, serve_name: string) -> bool {
 	for track in m.tracks {
 		for c in track.clips {
@@ -449,7 +427,6 @@ uses_audio_source :: proc(m: Montage, serve_name: string) -> bool {
 	return false
 }
 
-// Removes every audio clip playing the library file `serve_name`, as when it leaves the library.
 remove_audio_source :: proc(m: ^Montage, serve_name: string) {
 	for &track in m.tracks {
 		for i := len(track.clips) - 1; i >= 0; i -= 1 {
@@ -463,7 +440,6 @@ remove_audio_source :: proc(m: ^Montage, serve_name: string) {
 	}
 }
 
-// Inserts c into the track's clips in at_secs order.
 @(private)
 track_insert :: proc(track: ^Audio_Track, c: Audio_Clip) {
 	index := len(track.clips)
@@ -476,7 +452,6 @@ track_insert :: proc(track: ^Audio_Track, c: Audio_Clip) {
 	inject_at(&track.clips, index, c)
 }
 
-// Shortens the clip's fades to fit it: each within the clip, the fade out within what the fade in leaves.
 @(private)
 fades_fit :: proc(c: ^Audio_Clip) {
 	c.fade_in_secs = clamp(c.fade_in_secs, 0, c.length_secs)

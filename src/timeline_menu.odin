@@ -19,7 +19,6 @@ timeline_menu_anchor :: proc() -> Id {
 	return id_of("timeline.track")
 }
 
-// timeline_menu_open opens the menu at window position `pos` for absolute time `target_ms`.
 timeline_menu_open :: proc(a: ^App, pos: [2]f32, target_ms: i64) {
 	a.menu = {pos, target_ms}
 	popup_open(a, timeline_menu_anchor())

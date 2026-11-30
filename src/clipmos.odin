@@ -189,7 +189,6 @@ App_Preload :: struct {
 	fonts_error:    font.Error,
 }
 
-// Starts both threads; one that cannot start does its work here instead.
 @(private = "file")
 app_preload_begin :: proc(p: ^App_Preload) {
 	p.device_thread = thread.create_and_start_with_poly_data(p, app_preload_device_thread, context)
@@ -323,8 +322,6 @@ app_animating :: proc(a: ^App) -> bool {
 		jobs_busy(a)
 }
 
-// The next moment something changes without input: the tooltip, the caret, the toast, the resting cursor's
-// hide over the video, a fullscreen flash's end, the tray icon's retry and the heartbeat.
 @(private = "file")
 app_deadline :: proc(a: ^App) -> (deadline: time.Tick) {
 	timers := [?]proc(a: ^App) -> (time.Tick, bool) {
@@ -341,7 +338,6 @@ app_deadline :: proc(a: ^App) -> (deadline: time.Tick) {
 	return
 }
 
-// Sleeps until an OS event, a worker's wake, the swap chain's room for a wanted frame or the next timer.
 app_wait :: proc(a: ^App) {
 	waits: host.Frame_Waits
 	drawable := a.width > 0 && a.height > 0 && tray_drawable(a)
@@ -355,7 +351,6 @@ app_wait :: proc(a: ^App) {
 @(private = "file")
 MODAL_FRAME_WAIT_MS :: 20
 
-// One turn of the loop: OS events, timers, every area's news, then a frame when something changed or moves.
 // `wait_frames` waits for the swap chain's room, as a tick inside Windows' size/move loop must; the main
 // loop already waited in app_wait.
 app_tick :: proc(a: ^App, wait_frames := false) {
@@ -402,8 +397,6 @@ app_modal_tick :: proc(user: rawptr) {
 	free_all(context.temp_allocator)
 }
 
-// Handles one platform event: the window's own events here, input in the widget layer. Every event asks for
-// a frame, since anything may have changed.
 app_event :: proc(a: ^App, event: platform.Event) {
 	a.dirty = true
 	#partial switch e in event {
@@ -433,7 +426,6 @@ app_event :: proc(a: ^App, event: platform.Event) {
 	}
 }
 
-// Whether the window can draw, making a missing surface first; a lost device is made again.
 @(private = "file")
 app_surface_ready :: proc(a: ^App) -> bool {
 	if a.width <= 0 || a.height <= 0 || !tray_drawable(a) {return false}
@@ -579,9 +571,6 @@ App_Layout :: struct {
 	video, dock:                   Rect,
 }
 
-// Splits the window into inset floating islands: the topbar pills over the body; in the Buffer view the body
-// holds the left Sessions island, the centre column (unobstructed video over the timeline dock island) and
-// the right rail's two stacked islands (Editor Clips over Events / Clips).
 @(private = "file")
 app_layout :: proc(a: ^App) -> (l: App_Layout) {
 	gap := dp(a, ISLAND_GAP)
@@ -600,8 +589,6 @@ app_layout :: proc(a: ^App) -> (l: App_Layout) {
 	return
 }
 
-// Splits the right rail `r` into the Editor Clips island over the Events / Clips island, `gap` apart: the
-// first takes RIGHT_RAIL_MONTAGE_SHARE of the room, or `montage_max` when that is less.
 right_rail_split :: proc(r: Rect, gap: f32, montage_max: f32 = math.F32_MAX) -> (montage, lists: Rect) {
 	lists = r
 	montage = cut_top(&lists, min(math.round((r.height - gap) * RIGHT_RAIL_MONTAGE_SHARE), montage_max))

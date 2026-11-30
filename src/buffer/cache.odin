@@ -73,7 +73,6 @@ Cache_Record :: struct {
 // ffprobe chokes on cannot stall the recorder thread.
 PROBE_TIMEOUT :: 30 * time.Second
 
-// Sets up an empty cache that probes with `tools` and whose memory comes from `allocator`.
 cache_init :: proc(c: ^Probe_Cache, tools: ^process.Tools, allocator := context.allocator) {
 	c^ = Probe_Cache {
 		allocator = allocator,
@@ -172,8 +171,6 @@ cache_get :: proc(c: ^Probe_Cache, filename: string, size, modified_ms: i64) -> 
 	return entry.info, true
 }
 
-// Remembers `info` as what `filename` holds at this size and modified time, replacing whatever the cache
-// knew about the file.
 cache_put :: proc(c: ^Probe_Cache, filename: string, size, modified_ms: i64, info: Media_Info) {
 	cache_store(c, filename, {size = size, modified_ms = modified_ms, info = info})
 	c.changed = true
@@ -243,7 +240,6 @@ probe :: proc(tools: ^process.Tools, path: string, cancel: ^bool = nil) -> (info
 	return info, true
 }
 
-// `text` as seconds when it is a finite positive number, else 0.
 @(private)
 finite_secs :: proc(text: string) -> f64 {
 	secs, ok := strconv.parse_f64(text)
@@ -251,7 +247,6 @@ finite_secs :: proc(text: string) -> f64 {
 	return secs
 }
 
-// Probes a finished segment the cache lacks and caches what it found; a failed probe as nothing.
 @(private)
 cache_probe :: proc(c: ^Probe_Cache, segment: Segment) -> Media_Info {
 	info, _ := probe(c.tools, segment.path)
@@ -259,7 +254,6 @@ cache_probe :: proc(c: ^Probe_Cache, segment: Segment) -> Media_Info {
 	return info
 }
 
-// Records the folder a scan listed, which cache_save checks entries against.
 @(private)
 cache_set_dir :: proc(c: ^Probe_Cache, dir: string) {
 	if c.dir == dir {return}
@@ -267,8 +261,6 @@ cache_set_dir :: proc(c: ^Probe_Cache, dir: string) {
 	c.dir = strings.clone(dir, c.allocator)
 }
 
-// Sets an entry without marking the cache changed, cloning the key for a file it did not know. Out of
-// memory, the entry is simply not remembered.
 @(private)
 cache_store :: proc(c: ^Probe_Cache, filename: string, entry: Probe_Entry) {
 	key_ptr, value_ptr, just_inserted, err := map_entry(&c.entries, filename)

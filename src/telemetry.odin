@@ -165,7 +165,6 @@ telemetry_crash_filter :: proc "system" (info: ^w.EXCEPTION_POINTERS) -> w.LONG 
 	return w.EXCEPTION_CONTINUE_SEARCH
 }
 
-// Deletes clipmos-*.log files in `dir` older than TELEMETRY_KEEP_DAYS.
 @(private = "file")
 telemetry_prune_logs :: proc(dir: string) {
 	infos, err := os.read_all_directory_by_path(dir, context.temp_allocator)
@@ -210,8 +209,6 @@ telemetry_local :: proc(t: time.Time) -> w.SYSTEMTIME {
 	return local
 }
 
-// Logs the start: the executable and its build time, the process, Windows' version, the folders and the
-// settings that shape what Clipmos does; and starts the frame measurements.
 telemetry_start :: proc(a: ^App) {
 	t := &a.telemetry
 	t.started = host.clock_now(&a.clock)
@@ -247,7 +244,6 @@ telemetry_start :: proc(a: ^App) {
 	)
 }
 
-// Logs the exit with the uptime and the last summary, and frees the measurements.
 telemetry_stop :: proc(a: ^App) {
 	t := &a.telemetry
 	if t.frame_ms == nil {return}
@@ -258,7 +254,6 @@ telemetry_stop :: proc(a: ^App) {
 	t.frame_ms = nil
 }
 
-// Records one drawn frame's time, logging it when it was slow, and writes the summary when it is due.
 telemetry_frame :: proc(a: ^App, took: time.Duration) {
 	t := &a.telemetry
 	if t.frame_ms == nil {return}
@@ -272,8 +267,6 @@ telemetry_frame :: proc(a: ^App, took: time.Duration) {
 	if time.tick_diff(t.summary_at, host.clock_now(&a.clock)) >= 0 {telemetry_summary(a)}
 }
 
-// Writes the summary since the last one: frame times (count, median, 95th percentile, worst, slow ones),
-// the process's memory and handles, and the buffer, event and session counts; then starts the next period.
 @(private = "file")
 telemetry_summary :: proc(a: ^App) {
 	t := &a.telemetry
@@ -314,8 +307,6 @@ telemetry_summary :: proc(a: ^App) {
 	t.slow_frames = 0
 }
 
-// Logs what changed in the GSI server's status: binding (or failing to), and packets resuming after a gap
-// of TELEMETRY_GSI_GAP_MS or more, or arriving for the first time.
 telemetry_gsi_status :: proc(old, new: gsi.Status) {
 	if new.listening && !old.listening {log.infof("GSI listening on 127.0.0.1:%d", new.port)}
 	if new.bind_error != "" && new.bind_error != old.bind_error {log.errorf("GSI: %s", new.bind_error)}

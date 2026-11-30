@@ -20,7 +20,6 @@ EVENT_CATEGORY_LABELS :: [events.Category]string {
 	.Bookmarks  = "Bookmarks",
 }
 
-// The categories the filter hides.
 event_filter_hidden :: proc(a: ^App) -> events.Hidden {
 	return a.config.hidden_event_categories
 }

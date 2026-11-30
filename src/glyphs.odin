@@ -154,7 +154,6 @@ pen_at :: proc(p: Glyph_Pen, x, y: f32) -> [2]f32 {
 	return {p.origin.x + x * p.unit, p.origin.y + y * p.unit}
 }
 
-// Strokes the open polyline through `points`.
 @(private = "file")
 pen_path :: proc(p: Glyph_Pen, points: ..[2]f32) {
 	for i in 1 ..< len(points) {
@@ -174,7 +173,6 @@ pen_ring :: proc(p: Glyph_Pen, cx, cy, radius: f32) {
 	pen_arc(p, cx, cy, radius, 0, math.TAU)
 }
 
-// A filled disc, for dots and solid marks.
 @(private = "file")
 pen_disc :: proc(p: Glyph_Pen, cx, cy, radius: f32) {
 	centre := pen_at(p, cx, cy)
@@ -183,7 +181,6 @@ pen_disc :: proc(p: Glyph_Pen, cx, cy, radius: f32) {
 	_ = render.push_rect(p.list, {rect = rect, color = p.ink, radius = ui.pill_radius(rect)})
 }
 
-// A filled box with softened corners.
 @(private = "file")
 pen_block :: proc(p: Glyph_Pen, x, y, w, h: f32) {
 	at := pen_at(p, x, y)
@@ -191,7 +188,6 @@ pen_block :: proc(p: Glyph_Pen, x, y, w, h: f32) {
 	_ = render.push_rect(p.list, {rect = rect, color = p.ink, radius = ui.RADIUS_CONTROL * p.unit / 3})
 }
 
-// The outline of a box with softened corners.
 @(private = "file")
 pen_box :: proc(p: Glyph_Pen, x, y, w, h: f32) {
 	at := pen_at(p, x, y)
@@ -206,7 +202,6 @@ pen_box :: proc(p: Glyph_Pen, x, y, w, h: f32) {
 	_ = render.push_rect(p.list, instance)
 }
 
-// A solid triangle, filled with a fan of strokes from its apex across the opposite side.
 @(private = "file")
 pen_triangle :: proc(p: Glyph_Pen, apex, b, c: [2]f32) {
 	STEPS :: 8
@@ -217,7 +212,6 @@ pen_triangle :: proc(p: Glyph_Pen, apex, b, c: [2]f32) {
 	pen_path(p, apex, b, c, apex)
 }
 
-// A star of `points` tips about (cx, cy), as a closed outline.
 @(private = "file")
 pen_star :: proc(p: Glyph_Pen, cx, cy, outer, inner: f32, points: int) {
 	corners: [24][2]f32
@@ -231,13 +225,11 @@ pen_star :: proc(p: Glyph_Pen, cx, cy, outer, inner: f32, points: int) {
 	pen_path(p, ..corners[:count + 1])
 }
 
-// The speaker shared by Volume and Mute.
 @(private = "file")
 pen_speaker :: proc(p: Glyph_Pen) {
 	pen_path(p, {2, 6}, {5, 6}, {8.5, 2.5}, {8.5, 13.5}, {5, 10}, {2, 10}, {2, 6})
 }
 
-// The magnifier shared by Zoom_In and Zoom_Out.
 @(private = "file")
 pen_magnifier :: proc(p: Glyph_Pen) {
 	pen_ring(p, 7, 7, 4.75)

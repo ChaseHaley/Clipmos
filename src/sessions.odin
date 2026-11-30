@@ -51,7 +51,6 @@ sessions_delete :: proc(a: ^App, ids: []string) {
 	sessions_unmark_all(a)
 }
 
-// Whether the session `id` is kept out of the rolling buffer.
 sessions_is_kept :: proc(a: ^App, id: string) -> bool {
 	for k in a.kept {
 		if k.id == id {return true}
@@ -85,7 +84,6 @@ sessions_keep :: proc(a: ^App, id: string, keep: bool) {
 	}
 }
 
-// Saves the kept sessions and hands their ranges to the event store and the recorder.
 @(private = "file")
 sessions_kept_changed :: proc(a: ^App) {
 	if !buffer.kept_save(a.kept[:], a.paths.kept_file) {
@@ -104,7 +102,6 @@ sessions_kept_spans :: proc(a: ^App) -> [][2]i64 {
 	return spans
 }
 
-// The rolling buffer's footage, kept sessions left out, and the kept footage's length.
 sessions_rolling_totals :: proc(a: ^App) -> (secs: f64, size: i64, kept_secs: f64) {
 	snapshot := services_snapshot(a)
 	if snapshot == nil {return}
@@ -168,7 +165,6 @@ sessions_delete_prompt :: proc(a: ^App, ids: []string) -> string {
 	)
 }
 
-// Whether the session `id` is marked for a multi-session delete.
 sessions_is_marked :: proc(a: ^App, id: string) -> bool {
 	return slice.contains(a.session_marks[:], id)
 }
@@ -191,13 +187,11 @@ sessions_mark :: proc(a: ^App, id: string, mark: bool) {
 	if mark {append(&a.session_marks, strings.clone(id))}
 }
 
-// Clears the marks; the array keeps its capacity.
 sessions_unmark_all :: proc(a: ^App) {
 	for id in a.session_marks {delete(id)}
 	clear(&a.session_marks)
 }
 
-// Frees the sessions and their marks.
 sessions_destroy :: proc(a: ^App) {
 	events.sessions_destroy(&a.sessions)
 	sessions_unmark_all(a)
@@ -231,7 +225,6 @@ Sessions_Inputs :: struct {
 	span:     Buffer_Span,
 }
 
-// Whether the events or the buffer span moved since a.sessions was built.
 sessions_stale :: proc(a: ^App) -> bool {
 	built, ok := a.services.sessions_built.?
 	return !ok || built != Sessions_Inputs{a.event_store.revision, buffer_span(a)}

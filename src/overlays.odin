@@ -21,7 +21,6 @@ Confirm_Id :: distinct u64
 @(private = "file")
 TOAST_DURATION :: 3800 * time.Millisecond
 
-// The confirm dialog's modal surface.
 @(private = "file")
 CONFIRM_MODAL :: Id(0x636f_6e66_6972_6d00)
 
@@ -97,12 +96,10 @@ confirm_answer :: proc(a: ^App, question: ^Confirm_Id) -> (answered, accepted: b
 	return true, accepted
 }
 
-// Whether a question is asking.
 confirm_asking :: proc(a: ^App) -> bool {
 	return a.overlays.confirm != 0
 }
 
-// Answers the question asking, if any, and lets its strings go.
 @(private = "file")
 confirm_close :: proc(a: ^App, accepted: bool) {
 	o := &a.overlays
@@ -114,7 +111,6 @@ confirm_close :: proc(a: ^App, accepted: bool) {
 	modal_leave(a, CONFIRM_MODAL)
 }
 
-// Hides the toast once its time is up; true when it did.
 overlays_tick :: proc(a: ^App, now: time.Tick) -> bool {
 	o := &a.overlays
 	if o.toast_text == "" || time.tick_diff(o.toast_until, now) < 0 {return false}
@@ -123,7 +119,6 @@ overlays_tick :: proc(a: ^App, now: time.Tick) -> bool {
 	return true
 }
 
-// When the toast leaves, if one shows.
 overlays_deadline :: proc(a: ^App) -> (time.Tick, bool) {
 	return a.overlays.toast_until, a.overlays.toast_text != ""
 }
@@ -291,8 +286,6 @@ overlay_measure :: proc(a: ^App, s: string, kind: Text_Kind, room: f32) -> (widt
 	return room_px, text_wrap_height(a, room_px, s, kind)
 }
 
-// Draws `s` in the block overlay_measure sized: one aligned line when it is one line tall, wrapped lines
-// from the top otherwise.
 @(private = "file")
 overlay_text :: proc(a: ^App, r: Rect, s: string, kind: Text_Kind, color: [4]f32, align: Align) {
 	if r.height <= a.ui.styles[kind].line_height {

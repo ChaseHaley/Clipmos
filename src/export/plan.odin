@@ -11,7 +11,6 @@ Plan :: struct {
 	expected_bytes: i64,
 	// Whether it can be made within its size: false when its video would fall under MIN_VIDEO_KBPS.
 	fits:           bool,
-	// How long it plays.
 	secs:           f64,
 	// The most bytes it may take, its Output's or its compression's limit; 0 for any size.
 	limit_bytes:    i64,

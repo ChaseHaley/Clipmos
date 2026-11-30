@@ -80,8 +80,6 @@ Old_Kill_Chain :: struct {
 	last_ms: i64,
 }
 
-// Rewrites the chain's first event to stand for the whole chain, marks the others in `drop`, and empties
-// the chain.
 @(private = "file")
 old_chain_close :: proc(s: ^Store, chain: ^Old_Kill_Chain, drop: []bool) {
 	if len(chain.members) == 0 {return}
