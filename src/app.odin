@@ -26,14 +26,17 @@ Rect :: render.Rect
 // The zero value of `paths` resolves the real per-user folders; tests pass config.paths_at with temporary
 // folders and leave `services` off, so no recorder thread or GSI server runs.
 App_Options :: struct {
-	paths:     config.Paths,
-	services:  bool,
+	paths:       config.Paths,
+	services:    bool,
 	// The single-instance id: APP_ID, or TEST_APP_ID for a test.
-	app_id:    string,
+	app_id:      string,
 	// Starts hidden in the tray, or minimized when there is no tray icon (`--minimized`).
-	minimized: bool,
+	minimized:   bool,
 	// Every player plays to mpv's null audio output, so no sound reaches a device, as the tests need.
-	silent:    bool,
+	silent:      bool,
+	// What the setup checklist's disk checks find, read in their place, so a test never sees the machine's
+	// own OBS and FFmpeg; nil reads the disk.
+	setup_probe: ^Setup_Probe,
 }
 
 // The UI thread owns every field; the services' threads only reach it through their inboxes, which the UI

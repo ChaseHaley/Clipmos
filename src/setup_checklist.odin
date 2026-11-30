@@ -85,18 +85,13 @@ Setup_Probe :: struct {
 }
 
 /*
-The checklist's state in App: what the disk checks found as of `probe_at` (the next time they may run),
-whether the last empty viewer showed the checklist, and where it laid each action's button (empty when not
-shown). `probe` runs the disk checks; nil runs setup_probe_disk, and a headless test sets one of its own.
+The checklist's state in App: what the disk checks found as of `probe_at` (the next time they may run).
 `own_profile` is the card's choice, for an OBS that has run, to keep recording with the user's own OBS
 profile; unticked (false), the recommended default, Set Up OBS makes the separate Clipmos profile.
 */
 Setup_Checklist :: struct {
-	probe:       proc(a: ^App) -> Setup_Probe,
 	found:       Setup_Probe,
 	probe_at:    i64,
-	shown:       bool,
-	buttons:     [Setup_Action]Rect,
 	own_profile: bool,
 }
 
@@ -295,13 +290,10 @@ the "Armed & waiting" card. The disk checks run again at most once a second. Det
 is too short for every row's.
 */
 setup_checklist_draw :: proc(a: ^App, box: Rect) -> bool {
-	s := &a.setup
-	s.buttons = {}
 	setup_probe(a)
 	inputs := setup_inputs(a)
 	states := setup_checks_evaluate(inputs)
-	s.shown = !setup_all_ready(states)
-	if !s.shown {return false}
+	if setup_all_ready(states) {return false}
 
 	snapshot := services_snapshot(a)
 	scene_name := snapshot.scene_name if snapshot != nil else ""
@@ -366,7 +358,7 @@ setup_probe :: proc(a: ^App) {
 	s := &a.setup
 	if a.now_ms < s.probe_at {return}
 	s.probe_at = a.now_ms + SETUP_PROBE_EVERY_MS
-	s.found = s.probe(a) if s.probe != nil else setup_probe_disk(a)
+	s.found = a.options.setup_probe^ if a.options.setup_probe != nil else setup_probe_disk(a)
 }
 
 // The checks that read the disk: the configured OBS executable, OBS's settings folder (obs.probe), and
@@ -426,7 +418,6 @@ setup_row_draw :: proc(a: ^App, r: Rect, state: Setup_State, row: Setup_Row, sho
 		_ = cut_right(&content, dp(a, SETUP_GAP))
 		h := dp(a, SETUP_BUTTON_H)
 		face := Rect{slot.x, math.round(slot.y + (slot.height - h) / 2), slot.width, h}
-		a.setup.buttons[action] = face
 		if button(a, id_of("setup.action", int(action)), face, label, enabled = state != .Pending) {
 			setup_action_run(a, action)
 		}

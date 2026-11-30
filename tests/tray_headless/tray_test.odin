@@ -1,13 +1,12 @@
 #+build windows
 package tray_headless_test
 
-import "core:os"
 import "core:testing"
-import "core:thread"
 import "clipmos:config"
 import "cosmos:host"
 import "cosmos:platform"
 import app "../../src"
+import "../support/harness"
 
 // Clipmos on the headless platform and WARP, started as the Run value starts it (`--minimized`), on
 // temporary folders without the recorder or the GSI server: the tray icon, hiding to it on close, showing
@@ -16,41 +15,12 @@ import app "../../src"
 
 @(test)
 minimized_start_hides_to_the_tray_and_comes_back :: proc(t: ^testing.T) {
-	root, temp_error := os.make_directory_temp("", "clipmos-tray-*", context.allocator)
-	if !testing.expect_value(t, temp_error, nil) {return}
-	defer delete(root)
-	defer {_ = os.remove_all(root)}
-	// The app runs on a thread of its own, as in tests/app_headless (render setup may raise C++ exceptions).
-	worker := thread.create_and_start_with_poly_data2(t, root, run_tray, context)
-	thread.join(worker)
-	thread.destroy(worker)
+	harness.run(t, run_tray)
 }
 
 @(test)
 tray_off_closes_and_minimizes_to_the_taskbar :: proc(t: ^testing.T) {
-	root, temp_error := os.make_directory_temp("", "clipmos-tray-off-*", context.allocator)
-	if !testing.expect_value(t, temp_error, nil) {return}
-	defer delete(root)
-	defer {_ = os.remove_all(root)}
-	worker := thread.create_and_start_with_poly_data2(t, root, run_tray_off, context)
-	thread.join(worker)
-	thread.destroy(worker)
-}
-
-// Paths under `root`'s data and videos folders, allocated; app_init takes ownership of them.
-@(private = "file")
-paths_under :: proc(root: string) -> config.Paths {
-	data, _ := os.join_path({root, "data"}, context.temp_allocator)
-	videos, _ := os.join_path({root, "videos"}, context.temp_allocator)
-	return config.paths_at(data, videos)
-}
-
-@(private = "file")
-pump :: proc(a: ^app.App, frames: int) {
-	for _ in 0 ..< frames {
-		app.app_tick(a)
-		free_all(context.temp_allocator)
-	}
+	harness.run(t, run_tray_off)
 }
 
 // The id of the recorded tray menu item titled `title`, 0 when there is none.
@@ -63,19 +33,11 @@ menu_id :: proc(a: ^app.App, title: string) -> u32 {
 }
 
 @(private = "file")
-run_tray :: proc(t: ^testing.T, root: string) {
-	a := new(app.App)
-	defer free(a)
-	options := app.App_Options {
-		paths     = paths_under(root),
-		minimized = true,
-		silent    = true,
-		app_id    = app.TEST_APP_ID,
-	}
-	started := app.app_init(a, .Warp, options)
-	defer app.app_destroy(a)
-	if !testing.expect(t, started, "Clipmos did not start") {return}
-	pump(a, 3)
+run_tray :: proc(t: ^testing.T, h: ^harness.Rig) {
+	options := harness.options(h)
+	options.minimized = true
+	if !harness.start_with(h, options) {return}
+	a := h.app
 
 	// Started hidden in the tray, with its menu.
 	testing.expect(t, a.desktop.record.tray_shown, "no tray icon")
@@ -92,13 +54,13 @@ run_tray :: proc(t: ^testing.T, root: string) {
 
 	// A click on the icon shows and focuses the window.
 	app.app_event(a, platform.Tray_Event{})
-	pump(a, 2)
+	harness.pump(h, 2)
 	testing.expect(t, app.tray_drawable(a), "the icon click left the window hidden")
 	testing.expect(t, platform.window_is_focused(&a.desktop, a.window), "the shown window has no focus")
 
 	// Closing hides it again and Clipmos keeps running.
 	app.app_event(a, platform.Close_Request_Event{a.window})
-	pump(a, 2)
+	harness.pump(h, 2)
 	testing.expect(t, host.running(a.run), "closing quit Clipmos")
 	testing.expect(t, !app.tray_drawable(a), "closing did not hide the window in the tray")
 	testing.expect(t, !platform.window_is_focused(&a.desktop, a.window), "the hidden window has focus")
@@ -111,7 +73,7 @@ run_tray :: proc(t: ^testing.T, root: string) {
 
 	// Auto-Record toggles and the menu names the new state.
 	app.app_event(a, platform.Tray_Menu_Event{menu_id(a, "Auto-Record: On")})
-	pump(a, 1)
+	harness.pump(h)
 	testing.expect(t, !a.config.auto_record, "Auto-Record did not turn off")
 	testing.expect(t, menu_id(a, "Auto-Record: Off") != 0, "the menu does not show Auto-Record: Off")
 
@@ -126,22 +88,18 @@ run_tray :: proc(t: ^testing.T, root: string) {
 }
 
 @(private = "file")
-run_tray_off :: proc(t: ^testing.T, root: string) {
-	paths := paths_under(root)
-	c := config.config_default(paths, context.temp_allocator)
+run_tray_off :: proc(t: ^testing.T, h: ^harness.Rig) {
+	options := harness.options(h)
+	options.minimized = true
+	c := config.config_default(options.paths, context.temp_allocator)
 	c.minimize_to_tray = false
-	message, saved := config.config_save(c, paths)
+	message, saved := config.config_save(c, options.paths)
 	if !testing.expectf(t, saved, "saving the config failed: %s", message) {
-		config.paths_destroy(&paths)
+		config.paths_destroy(&options.paths)
 		return
 	}
-
-	a := new(app.App)
-	defer free(a)
-	started := app.app_init(a, .Warp, {paths = paths, minimized = true, silent = true, app_id = app.TEST_APP_ID})
-	defer app.app_destroy(a)
-	if !testing.expect(t, started, "Clipmos did not start") {return}
-	pump(a, 3)
+	if !harness.start_with(h, options) {return}
+	a := h.app
 
 	// Without the tray, --minimized leaves the window minimized on the taskbar.
 	testing.expect(t, !a.desktop.record.tray_shown, "a tray icon with the tray turned off")
