@@ -7,30 +7,28 @@ package main
 import "core:math"
 import "core:strings"
 import "clipmos:mpv"
+import "clipmos:timeline"
 
 // `length` seconds of the segment file `path` from `file_secs` into it, recorded from absolute time
-// `start_ms` on.
+// `start_ms` on. A `live` part is of the file OBS is still writing, whose length grows with the clock.
 Buffer_Part :: struct {
 	path:      string,
 	start_ms:  i64,
 	file_secs: f64,
 	length:    f64,
+	live:      bool,
 }
 
-// The EDL of the whole buffer now: every segment with media, the one OBS is still writing at the length the
-// last scan gave it (the wall clock since its creation, never less than its footage on disk). Paths are
-// borrowed from the snapshot; the slice is frame scratch.
+// The EDL of the whole buffer now: every segment, as long as the timeline's track makes it
+// (timeline.segment_secs). Paths are borrowed from the snapshot; the slice is frame scratch.
 buffer_parts :: proc(a: ^App) -> []Buffer_Part {
 	segments := services_segments(a)
-	parts := make([dynamic]Buffer_Part, 0, len(segments), context.temp_allocator)
-	for s in segments {
-		length := s.duration_secs
-		if !(length > 0) || math.is_inf(length) {
-			continue
-		}
-		append(&parts, Buffer_Part{path = s.path, start_ms = s.start_ms, length = length})
+	parts := make([]Buffer_Part, len(segments), context.temp_allocator)
+	for s, i in segments {
+		length := timeline.segment_secs(s, a.now_ms)
+		parts[i] = {path = s.path, start_ms = s.start_ms, length = length, live = s.is_active}
 	}
-	return parts[:]
+	return parts
 }
 
 // The edl:// URL that plays `parts`, in frame scratch.
@@ -60,14 +58,19 @@ buffer_parts_free :: proc(parts: ^[dynamic]Buffer_Part) {
 	clear(parts)
 }
 
+// Whether `x` and `y` play the same footage. A live part's length is left out, as it grows every frame:
+// callers that follow the growth compare buffer_parts_total.
 buffer_parts_equal :: proc(x, y: []Buffer_Part) -> bool {
 	if len(x) != len(y) {
 		return false
 	}
 	for part, i in x {
 		other := y[i]
-		if part.path != other.path || part.start_ms != other.start_ms || abs(part.length - other.length) > 0.001 ||
+		if part.path != other.path || part.start_ms != other.start_ms || part.live != other.live ||
 		   abs(part.file_secs - other.file_secs) > 0.001 {
+			return false
+		}
+		if !part.live && abs(part.length - other.length) > 0.001 {
 			return false
 		}
 	}

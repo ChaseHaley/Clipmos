@@ -89,23 +89,10 @@ volume_level :: proc(v: Volume) -> int {
 	return clamp(v.level^, 0, 100)
 }
 
-// The factor a player's volume is multiplied by: 0 when muted.
+// The factor a player's volume is multiplied by: 0 when muted. A player's mpv volume is 100 times this
+// (times whatever else scales it), so a muted Volume never uses mpv's own mute, which the Editor keeps for
+// its parts.
 volume_gain :: proc(v: Volume) -> f64 {
 	if v.muted^ {return 0}
 	return f64(volume_level(v)) / 100
-}
-
-// Sets the level, clamped to 0-100; a level above 0 also unmutes. Reports whether anything changed.
-volume_set_level :: proc(v: Volume, level: int) -> (changed: bool) {
-	clamped := clamp(level, 0, 100)
-	if clamped == v.level^ && !(clamped > 0 && v.muted^) {return false}
-	v.level^ = clamped
-	if clamped > 0 {v.muted^ = false}
-	return true
-}
-
-volume_set_muted :: proc(v: Volume, muted: bool) -> (changed: bool) {
-	if v.muted^ == muted {return false}
-	v.muted^ = muted
-	return true
 }

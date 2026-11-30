@@ -164,7 +164,7 @@ check_master_volume :: proc(t: ^testing.T, a: ^app.App, root: string) {
 	if !testing.expect(t, wait_for(a, before_boundary), "master volume: the first part never showed") {return}
 	testing.expect(t, wait_for(a, prerolled), "master volume: the second part was never prerolled")
 
-	app.editor_set_master_volume(a, 50)
+	app.volume_set_level(a, .Editor_Master, 50)
 	want_video, want_audio = 40, 25
 	testing.expectf(t, wait_for(a, levels_applied), "master 50%%: video %.1f (prerolled %.1f), audio %.1f",
 		active_volume(a), prerolled_volume(a), audio_volume(a, track))
@@ -176,12 +176,12 @@ check_master_volume :: proc(t: ^testing.T, a: ^app.App, root: string) {
 	testing.expectf(t, wait_for(a, levels_applied), "after the cut: video %.1f, audio %.1f", active_volume(a),
 		audio_volume(a, track))
 
-	app.editor_set_master_muted(a, true)
+	app.volume_set_muted(a, .Editor_Master, true)
 	want_video, want_audio = 0, 0
 	testing.expectf(t, wait_for(a, levels_applied), "muted: video %.1f, audio %.1f", active_volume(a),
 		audio_volume(a, track))
-	app.editor_set_master_muted(a, false)
-	app.editor_set_master_volume(a, 100)
+	app.volume_set_muted(a, .Editor_Master, false)
+	app.volume_set_level(a, .Editor_Master, 100)
 	audio := a.montage.tracks[0]
 	testing.expect(t, a.montage.clip_volume == 0.8 && audio.volume == 0.5 && audio.clips[0].volume == 1,
 		"the master volume changed the montage's own levels")

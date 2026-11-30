@@ -94,7 +94,7 @@ editor_selection_fix :: proc(a: ^App) {
 
 // Catches the Editor up with montage edits made anywhere: the selection moves off what is gone, and after
 // an undo or a redo, which put another montage in place, the menu and the timeline's drags start over and
-// the preview reloads at the playhead.
+// the playhead stays inside it; the preview follows the revision on its own (editor_poll).
 editor_sync :: proc(a: ^App) {
 	e := &a.editor
 	if e.seen_revision == a.montage.revision {return}
@@ -104,7 +104,7 @@ editor_sync :: proc(a: ^App) {
 	e.seen_epoch = a.history.epoch
 	editor_menu_close(a)
 	editor_timeline_reset(a)
-	editor_seek(a, e.out_secs, true)
+	e.out_secs = min(e.out_secs, montage.total_out_secs(a.montage))
 }
 
 // How tall the timeline is in an Editor `height` pixels tall: as its rows need, within its shares.

@@ -26,18 +26,16 @@ EDITOR_AUDIO_VOLUME_STEP :: 0.5
 EDITOR_VOLUME_MAX :: 300
 // Playing from within this many seconds of the end starts again from the beginning (spec-montage 4.3).
 EDITOR_RESTART_SECS :: 0.15
-// How long after a frame step the playhead keeps following the video's position.
-EDITOR_STEP_SETTLE_MS :: 500
 // How many video players the preview keeps: the one playing and the next parts, each loaded, at its start
 // and paused ahead of its boundary. Two would do for parts longer than a load; the third covers very short
 // parts, whose successor must be prerolled while the part before them still plays.
 EDITOR_SLOTS :: 3
 // A player counts as at a position when it is this close to it, in seconds of its edit list.
 EDITOR_AT_TOLERANCE :: 0.03
-// The playing part hands over to the next one once it is this close to its end, in seconds of its footage:
-// about the last two 60 fps frames. Playing them out instead would wait on mpv's end-of-file handling,
-// which holds the picture for a moment.
-EDITOR_HANDOVER_SECS :: 0.035
+// The playing part hands over to the next one once it is within this many frames of its end, with half a
+// frame to spare for timestamps. Playing them out instead would wait on mpv's end-of-file handling, which
+// holds the picture for a moment.
+EDITOR_HANDOVER_FRAMES :: 2
 
 // A part's playable footage this poll: its edit list (no parts and no URL when its footage was pruned), in
 // the temp allocator.
@@ -83,14 +81,14 @@ Editor_Player :: struct {
 	// A scratch texture each player renders into once while it waits, off screen: a player's first render
 	// sets up its renderer, which takes a few hundred milliseconds and must not happen at a cut.
 	warm:                   Video_Target,
-	// The parts the slots were matched against last poll, to notice edits.
-	parts_hash:             u64,
+	// The montage revision the slots were matched against last poll, to notice edits.
+	seen_revision:          u64,
 	// Whether the user wants playback running; it survives loads, seeks and cuts.
 	want_play:              bool,
 	// A playhead drag is under way: playback position updates are ignored meanwhile.
 	scrubbing:              bool,
-	// When the last frame step was asked for; 0 when none is settling.
-	step_ms:                i64,
+	// A frame step is under way: the playhead follows the active player until it settles.
+	stepping:               bool,
 	// The audio tracks' players, keyed by track id; each is allocated on its own, as a player stays at one
 	// address.
 	audio:                  [dynamic]^Editor_Audio,
@@ -103,9 +101,10 @@ Editor_Audio :: struct {
 	track_id: u64,
 	player:   mpv.Player,
 	ok:       bool,
-	// The loaded file (owned) and when it was last re-seeked.
+	// The loaded file (owned), when it was last re-seeked and the volume last sent.
 	url:      string,
 	seek_ms:  i64,
+	volume:   f64,
 }
 
 editor_player_destroy :: proc(a: ^App) {
@@ -127,7 +126,6 @@ editor_device_lost :: proc(a: ^App) {
 	ep.has_active, ep.video_ok, ep.video_failed = false, false, false
 	video_target_lost(&ep.target)
 	video_target_lost(&ep.warm)
-	ep.parts_hash = 0
 }
 
 @(private = "file")
@@ -141,7 +139,7 @@ editor_slot_free :: proc(s: ^Editor_Slot) {
 
 editor_wants_frames :: proc(a: ^App) -> bool {
 	ep := &a.editor.player
-	busy := ep.want_play || ep.scrubbing || ep.step_ms != 0
+	busy := ep.want_play || ep.scrubbing || ep.stepping
 	for &s in ep.slots {
 		if s.ok && mpv.player_busy(&s.player) {busy = true}
 	}
@@ -155,56 +153,6 @@ editor_playing :: proc(a: ^App) -> bool {
 // A playhead drag starts or ends: while it lasts, playback does not move the playhead.
 editor_set_scrubbing :: proc(a: ^App, scrubbing: bool) {
 	a.editor.player.scrubbing = scrubbing
-}
-
-// The Editor's master volume: a monitoring level for the preview only. It scales what the video players and
-// the audio tracks' players play, never the montage's own volumes or the export.
-@(private = "file")
-editor_master_setting :: proc(a: ^App) -> Volume {
-	return {&a.config.editor_volume, &a.config.editor_muted}
-}
-
-editor_master_volume :: proc(a: ^App) -> int {
-	return volume_level(editor_master_setting(a))
-}
-
-editor_master_muted :: proc(a: ^App) -> bool {
-	return a.config.editor_muted
-}
-
-// Sets the master volume (clamped to 0-100); a level above 0 also unmutes. The players get it at once and the
-// config is saved shortly after the last change.
-editor_set_master_volume :: proc(a: ^App, volume: int) {
-	if volume_set_level(editor_master_setting(a), volume) {
-		editor_master_apply(a)
-		services_config_changed(a)
-	}
-}
-
-editor_set_master_muted :: proc(a: ^App, muted: bool) {
-	if volume_set_muted(editor_master_setting(a), muted) {
-		editor_master_apply(a)
-		services_config_changed(a)
-	}
-}
-
-editor_toggle_master_mute :: proc(a: ^App) {
-	editor_set_master_muted(a, !a.config.editor_muted)
-}
-
-// Hands a master volume change to every player now rather than at the next poll.
-@(private = "file")
-editor_master_apply :: proc(a: ^App) {
-	ep := &a.editor.player
-	if ep.video_ok {editor_player_apply(a)}
-	for au in ep.audio {
-		if !au.ok || au.url == "" {continue}
-		track, found := montage.find_track(a.montage, au.track_id)
-		if !found {continue}
-		if _, _, volume, _, held := editor_audio_hold(a, a.montage.tracks[track]); held {
-			mpv.player_set_volume(&au.player, volume)
-		}
-	}
 }
 
 // Takes the players' events, keeps the players in step with the montage and the buffer, moves the playhead
@@ -348,11 +296,15 @@ editor_step_frame :: proc(a: ^App, forward: bool) {
 	if !ep.video_ok || !ep.has_active {return}
 	editor_set_playing(a, false)
 	ep.scrubbing = false
-	ep.step_ms = a.now_ms
+	ep.stepping = true
 	s := &ep.slots[ep.active]
-	if s.player.state.loading {return}
+	// A step asked for while a load or a seek is on its way waits for it in mpv, from where that lands.
+	if mpv.player_busy(&s.player) {
+		mpv.player_step(&s.player, forward)
+		return
+	}
 	sources := editor_part_sources(a)
-	frame := 1.0 / 60
+	frame := mpv.player_frame_secs(&s.player)
 	if forward && (s.player.state.eof || buffer_parts_total(s.parts[:]) - s.player.state.time_pos < frame) {
 		next := editor_next_covered(sources, s.part)
 		if next < 0 {return}
@@ -472,14 +424,14 @@ editor_part_sources :: proc(a: ^App) -> []Editor_Source {
 
 // Releases players whose part changed under them (edited, reordered, its footage grew or was pruned). The
 // active part is reloaded at once after an edit, but when only its footage grew (the recording goes on)
-// during playback, not before it reaches the end of what it loaded, so playback does not stutter. After an
-// edit the part under the playhead is shown again.
+// during playback, not before it reaches the end of what it loaded, so playback does not stutter. After a
+// montage edit, an undo or a redo included, the part under the playhead is shown again; a player already
+// there is not sought again.
 @(private = "file")
 editor_player_sync_source :: proc(a: ^App, sources: []Editor_Source) {
 	ep := &a.editor.player
-	hash := editor_parts_hash(a.montage)
-	parts_changed := hash != ep.parts_hash
-	ep.parts_hash = hash
+	parts_changed := a.montage.revision != ep.seen_revision
+	ep.seen_revision = a.montage.revision
 	for &s, i in ep.slots {
 		if !s.ok || !s.held {continue}
 		if s.part < len(sources) && sources[s.part].url == s.url {continue}
@@ -521,10 +473,10 @@ editor_player_track :: proc(a: ^App, sources: []Editor_Source) {
 	s := &ep.slots[ep.active]
 	st := &s.player.state
 	ready := editor_slot_ready(s)
-	if ep.step_ms != 0 && !ep.want_play {
+	if ep.stepping && !ep.want_play {
 		// A frame step is under way: follow where it lands until it settles.
-		if a.now_ms - ep.step_ms > EDITOR_STEP_SETTLE_MS {
-			ep.step_ms = 0
+		if !mpv.player_settling(&s.player) {
+			ep.stepping = false
 		} else if ready {
 			e.out_secs = editor_slot_out(a, s, st.time_pos)
 		}
@@ -532,7 +484,8 @@ editor_player_track :: proc(a: ^App, sources: []Editor_Source) {
 	}
 	if !ep.want_play || ep.scrubbing || !ready || s.resume || s.part >= len(a.montage.parts) {return}
 	e.out_secs = editor_slot_out(a, s, st.time_pos)
-	if !st.eof && buffer_parts_total(s.parts[:]) - st.time_pos > EDITOR_HANDOVER_SECS {return}
+	handover := (EDITOR_HANDOVER_FRAMES + 0.5) * mpv.player_frame_secs(&s.player)
+	if !st.eof && buffer_parts_total(s.parts[:]) - st.time_pos > handover {return}
 	next := editor_next_covered(sources, s.part)
 	if next < 0 {
 		editor_set_playing(a, false)
@@ -715,8 +668,9 @@ editor_player_apply :: proc(a: ^App) {
 }
 
 // The factor the preview's volumes are multiplied by: 0 when muted.
+@(private = "file")
 editor_master_gain :: proc(a: ^App) -> f64 {
-	return volume_gain(editor_master_setting(a))
+	return volume_gain(volume_of(a, .Editor_Master))
 }
 
 // Whether the active player is really playing: wanted, loaded, not seeking, not waiting to resume.
@@ -757,8 +711,12 @@ editor_audio_sync :: proc(a: ^App) {
 			au.url = strings.clone(path)
 			mpv.player_load(p, au.url, file_secs)
 			au.seek_ms = 0
+			mpv.player_set_volume(p, volume)
+			au.volume = volume
+		} else if abs(au.volume - volume) > EDITOR_AUDIO_VOLUME_STEP {
+			mpv.player_set_volume(p, volume)
+			au.volume = volume
 		}
-		if abs(p.sent.volume - volume) > EDITOR_AUDIO_VOLUME_STEP {mpv.player_set_volume(p, volume)}
 		mpv.player_set_pause(p, !(play && running))
 		if !p.state.loaded || mpv.player_busy(p) {continue}
 		drifted := abs(p.state.time_pos - file_secs) > EDITOR_AUDIO_DRIFT
@@ -831,23 +789,4 @@ editor_audio_free :: proc(au: ^Editor_Audio) {
 	if au.ok {mpv.player_destroy(&au.player)}
 	delete(au.url)
 	free(au)
-}
-
-// A hash of everything about the parts that the players and the output mapping depend on, in order.
-@(private = "file")
-editor_parts_hash :: proc(m: montage.Montage) -> u64 {
-	h := u64(14695981039346656037)
-	mix :: proc(h: ^u64, v: u64) {
-		for i in 0 ..< 8 {
-			h^ = (h^ ~ ((v >> (u64(i) * 8)) & 0xff)) * 1099511628211
-		}
-	}
-	mix(&h, u64(len(m.parts)))
-	for part in m.parts {
-		mix(&h, part.id)
-		mix(&h, u64(part.start_ms))
-		mix(&h, u64(part.end_ms))
-		mix(&h, transmute(u64)montage.part_speed(part))
-	}
-	return h
 }

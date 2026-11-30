@@ -49,51 +49,61 @@ volume_names :: proc(of: Volume_Of) -> Volume_Names {
 	return names[of]
 }
 
-@(private = "file")
-volume_level_of :: proc(a: ^App, of: Volume_Of) -> int {
+// The config's level and mute flag the volume `of` keeps, so they last across runs. The Editor's master is a
+// monitoring level for the preview only: it scales what its players play, never the montage's own volumes or
+// the export.
+volume_of :: proc(a: ^App, of: Volume_Of) -> Volume {
 	switch of {
 	case .Viewer:
-		return viewer_volume(a)
+		return {&a.config.buffer_volume, &a.config.buffer_muted}
 	case .Editor_Master:
-		return editor_master_volume(a)
+		return {&a.config.editor_volume, &a.config.editor_muted}
 	}
-	return 0
+	return {}
+}
+
+/*
+Sets the level of `of`, clamped to 0-100; a level above 0 also unmutes. The players take it on their next
+poll and the config is saved shortly after the last change. In fullscreen the dock, which holds the viewer's
+control, comes out briefly to show its level, also when it is already at the end it was pushed towards.
+*/
+volume_set_level :: proc(a: ^App, of: Volume_Of, level: int) {
+	if of == .Viewer {fullscreen_flash(a, .Bottom)}
+	v := volume_of(a, of)
+	clamped := clamp(level, 0, 100)
+	if clamped == v.level^ && !(clamped > 0 && v.muted^) {return}
+	v.level^ = clamped
+	if clamped > 0 {v.muted^ = false}
+	services_config_changed(a)
+}
+
+// Mutes or unmutes `of`, as volume_set_level sets its level.
+volume_set_muted :: proc(a: ^App, of: Volume_Of, muted: bool) {
+	if of == .Viewer {fullscreen_flash(a, .Bottom)}
+	v := volume_of(a, of)
+	if v.muted^ == muted {return}
+	v.muted^ = muted
+	services_config_changed(a)
+}
+
+@(private = "file")
+volume_level_of :: proc(a: ^App, of: Volume_Of) -> int {
+	return volume_level(volume_of(a, of))
 }
 
 @(private = "file")
 volume_muted_of :: proc(a: ^App, of: Volume_Of) -> bool {
-	switch of {
-	case .Viewer:
-		return viewer_muted(a)
-	case .Editor_Master:
-		return editor_master_muted(a)
-	}
-	return false
-}
-
-@(private = "file")
-volume_set_of :: proc(a: ^App, of: Volume_Of, level: int) {
-	switch of {
-	case .Viewer:
-		viewer_set_volume(a, level)
-	case .Editor_Master:
-		editor_set_master_volume(a, level)
-	}
+	return volume_of(a, of).muted^
 }
 
 @(private = "file")
 volume_toggle_mute_of :: proc(a: ^App, of: Volume_Of) {
-	switch of {
-	case .Viewer:
-		viewer_toggle_mute(a)
-	case .Editor_Master:
-		editor_toggle_master_mute(a)
-	}
+	volume_set_muted(a, of, !volume_muted_of(a, of))
 }
 
 // Moves the volume `steps` VOLUME_STEPs.
 volume_nudge :: proc(a: ^App, of: Volume_Of, steps: int) {
-	volume_set_of(a, of, volume_level_of(a, of) + steps * VOLUME_STEP)
+	volume_set_level(a, of, volume_level_of(a, of) + steps * VOLUME_STEP)
 }
 
 // The room the inline slider takes beside the speaker.
@@ -167,7 +177,7 @@ volume_glyph :: proc(a: ^App, of: Volume_Of) -> Glyph {
 @(private = "file")
 volume_slider :: proc(a: ^App, of: Volume_Of, id: Id, r: Rect) {
 	value := f64(volume_level_of(a, of))
-	if slider(a, id, r, &value, 0, 100, 1) {volume_set_of(a, of, int(math.round(value)))}
+	if slider(a, id, r, &value, 0, 100, 1) {volume_set_level(a, of, int(math.round(value)))}
 	tooltip_set(a, id, r, fmt.tprintf("%s %d%%", volume_names(of).name, volume_level_of(a, of)))
 	volume_wheel(a, of, r)
 }

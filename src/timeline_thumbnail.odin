@@ -76,8 +76,9 @@ thumbnail_destroy :: proc(a: ^App) {
 // EDL does not cover it, else a keyframe seek for a new time and an exact one once it rests, each once the
 // last is shown and, into another segment, once the segment switch interval has passed. A time less than
 // half a track pixel from the last one asked for is the same time: the recording growing moves the time under
-// a resting pointer a little every frame. Once mpv shows the time asked for, its picture is asked for, and a
-// new picture is drawn.
+// a resting pointer a little every frame. A time that far past the end of the loaded EDL, which the live
+// segment grew into, loads again once the segment switch interval has passed. Once mpv shows the time asked
+// for, its picture is asked for, and a new picture is drawn.
 thumbnail_poll :: proc(a: ^App) {
 	t := &a.thumbnail
 	if t.player_ready {
@@ -113,7 +114,9 @@ thumbnail_poll :: proc(a: ^App) {
 	}
 	secs, inside := buffer_parts_secs(t.parts[:], hover.ms)
 	same := buffer_parts_equal(t.parts[:], desired)
-	if !t.loaded || (!inside && !same) {
+	loaded_end_ms := buffer_parts_ms(t.parts[:], buffer_parts_total(t.parts[:]))
+	grown := hover.ms - loaded_end_ms > hover.slack_ms && a.now_ms - t.switched_ms >= THUMBNAIL_SEGMENT_SWITCH_MS
+	if !t.loaded || (!inside && !same) || grown {
 		if !(t.load_failed && same) {
 			thumbnail_load(a, desired, hover.ms)
 		}
@@ -132,7 +135,9 @@ thumbnail_poll :: proc(a: ^App) {
 }
 
 // thumbnail_render makes the player's newest picture an image, between frames on the UI thread; after an
-// eviction or a device loss it is made again. Until the first picture arrives there is none.
+// eviction or a device loss it is made again. Until the first picture arrives there is none. An upload
+// blanks the picture the viewer drew before it (see app_frame), also in an earlier frame while the viewer
+// waits paused on one picture, so the viewer draws it again.
 thumbnail_render :: proc(a: ^App) {
 	t := &a.thumbnail
 	picture := &t.player.picture
@@ -142,6 +147,7 @@ thumbnail_render :: proc(a: ^App) {
 	key := THUMBNAIL_IMAGE_KEY + picture.serial
 	if !render.image_known(a.device, key) {
 		render.image_upload(a.device, key, picture.width, picture.height, picture.pixels[:])
+		viewer_redraw(a)
 	}
 }
 

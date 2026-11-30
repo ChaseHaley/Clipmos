@@ -14,9 +14,7 @@ END_MARGIN_MS :: 1000
 // handles its own keys while it draws. A disabled action leaves its keys alone.
 shortcuts_frame :: proc(a: ^App) {
 	if a.mode != .Buffer || text_focused(a) || modal_open(a) {
-		// A held frame key or Space stops once the keys go elsewhere.
-		viewer_frame_key(a, 0, 0)
-		_ = viewer_space_key(a, false, false)
+		// Handed no keys, a held frame key or Space stops (viewer_holds_update).
 		return
 	}
 	// An open popup has Escape (popup_begin).
@@ -37,27 +35,26 @@ shortcuts_frame :: proc(a: ^App) {
 			}
 		}
 	}
-	// Space toggles play on release, or plays at 2x while held.
-	if viewer_space_key(a, key_pressed(a, .Space), key_held(a, .Space)) {
-		buffer_action_run(a, .Play_Pause)
-	}
 	if key_pressed(a, .Arrow_Left, {.Shift}) {buffer_seek_by(a, -SEEK_FINE_MS)}
 	if key_pressed(a, .Arrow_Right, {.Shift}) {buffer_seek_by(a, SEEK_FINE_MS)}
 	// Ctrl+Left and Ctrl+Right, or H and L, jump to the previous and next event.
 	if key_pressed(a, .Arrow_Left, {.Control}) || key_pressed(a, .H) {shortcuts_jump_event(a, -1)}
 	if key_pressed(a, .Arrow_Right, {.Control}) || key_pressed(a, .L) {shortcuts_jump_event(a, 1)}
-	// `,` `.` and `<` `>` (Shift on the same keys) step one frame; held, they play backward or forward slowly.
-	pressed := 0
-	if key_pressed(a, .Comma) || key_pressed(a, .Comma, {.Shift}) {pressed = -1}
-	if key_pressed(a, .Period) || key_pressed(a, .Period, {.Shift}) {pressed = 1}
-	held := 0
-	if key_held(a, .Comma) {held = -1}
-	if key_held(a, .Period) {held = 1}
-	viewer_frame_key(a, pressed, held)
 	if first_ms, last_ms, ok := timeline.track_span(a.track); ok {
 		if key_pressed(a, .Home) {viewer_seek_ms(a, first_ms)}
 		if key_pressed(a, .End) {viewer_seek_ms(a, max(first_ms, last_ms - END_MARGIN_MS))}
 	}
+	// Space toggles play on release, or plays at 2x while held. `,` `.` and `<` `>` (Shift on the same keys)
+	// step one frame; held, they play backward or forward slowly.
+	keys := Viewer_Hold_Keys {
+		space_pressed = key_pressed(a, .Space),
+		space_held    = key_held(a, .Space),
+	}
+	if key_pressed(a, .Comma) || key_pressed(a, .Comma, {.Shift}) {keys.frame_pressed = -1}
+	if key_pressed(a, .Period) || key_pressed(a, .Period, {.Shift}) {keys.frame_pressed = 1}
+	if key_held(a, .Comma) {keys.frame_held = -1}
+	if key_held(a, .Period) {keys.frame_held = 1}
+	viewer_set_hold_keys(a, keys)
 }
 
 // The events the jump keys stop at and the ribbon names, oldest first: the ones on the timeline in the
