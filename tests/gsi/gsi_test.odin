@@ -321,6 +321,10 @@ round_end_says_won_or_lost :: proc(t: ^testing.T) {
 	_ = start_round(t, &d, P2)
 	lost, _ := strings.replace_all(P4, `"win_team":"CT"`, `"win_team":"T"`, context.temp_allocator)
 	got := feed(t, &d, lost, 70_000)
+	defer {
+		for &e in got {events.event_destroy(&e)}
+		delete(got)
+	}
 	if testing.expect(t, len(got) > 0) {
 		testing.expect_value(t, got[0].kind, events.Kind.Round_End)
 		testing.expect_value(t, got[0].label, events.ROUND_LOST_LABEL)
