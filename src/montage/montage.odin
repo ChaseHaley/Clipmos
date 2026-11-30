@@ -9,7 +9,6 @@ package montage
 
 import "core:strings"
 
-// An audio library file an audio clip plays.
 Audio_Source :: struct {
 	// Absolute path of the file in the audio library.
 	path:       string,
@@ -38,20 +37,18 @@ Part :: struct {
 // and allocated with the allocator given to montage_init, which the parts array also carries.
 Montage :: struct {
 	parts:       [dynamic]Part,
-	// The id the next new part, audio clip or track gets.
 	next_id:     u64,
 	title:       string,
 	// The Clip Audio track's volume, 0..CLIP_VOLUME_MAX, and its mute, which silences every part.
 	clip_volume: f64,
 	clip_muted:  bool,
-	// The audio tracks, top to bottom.
+	// Top to bottom.
 	tracks:      [dynamic]Audio_Track,
 	// Moves on with every edit that changes something, and never back, so saving and the undo history can
 	// tell a real edit from a no-op by comparing it with the revision they last saw.
 	revision:    u64,
 }
 
-// Which end of a part or audio clip a trim moves.
 Edge :: enum {
 	Start,
 	End,
@@ -76,8 +73,7 @@ PART_VOLUME_MAX :: 2.0
 // set_volume and set_muted take it.
 CLIP_AUDIO_ID :: max(u64)
 
-// Sets up an empty montage with the defaults. Every string the montage later holds is allocated with
-// allocator.
+// Every string the montage later holds is allocated with allocator.
 montage_init :: proc(m: ^Montage, allocator := context.allocator) {
 	m^ = Montage {
 		parts       = make([dynamic]Part, allocator),
@@ -88,7 +84,7 @@ montage_init :: proc(m: ^Montage, allocator := context.allocator) {
 	}
 }
 
-// Frees everything the montage owns and leaves it zeroed.
+// Leaves the montage zeroed.
 montage_destroy :: proc(m: ^Montage) {
 	allocator := m.parts.allocator
 	for &part in m.parts {
@@ -159,7 +155,6 @@ add_part :: proc(m: ^Montage, start_ms, end_ms: i64, label: string) -> u64 {
 	return part.id
 }
 
-// Removes the part with the given id; false when there is none.
 remove_part :: proc(m: ^Montage, id: u64) -> bool {
 	index, ok := find_part(m^, id)
 	if !ok {
@@ -226,7 +221,7 @@ duplicate_part :: proc(m: ^Montage, id: u64) -> u64 {
 	return duplicate.id
 }
 
-// Sets a part's speed, clamped to [SPEED_MIN, SPEED_MAX]. A value that is not a number is ignored.
+// A value that is not a number is ignored.
 set_speed :: proc(m: ^Montage, id: u64, speed: f64) {
 	index, ok := find_part(m^, id)
 	if !ok || speed != speed {
@@ -284,7 +279,7 @@ set_volume :: proc(m: ^Montage, id: u64, volume: f64) {
 	}
 }
 
-// Replaces a part's label with a copy of label.
+// The label is copied.
 set_label :: proc(m: ^Montage, id: u64, label: string) {
 	index, ok := find_part(m^, id)
 	if !ok || m.parts[index].label == label {
@@ -358,7 +353,7 @@ trim :: proc(m: ^Montage, id: u64, edge: Edge, delta_ms: i64, min_ms, max_ms: i6
 	return true
 }
 
-// Replaces the title with a copy of title.
+// The title is copied.
 set_title :: proc(m: ^Montage, title: string) {
 	if m.title == title {
 		return

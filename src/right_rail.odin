@@ -29,14 +29,12 @@ RIGHT_RAIL_FOOTER_CONTROL :: 28
 // The filter chip count: "All", then one per event category (EVENT_CATEGORY_LABELS).
 RIGHT_RAIL_CHIPS :: len(events.Category) + 1
 
-// Which list the lower half of the right rail shows.
 Right_Rail_Tab :: enum {
 	Events,
 	Clips,
 }
 
-// The right rail's state across frames: the lower half's tab, each list's scroll and the tab underline's
-// slide (0 = Events, 1 = Clips).
+// The tab underline's slide runs from 0 (Events) to 1 (Clips).
 Right_Rail :: struct {
 	tab:            Right_Rail_Tab,
 	montage_scroll: Scroll,
@@ -45,7 +43,6 @@ Right_Rail :: struct {
 	tab_slide:      ui.Motion,
 }
 
-// Shows the saved clips in the lower half, as after an export.
 right_rail_show_clips :: proc(a: ^App) {
 	a.right_rail.tab = .Clips
 }
@@ -74,7 +71,6 @@ Right_Rail_Move :: struct {
 	delta: int,
 }
 
-// The Editor Clips queue in `r`: its head with Clear, then the cards.
 right_rail_montage :: proc(a: ^App, r: Rect) {
 	pal := palette(a)
 	area := r
@@ -98,7 +94,6 @@ right_rail_montage :: proc(a: ^App, r: Rect) {
 	text(a, inner, fmt.tprintf("Editor Clips (%d)", count), .Caption, pal.muted)
 }
 
-// Draws the scrolling queue of Editor clips, or the empty-state text.
 @(private = "file")
 right_rail_queue :: proc(a: ^App, body: Rect) {
 	pal := palette(a)
@@ -143,7 +138,6 @@ right_rail_queue :: proc(a: ^App, body: Rect) {
 		fill(a, card, pal.card, radius)
 		stroke(a, card, pal.border, radius)
 
-		// Row 1: "<i>. <label>", the output length, move up/down and remove.
 		row := Rect{card.x + pad_x, card.y + pad_y, card.width - 2 * pad_x, row_h}
 		trash := cut_right(&row, row_h)
 		down := cut_right(&row, row_h)
@@ -166,7 +160,7 @@ right_rail_queue :: proc(a: ^App, body: Rect) {
 			edit = Right_Rail_Remove{part.id}
 		}
 
-		// Row 2, only for parts whose footage left the buffer: preview and export skip them.
+		// Only for parts whose footage left the buffer: preview and export skip them.
 		if !covered {
 			warning := FOOTAGE_PRUNED
 			warning_y := card.y + pad_y + row_h + row_gap
@@ -185,7 +179,6 @@ right_rail_queue :: proc(a: ^App, body: Rect) {
 	}
 }
 
-// Draws the Events / Clips half: tabs, the filter chips (Events only), the list and the shared footer.
 right_rail_lists :: proc(a: ^App, r: Rect) {
 	pal := palette(a)
 	area := r
@@ -257,8 +250,6 @@ right_rail_lists :: proc(a: ^App, r: Rect) {
 	}
 }
 
-// Lays the filter chips (All, then each category) out left to right inside the bar at the top of area,
-// wrapping to a new line when a chip does not fit, and returns the bar's height.
 @(private = "file")
 right_rail_filter_layout :: proc(a: ^App, area: Rect, rects: ^[RIGHT_RAIL_CHIPS]Rect) -> f32 {
 	side := dp(a, RIGHT_RAIL_FILTER_SIDE)
@@ -282,14 +273,13 @@ right_rail_filter_layout :: proc(a: ^App, area: Rect, rects: ^[RIGHT_RAIL_CHIPS]
 	return y + chip_h + dp(a, RIGHT_RAIL_FILTER_BOTTOM) - area.y
 }
 
-// The height of one Events / Clips row: a title line over a sub line, at least the badge tall.
 @(private = "file")
 right_rail_row_height :: proc(a: ^App) -> f32 {
 	lines := dp(a, RAIL_LINE_BODY) + dp(a, RAIL_LINE_SMALL)
 	return 2 * dp(a, RIGHT_RAIL_LIST_PAD_Y) + max(lines, dp(a, RIGHT_RAIL_BADGE))
 }
 
-// Draws the scoped events oldest first. A list scrolled to its bottom stays there as events arrive.
+// A list scrolled to its bottom stays there as events arrive.
 @(private = "file")
 right_rail_events :: proc(a: ^App, body: Rect, scoped: []events.Event) {
 	pal := palette(a)
@@ -329,7 +319,7 @@ right_rail_events :: proc(a: ^App, body: Rect, scoped: []events.Event) {
 	scroll_end(a, scroll_id, scroll, body, content)
 }
 
-// Draws the saved clips in the order services keep them (newest first); a click previews the clip.
+// A click previews the clip.
 @(private = "file")
 right_rail_clips :: proc(a: ^App, body: Rect) {
 	pal := palette(a)
@@ -367,8 +357,6 @@ right_rail_clips :: proc(a: ^App, body: Rect) {
 	scroll_end(a, scroll_id, scroll, body, content)
 }
 
-// Draws one list row: a 23 DIP glyph badge (tinted when badge is set, glowing when glows), the title and the
-// muted sub line. Returns whether the row was clicked.
 @(private = "file")
 right_rail_row :: proc(
 	a: ^App,

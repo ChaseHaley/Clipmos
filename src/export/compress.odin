@@ -17,8 +17,7 @@ Compression :: enum {
 // The largest video Discord plays in the chat rather than only offering it as a download, in bytes.
 DISCORD_BYTES :: 50_000_000
 
-// What a Compression is called, what it does in a few words, and what it re-encodes at; a zero setting
-// changes nothing.
+// A zero setting changes nothing.
 @(private)
 Compression_Preset :: struct {
 	label:       string,
@@ -60,12 +59,10 @@ compressions := [Compression]Compression_Preset {
 	.Discord = {label = "Discord", hint = "Best quality under 50 MB", limit_bytes = DISCORD_BYTES},
 }
 
-// What `c` is called.
 compression_label :: proc(c: Compression) -> string {
 	return compressions[c].label
 }
 
-// What `c` does, in a few words.
 compression_hint :: proc(c: Compression) -> string {
 	return compressions[c].hint
 }

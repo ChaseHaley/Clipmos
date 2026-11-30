@@ -15,7 +15,6 @@ YTDLP_SUMS_URL :: "https://github.com/yt-dlp/yt-dlp/releases/latest/download/SHA
 // The file yt-dlp is installed as, and the name SHA2-256SUMS lists it under.
 YTDLP_FILE :: "yt-dlp.exe"
 
-// Where the yt-dlp that a YouTube import would run comes from.
 Ytdlp_Location :: enum {
 	// Neither beside clipmos.exe, nor in the tools folder, nor on PATH.
 	Missing,
@@ -25,7 +24,7 @@ Ytdlp_Location :: enum {
 	Other,
 }
 
-// How long one download, or one self-update, may take before it is stopped.
+// Applies to one download and to one self-update alike.
 @(private)
 YTDLP_TIMEOUT :: 10 * time.Minute
 
@@ -162,7 +161,6 @@ sha256sums_lookup :: proc(text, name: string) -> (digest: string, ok: bool) {
 	return "", false
 }
 
-// Whether s is a SHA-256 digest written as 64 hex digits of either case.
 @(private)
 is_sha256_hex :: proc(s: string) -> bool {
 	if len(s) != 64 {return false}

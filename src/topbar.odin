@@ -21,7 +21,6 @@ TOPBAR_WIN_BTN_GAP :: 2
 TOPBAR_CONTROL :: 26
 TOPBAR_BRAND_ICON :: 16
 TOPBAR_BRAND_GAP :: 6
-// The brand button's padding around the icon and name.
 TOPBAR_BRAND_INSET :: 6
 // The GSI pill shows ok only while packets keep arriving (spec-buffer-ui 10.6).
 TOPBAR_GSI_FRESH_MS :: 30_000
@@ -236,7 +235,6 @@ topbar_draw :: proc(a: ^App, r: Rect) {
 	}
 }
 
-// Draws the compact 4th floating capsule holding Minimize, Maximize/Restore, and Close.
 @(private = "file")
 topbar_window_controls :: proc(a: ^App, pill: Rect, y, h, pad, btn_w, btn_gap: f32) {
 	pal := palette(a)
@@ -273,7 +271,6 @@ topbar_window_controls :: proc(a: ^App, pill: Rect, y, h, pad, btn_w, btn_gap: f
 	}
 }
 
-// Draws crisp vector window-control glyphs (Minimize, Maximize/Restore, Close) centred in `r`.
 @(private = "file")
 topbar_caption_glyph :: proc(
 	a: ^App,
@@ -307,7 +304,7 @@ topbar_caption_glyph :: proc(
 	}
 }
 
-// Draws the app icon in `r`, from the size that fits its pixel width, uploaded the first time it shows.
+// Uploaded the first time it shows.
 @(private = "file")
 topbar_icon_draw :: proc(a: ^App, r: Rect) {
 	tb := &a.topbar
@@ -359,6 +356,6 @@ topbar_menu_draw :: proc(a: ^App) {
 	}
 }
 
-// The brand menu's narrowest width, in DIPs.
+// In DIPs.
 @(private = "file")
 TOPBAR_MENU_MIN_WIDTH :: 120

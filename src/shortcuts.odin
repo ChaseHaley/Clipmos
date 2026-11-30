@@ -38,7 +38,6 @@ shortcuts_frame :: proc(a: ^App) {
 	}
 	if shortcut_pressed(a, .Arrow_Left, {.Shift}) {buffer_seek_by(a, -SEEK_FINE_MS)}
 	if shortcut_pressed(a, .Arrow_Right, {.Shift}) {buffer_seek_by(a, SEEK_FINE_MS)}
-	// Ctrl+Left and Ctrl+Right, or H and L, jump to the previous and next event.
 	if shortcut_pressed(a, .Arrow_Left, {.Control}) || shortcut_pressed(a, .H) {shortcuts_jump_event(a, -1)}
 	if shortcut_pressed(a, .Arrow_Right, {.Control}) || shortcut_pressed(a, .L) {shortcuts_jump_event(a, 1)}
 	if first_ms, last_ms, ok := timeline.track_span(a.track); ok {
@@ -58,8 +57,7 @@ shortcuts_frame :: proc(a: ^App) {
 	viewer_set_hold_keys(a, keys)
 }
 
-// Takes a shortcut's key press (key_pressed). The views drew before the shortcuts ran, so a taken press asks
-// for another frame to show what it did.
+// The views drew before the shortcuts ran, so a taken press asks for another frame to show what it did.
 @(private = "file")
 shortcut_pressed :: proc(a: ^App, key: input.Key, modifiers: input.Modifiers = {}) -> bool {
 	if !key_pressed(a, key, modifiers) {return false}

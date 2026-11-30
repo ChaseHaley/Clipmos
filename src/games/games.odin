@@ -1,6 +1,6 @@
 // The watched games list as the Settings panel edits it: the comma-separated text of the Watched Game
 // Executables field, the running apps worth offering for it and the common games offered before they run.
-// Pure text work; listing the running apps is clipmos:process's. Imported as `import "clipmos:games"`.
+// Pure text work; listing the running apps is clipmos:process's.
 package games
 
 import "base:runtime"
@@ -56,10 +56,8 @@ IGNORED :: [?]string {
 }
 
 /*
-The running executables worth offering for the watched games: `running` without Clipmos, the Windows
-helpers in IGNORED, the names in `ignored` (OBS's, in the app), empty names and the games `watched_text`
-already lists, with case-insensitive duplicates dropped (the first spelling stays), sorted ignoring case. The
-names are borrowed from `running`; the slice is allocated with `allocator`.
+`ignored` holds names to leave out besides IGNORED (OBS's, in the app). Of case-insensitive duplicates the
+first spelling stays. The names are borrowed from `running`; the slice is allocated with `allocator`.
 */
 @(require_results)
 running_choices :: proc(
@@ -98,7 +96,6 @@ preset_choices :: proc(watched_text: string, allocator: runtime.Allocator) -> []
 	return list[:]
 }
 
-// Whether the comma-separated `watched_text` lists `exe`, ignoring case and the spaces around each entry.
 is_watched :: proc(watched_text, exe: string) -> bool {
 	wanted := strings.trim_space(exe)
 	rest := watched_text
@@ -108,7 +105,6 @@ is_watched :: proc(watched_text, exe: string) -> bool {
 	return false
 }
 
-// Whether the watched games list names `exe`, ignoring case.
 watches :: proc(watched: []string, exe: string) -> bool {
 	for name in watched {
 		if strings.equal_fold(name, exe) {return true}
@@ -116,14 +112,13 @@ watches :: proc(watched: []string, exe: string) -> bool {
 	return false
 }
 
-// The watched games as the field shows them: the names joined by ", ", allocated with `allocator`.
+// Allocated with `allocator`.
 @(require_results)
 watched_format :: proc(watched: []string, allocator: runtime.Allocator) -> string {
 	return strings.join(watched, ", ", allocator)
 }
 
-// The names the comma-separated `watched_text` lists, trimmed, empty ones dropped. The names are borrowed
-// from `watched_text`; the slice is allocated with `allocator`.
+// The names are borrowed from `watched_text`; the slice is allocated with `allocator`.
 @(require_results)
 watched_parse :: proc(watched_text: string, allocator: runtime.Allocator) -> []string {
 	list := make([dynamic]string, allocator)
@@ -135,9 +130,8 @@ watched_parse :: proc(watched_text: string, allocator: runtime.Allocator) -> []s
 }
 
 /*
-The watched games text with `exe` added after a ", ": spaces and stray commas at the end of `text` go first,
-and empty text becomes `exe` alone. Text that already lists `exe` (ignoring case and spaces) comes back as
-it was. The result is allocated with `allocator`.
+Text that already lists `exe` (ignoring case and spaces) comes back as it was. The result is allocated with
+`allocator`.
 */
 @(require_results)
 watched_append :: proc(text, exe: string, allocator: runtime.Allocator) -> string {

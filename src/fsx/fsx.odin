@@ -7,7 +7,6 @@ import "core:strings"
 import w "core:sys/windows"
 import "core:time"
 
-// How many times write_atomic tries to replace the target before giving up.
 @(private = "file")
 REPLACE_ATTEMPTS :: 10
 

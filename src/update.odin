@@ -13,11 +13,9 @@ over the running Clipmos, which keeps running its old files; once it reports a n
 asks to restart into it. A build that is not installed has no update.ps1 beside it and does not update.
 */
 App_Update :: struct {
-	// The updater while it runs; nil otherwise.
 	run: ^platform.Program_Run,
 	// The updater's log, owned, whose last line is the message it leaves for the user.
 	log: string,
-	// The question that asks to restart into an installed build.
 	restart: Confirm_Id,
 }
 
@@ -35,7 +33,7 @@ UPDATE_SCRIPT :: "update.ps1"
 @(private = "file")
 UPDATE_LOG :: "update.log"
 
-// Starts the updater beside the executable, unless one runs already; its result comes to update_poll.
+// Its result comes to update_poll.
 update_start :: proc(a: ^App) {
 	u := &a.update
 	if u.run != nil {
@@ -81,7 +79,6 @@ update_start :: proc(a: ^App) {
 	notify(a, .Info, "Updating Clipmos…")
 }
 
-// Whether the updater runs, so the menu can say so.
 update_running :: proc(a: ^App) -> bool {
 	return a.update.run != nil
 }
@@ -115,7 +112,7 @@ update_poll :: proc(a: ^App) {
 	}
 }
 
-// Stops waiting on a running updater, which finishes on its own, and frees the log path.
+// The updater finishes on its own; this only stops waiting on it.
 update_destroy :: proc(a: ^App) {
 	u := &a.update
 	if u.run != nil {platform.program_run_destroy(u.run)}
@@ -123,7 +120,7 @@ update_destroy :: proc(a: ^App) {
 	u^ = {}
 }
 
-// The last line the updater wrote to its log; temporary.
+// Allocated with the temp allocator.
 @(private = "file")
 update_message :: proc(log_path: string) -> string {
 	data, err := os.read_entire_file(log_path, context.temp_allocator)
