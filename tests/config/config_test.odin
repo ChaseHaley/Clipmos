@@ -625,10 +625,11 @@ test_appearance_styles_and_legacy_glassy :: proc(t: ^testing.T) {
 	cases := []Case {
 		{"adaptive", .Adaptive},
 		{"ambient", .Ambient},
-		{"mica", .Mica},
+		{"desktop", .Desktop},
 		{"opaque", .Opaque},
-		// Legacy config.json from before the 4-style split.
+		// Legacy config.json names from earlier revisions.
 		{"glassy", .Ambient},
+		{"mica", .Desktop},
 		// Unknown style falls back to the default.
 		{"frosted", .Ambient},
 	}

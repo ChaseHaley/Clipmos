@@ -312,12 +312,10 @@ settings_form :: proc(a: ^App, r: Rect, submit: ^bool) {
 	settings_style_field(a, settings_row(&f, field_h))
 	if s.draft.appearance_style != .Opaque {
 		settings_accent_field(a, settings_row(&f, field_h))
-		if s.draft.appearance_style == .Ambient || s.draft.appearance_style == .Adaptive {
-			row = settings_row(&f, field_h)
-			settings_slider(a, "settings.ambient_brightness", row, "Ambient glow brightness", .Ambient_Brightness)
-			row = settings_row(&f, field_h)
-			settings_slider(a, "settings.ambient_softness", row, "Ambient glow softness", .Ambient_Softness)
-		}
+		row = settings_row(&f, field_h)
+		settings_slider(a, "settings.ambient_brightness", row, "Backdrop brightness", .Ambient_Brightness)
+		row = settings_row(&f, field_h)
+		settings_slider(a, "settings.ambient_softness", row, "Backdrop softness", .Ambient_Softness)
 		row = settings_row(&f, field_h)
 		settings_slider(a, "settings.glass_frost", row, "Glass frost", .Glass_Frost)
 		reset_row := settings_row(&f, dp(a, SETTINGS_CONTROL_H))
@@ -429,15 +427,15 @@ settings_quality_field :: proc(a: ^App, r: Rect) {
 SETTINGS_STYLE_LABELS := [config.Appearance_Style]string {
 	.Adaptive = "Adaptive",
 	.Ambient  = "Ambient",
-	.Mica     = "Mica",
+	.Desktop  = "Desktop",
 	.Opaque   = "Opaque",
 }
 @(private = "file")
 SETTINGS_STYLE_TIPS := [config.Appearance_Style]string {
-	.Adaptive = "Desktop wallpaper glass while idle or paused, video glow while playing.",
+	.Adaptive = "Frosted desktop wallpaper while idle or paused, video glow while playing.",
 	.Ambient  = "Frosted glass over the video's ambient glow.",
-	.Mica     = "Frosted glass over your desktop wallpaper (Windows 11 Mica).",
-	.Opaque   = "Solid panels without transparency or ambient glow.",
+	.Desktop  = "Frosted glass over your desktop wallpaper.",
+	.Opaque   = "Solid panels without transparency or backdrop.",
 }
 
 @(private = "file")

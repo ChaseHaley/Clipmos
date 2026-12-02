@@ -316,15 +316,14 @@ event_filter_survives_restart :: proc(t: ^testing.T) {
 	})
 }
 
-// Each appearance style updates the window's requested DWM backdrop and reveals only the sliders that apply
-// to it; cancelling restores the saved style and backdrop.
+// Each appearance style updates the active appearance flags and reveals the glass sliders for all three
+// glassy styles while hiding them in Opaque; saving persists the chosen style.
 @(test)
-appearance_styles_sync_window_backdrop :: proc(t: ^testing.T) {
+appearance_styles_switch_and_save :: proc(t: ^testing.T) {
 	harness.run(t, proc(t: ^testing.T, h: ^harness.Rig) {
 		if !harness.start(h) {return}
 		a := h.app
 		testing.expect_value(t, a.config.appearance_style, config.Appearance_Style.Ambient)
-		testing.expect_value(t, platform.window_backdrop(&a.desktop, a.window), platform.Window_Backdrop.None)
 
 		if !harness.click_control(h, "topbar.settings") {return}
 		panel, ok := harness.control(h, "settings.panel")
@@ -334,51 +333,41 @@ appearance_styles_sync_window_backdrop :: proc(t: ^testing.T) {
 		harness.pump(h, 4)
 
 		Case :: struct {
-			style:    config.Appearance_Style,
-			backdrop: platform.Window_Backdrop,
-			ambient:  bool,
-			frost:    bool,
+			style:     config.Appearance_Style,
+			wallpaper: bool,
+			ambient:   bool,
+			sliders:   bool,
 		}
 		cases := [?]Case {
-			{.Mica, .Mica_Alt, false, true},
-			{.Adaptive, .Mica_Alt, true, true},
-			{.Opaque, .None, false, false},
-			{.Ambient, .None, true, true},
+			{.Desktop, true, false, true},
+			{.Adaptive, true, true, true},
+			{.Opaque, false, false, false},
+			{.Ambient, false, true, true},
 		}
 		for tc in cases {
 			if !harness.click_control(h, "settings.style", int(tc.style)) {return}
 			harness.pump(h, 3)
 			testing.expect_value(t, a.settings.draft.appearance_style, tc.style)
-			testing.expect_value(t, platform.window_backdrop(&a.desktop, a.window), tc.backdrop)
-			_, has_ambient := harness.control(h, "settings.ambient_brightness")
+			look := app.appearance(a)
+			testing.expect_value(t, look.uses_wallpaper, tc.wallpaper)
+			testing.expect_value(t, look.uses_ambient, tc.ambient)
+			_, has_brightness := harness.control(h, "settings.ambient_brightness")
 			_, has_frost := harness.control(h, "settings.glass_frost")
-			testing.expect_value(t, has_ambient, tc.ambient)
-			testing.expect_value(t, has_frost, tc.frost)
-			if tc.style == .Adaptive {
+			testing.expect_value(t, has_brightness, tc.sliders)
+			testing.expect_value(t, has_frost, tc.sliders)
+			if tc.style == .Desktop {
 				harness.pump(h, 8)
 				harness.capture(h, "settings_appearance")
 			}
 		}
 
-		// Save Adaptive, then confirm fullscreen drops the backdrop and leaving fullscreen restores it.
-		if !harness.click_control(h, "settings.style", int(config.Appearance_Style.Adaptive)) {return}
+		// Save Desktop and verify Wallpaper_Event invalidates the cached wallpaper cleanly.
+		if !harness.click_control(h, "settings.style", int(config.Appearance_Style.Desktop)) {return}
 		if !harness.click_control(h, "settings.save") {return}
 		harness.pump(h, 2)
-		testing.expect_value(t, a.config.appearance_style, config.Appearance_Style.Adaptive)
-		testing.expect_value(
-			t,
-			platform.window_backdrop(&a.desktop, a.window),
-			platform.Window_Backdrop.Mica_Alt,
-		)
-		app.app_toggle_fullscreen(a)
+		testing.expect_value(t, a.config.appearance_style, config.Appearance_Style.Desktop)
+		platform.set_wallpaper(&a.desktop, {position = .Fill, background = {10, 20, 30}})
 		harness.pump(h, 2)
-		testing.expect_value(t, platform.window_backdrop(&a.desktop, a.window), platform.Window_Backdrop.None)
-		app.app_toggle_fullscreen(a)
-		harness.pump(h, 2)
-		testing.expect_value(
-			t,
-			platform.window_backdrop(&a.desktop, a.window),
-			platform.Window_Backdrop.Mica_Alt,
-		)
+		testing.expect(t, !a.glass.wallpaper.loaded)
 	})
 }

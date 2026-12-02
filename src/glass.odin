@@ -8,7 +8,7 @@ import "cosmos:platform"
 import "cosmos:render"
 import "cosmos:ui"
 
-// Shared frosted-glass and ambient-glow parameters, in DIPs. Both windowed islands and fullscreen overlays
+// Shared frosted-glass and backdrop parameters, in DIPs. Both windowed islands and fullscreen overlays
 // draw with the same material so the whole app speaks one visual language.
 ISLAND_RADIUS :: 14
 CARD_RADIUS :: 10
@@ -18,8 +18,9 @@ GLASS_CARD_ALPHA :: 0.07
 // The ink wash behind a hovered button, the window controls included.
 HOVER_FILL_ALPHA :: GLASS_CARD_ALPHA * 1.8
 
-// Ambient glow behind windowed views: the active video texture cover-fitted to the window, blurred and
-// saturated, then tempered by a dark veil whose strength follows the user's ambient_brightness setting.
+// Backdrop behind windowed views: the desktop wallpaper (aligned to screen coordinates) and/or the active
+// video texture cover-fitted to the window, blurred and saturated, then tempered by a dark veil whose
+// strength follows the user's ambient_brightness setting.
 @(private = "file")
 AMBIENT_BLUR :: 24
 @(private = "file")
@@ -27,26 +28,35 @@ AMBIENT_SATURATE :: 0.75
 // Slight zoom into the video frame so blurred edges stay rich instead of darkening at the borders.
 @(private = "file")
 AMBIENT_CROP :: 0.06
-// How long Adaptive mode takes to crossfade between Windows 11 Mica and the video's ambient glow.
+// How long Adaptive mode takes to crossfade between the desktop wallpaper and the video's ambient glow.
 @(private = "file")
 AMBIENT_FADE_MS :: 320 * time.Millisecond
+// Distinct upload key for the GPU desktop wallpaper texture (neither IMAGE_KEY_RENDERED nor TARGET).
+@(private = "file")
+WALLPAPER_IMAGE_KEY :: u64(0x0057_414c_0000_0001)
 
-// Runtime state of the window backdrop and Adaptive mode's Mica-to-video crossfade.
+// Runtime state of the desktop wallpaper texture and Adaptive mode's wallpaper-to-video crossfade.
 Glass_State :: struct {
-	backdrop:         platform.Window_Backdrop,
-	backdrop_applied: bool,
-	backdrop_synced:  bool,
-	ambient_mix:      ui.Motion,
-	ambient_seeded:   bool,
+	wallpaper:      host.Wallpaper_Backdrop,
+	ambient_mix:    ui.Motion,
+	ambient_seeded: bool,
+}
+
+glass_init :: proc(a: ^App) {
+	host.wallpaper_init(&a.glass.wallpaper, WALLPAPER_IMAGE_KEY)
+}
+
+glass_wallpaper_invalidate :: proc(a: ^App) {
+	host.wallpaper_invalidate(&a.glass.wallpaper)
 }
 
 // `opaque` when the surfaces are solid, under the Opaque style or glass at full frost; `accent` is the style
-// showing, Aurora when opaque. The levels run from 0 to 1; `uses_mica` asks Windows 11 for a wallpaper
-// backdrop beneath the glass, and `uses_ambient` enables the video-driven ambient glow.
+// showing, Aurora when opaque. The levels run from 0 to 1; `uses_wallpaper` samples the desktop wallpaper
+// aligned to the window's screen rect, and `uses_ambient` enables the video-driven ambient glow.
 Appearance :: struct {
 	style:                       config.Appearance_Style,
 	opaque:                      bool,
-	uses_mica:                   bool,
+	uses_wallpaper:              bool,
 	uses_ambient:                bool,
 	accent:                      config.Glass_Accent,
 	brightness, softness, frost: f32,
@@ -59,85 +69,69 @@ appearance :: proc(a: ^App) -> Appearance {
 	}
 	style := c.appearance_style
 	look := Appearance {
-		style        = style,
-		uses_mica    = style == .Mica || style == .Adaptive,
-		uses_ambient = style == .Ambient || style == .Adaptive,
-		accent       = c.glass_accent,
-		brightness   = f32(c.ambient_brightness) / 100 if style != .Mica else 0,
-		softness     = f32(c.ambient_softness) / 100,
-		frost        = f32(c.glass_frost) / 100,
+		style          = style,
+		uses_wallpaper = style == .Desktop || style == .Adaptive,
+		uses_ambient   = style == .Ambient || style == .Adaptive,
+		accent         = c.glass_accent,
+		brightness     = f32(c.ambient_brightness) / 100,
+		softness       = f32(c.ambient_softness) / 100,
+		frost          = f32(c.glass_frost) / 100,
 	}
 	if look.frost >= 1 {look.opaque, look.accent = true, .Aurora}
 	return look
-}
-
-// The Windows 11 system backdrop the current style and fullscreen state want behind the window.
-// Mica_Alt (DWMSBT_TABBEDWINDOW) keeps a richer desktop wallpaper tint in dark mode than plain Mica.
-glass_desired_backdrop :: proc(a: ^App) -> platform.Window_Backdrop {
-	if app_fullscreen(a) || !appearance(a).uses_mica {return .None}
-	return .Mica_Alt
-}
-
-// Keeps the OS window's DWM backdrop attribute in sync with the active appearance style and fullscreen state.
-glass_sync_window :: proc(a: ^App) {
-	if a.window == 0 {return}
-	desired := glass_desired_backdrop(a)
-	if a.glass.backdrop_synced && a.glass.backdrop == desired {return}
-	applied, err := platform.window_set_backdrop(&a.desktop, a.window, desired)
-	if err != .None {return}
-	a.glass.backdrop = desired
-	a.glass.backdrop_applied = applied
-	a.glass.backdrop_synced = true
-}
-
-// True when the frame should clear to transparent so the Windows 11 DWM backdrop shows through the
-// DirectComposition swap chain; false on fullscreen, non-Mica styles, older Windows, or offscreen tests.
-glass_transparent_surface :: proc(a: ^App) -> bool {
-	if app_fullscreen(a) || !appearance(a).uses_mica || !a.glass.backdrop_applied {return false}
-	return render.surface_transparent(host.surface_get(a.surface))
 }
 
 // On WARP (the headless test suite's CPU rasterizer), a full-window 24 px Gaussian blur takes seconds per
 // frame and starves mpv's real-time playback threads, so WARP stays on the solid window colour.
 glass_backdrop :: proc(a: ^App, full: Rect) {
 	p := palette(a)
-	transparent := glass_transparent_surface(a)
-	if !transparent {
-		fill(a, full, p.window)
-	}
+	fill(a, full, p.window)
 	if a.driver == .Warp {return}
 	look := appearance(a)
-	if !look.uses_ambient || look.brightness <= 0 {
+	if look.brightness <= 0 || full.width <= 0 || full.height <= 0 {
 		a.glass.ambient_seeded = false
 		return
 	}
-	key, size, has_video := glass_ambient_source(a)
+	has_wallpaper := false
+	wp_dst, wp_uv: Rect
+	if look.uses_wallpaper {
+		if host.wallpaper_sync(&a.glass.wallpaper, &a.desktop, a.window, a.device) {
+			if client, err := platform.window_client_screen_rect(&a.desktop, a.window); err == .None {
+				wp_dst, wp_uv, has_wallpaper = host.wallpaper_crop(a.glass.wallpaper, client)
+			}
+		}
+	}
+	vid_key, vid_size, has_video := u64(0), [2]int{}, false
+	if look.uses_ambient {
+		vid_key, vid_size, has_video = glass_ambient_source(a)
+	}
 	mix := glass_ambient_mix(a, look, has_video)
-	if !has_video || mix <= 0 || full.width <= 0 || full.height <= 0 {return}
-	uv := glass_cover_uv(full, size)
+	drew_backdrop := false
+	if look.uses_wallpaper && mix < 1 {
+		if has_wallpaper {
+			if a.glass.wallpaper.position == .Fit || a.glass.wallpaper.position == .Center {
+				fill(a, full, a.glass.wallpaper.background)
+			}
+			_ = render.push_image(&a.list, {rect = wp_dst, uv = wp_uv, key = a.glass.wallpaper.key})
+			drew_backdrop = true
+		} else if a.glass.wallpaper.loaded {
+			fill(a, full, a.glass.wallpaper.background)
+			drew_backdrop = true
+		}
+	}
+	if has_video && mix > 0 {
+		uv := glass_cover_uv(full, vid_size)
+		_ = render.push_image(&a.list, {rect = full, uv = uv, key = vid_key, fade = 1 - mix})
+		drew_backdrop = true
+	}
+	if !drew_backdrop {return}
+	sigma := math.round(dp(a, AMBIENT_BLUR) * look.softness)
+	if sigma >= 1 {
+		_ = render.push_backdrop_blur(&a.list, full, sigma, 0, AMBIENT_SATURATE)
+	}
 	veil := clamp(1 - look.brightness, 0, 1)
-	if mix < 1 {
-		// Exact linear crossfade between the base backdrop (Mica or p.window, 0) and the full Ambient
-		// glow (1): veil alpha a_w = mix * veil, video alpha a_v = mix * (1 - veil) / (1 - a_w).
-		a_w := mix * veil
-		a_v := (mix * (1 - veil)) / max(1 - a_w, 0.0001)
-		_ = render.push_image(&a.list, {rect = full, uv = uv, key = key, fade = 1 - a_v})
-		sigma := math.round(dp(a, AMBIENT_BLUR) * look.softness)
-		if sigma >= 1 {
-			_ = render.push_backdrop_blur(&a.list, full, sigma, 0, AMBIENT_SATURATE)
-		}
-		if a_w > 0 {
-			fill(a, full, color_alpha(p.window, a_w))
-		}
-	} else {
-		_ = render.push_image(&a.list, {rect = full, uv = uv, key = key})
-		sigma := math.round(dp(a, AMBIENT_BLUR) * look.softness)
-		if sigma >= 1 {
-			_ = render.push_backdrop_blur(&a.list, full, sigma, 0, AMBIENT_SATURATE)
-		}
-		if veil > 0 {
-			fill(a, full, color_alpha(p.window, veil))
-		}
+	if veil > 0 {
+		fill(a, full, color_alpha(p.window, veil))
 	}
 	_ = render.push_layer(&a.list, full)
 }
@@ -146,7 +140,7 @@ glass_backdrop :: proc(a: ^App, full: Rect) {
 glass_ambient_mix :: proc(a: ^App, look: Appearance, has_video: bool) -> f32 {
 	if look.style != .Adaptive {
 		a.glass.ambient_seeded = false
-		return 1 if has_video else 0
+		return 1 if look.uses_ambient && has_video else 0
 	}
 	target := f32(1) if has_video && glass_video_playing(a) else f32(0)
 	if !a.glass.ambient_seeded {
@@ -202,7 +196,7 @@ glass_cover_uv :: proc(dst: Rect, src: [2]int) -> Rect {
 }
 
 // Draws a frosted-glass island at `island` over the windowed backdrop (already blurred once by
-// glass_backdrop or DWM Mica, so each island avoids a redundant full blur pass).
+// glass_backdrop, so each island avoids a redundant full blur pass).
 glass_island :: proc(a: ^App, island: Rect, radius: f32 = -1) {
 	p := palette(a)
 	frost := appearance(a).frost

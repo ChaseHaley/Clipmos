@@ -131,7 +131,7 @@ app_init :: proc(a: ^App, driver: render.Driver, options: App_Options) -> bool {
 	a.now_ms = app_wall_ms(a)
 	process.tools_init(&a.tools, a.paths.tools_dir)
 	a.config = config.config_load(a.paths)
-	glass_sync_window(a)
+	glass_init(a)
 	sessions_init(a)
 	events.store_load(&a.event_store, a.paths.events_file, sessions_kept_spans(a))
 	events.store_migrate_kills(&a.event_store, i64(a.config.multikill_window_secs) * 1000)
@@ -158,9 +158,7 @@ app_init :: proc(a: ^App, driver: render.Driver, options: App_Options) -> bool {
 	app_preload_end(a, &preload)
 	if preload.device_error != .None || preload.fonts_error != .None {return false}
 	native := platform.window_native_handle(&a.desktop, window)
-	if host.surface_make(&a.surface, a.device, native, a.width, a.height, transparent = true) != .None {
-		return false
-	}
+	if host.surface_make(&a.surface, a.device, native, a.width, a.height) != .None {return false}
 	render.set_text_gamma(a.device, font.text_gamma(a.fonts))
 	glyphs.init(&a.cache, a.fonts, a.device)
 	if !ui.text_init(&a.text, a.fonts, &a.cache, BODY_DIPS * a.scale) {return false}
@@ -430,6 +428,8 @@ app_event :: proc(a: ^App, event: platform.Event) {
 			log.error("loading the interface font at the new DPI failed")
 		}
 		ui_styles_rebuild(a)
+	case platform.Wallpaper_Event:
+		glass_wallpaper_invalidate(a)
 	case:
 		ui_event(a, event)
 	}
@@ -446,9 +446,7 @@ app_surface_ready :: proc(a: ^App) -> bool {
 	case nil:
 	}
 	native := platform.window_native_handle(&a.desktop, a.window)
-	if host.surface_make(&a.surface, a.device, native, a.width, a.height, transparent = true) == .Device_Lost {
-		app_recover(a)
-	}
+	if host.surface_make(&a.surface, a.device, native, a.width, a.height) == .Device_Lost {app_recover(a)}
 	return host.surface_get(a.surface) != nil
 }
 
@@ -471,8 +469,9 @@ app_recover :: proc(a: ^App) {
 	a.device, a.device_options = device, options
 	render.set_text_gamma(a.device, font.text_gamma(a.fonts))
 	glyphs.reset_device(&a.cache, device)
+	glass_wallpaper_invalidate(a)
 	native := platform.window_native_handle(&a.desktop, a.window)
-	_ = host.surface_make(&a.surface, a.device, native, a.width, a.height, transparent = true)
+	_ = host.surface_make(&a.surface, a.device, native, a.width, a.height)
 	a.dirty = true
 }
 
@@ -521,7 +520,6 @@ app_frame :: proc(a: ^App, wait := false) {
 	a.dirty = false
 	ui_frame_begin(a, frame, now)
 	fullscreen_update(a)
-	glass_sync_window(a)
 	built := host.frame_build(&a.list, a.device, a, app_build)
 	viewer_holds_update(a)
 	ui_frame_end(a)
@@ -529,8 +527,7 @@ app_frame :: proc(a: ^App, wait := false) {
 		a.dirty = true
 		return
 	}
-	clear := render.Color{} if glass_transparent_surface(a) else a.look.theme.window
-	#partial switch err := render.frame_render(a.device, surface, &a.list, clear); err {
+	#partial switch err := render.frame_render(a.device, surface, &a.list, a.look.theme.window); err {
 	case .None:
 		host.frame_end(surface, frame, presented = true, moved = app_animating(a))
 		if !a.shown {app_show(a)}
