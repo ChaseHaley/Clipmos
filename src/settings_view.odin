@@ -77,7 +77,7 @@ settings_open :: proc(a: ^App) {
 	s.with_windows = settings_with_windows()
 	s.with_windows_was = s.with_windows
 	s.style_slide = {}
-	ui.motion_target(&s.style_slide, 1 if s.draft.appearance_style == .Opaque else 0, 0, .Decelerate, false)
+	ui.motion_target(&s.style_slide, f32(int(s.draft.appearance_style)), 0, .Decelerate, false)
 	s.accent_slide = {}
 	ui.motion_target(&s.accent_slide, 1 if s.draft.glass_accent == .Aurora else 0, 0, .Decelerate, false)
 	s.scroll = {}
@@ -310,12 +310,14 @@ settings_form :: proc(a: ^App, r: Rect, submit: ^bool) {
 
 	settings_section(a, &f, "Appearance")
 	settings_style_field(a, settings_row(&f, field_h))
-	if s.draft.appearance_style == .Glassy {
+	if s.draft.appearance_style != .Opaque {
 		settings_accent_field(a, settings_row(&f, field_h))
-		row = settings_row(&f, field_h)
-		settings_slider(a, "settings.ambient_brightness", row, "Ambient glow brightness", .Ambient_Brightness)
-		row = settings_row(&f, field_h)
-		settings_slider(a, "settings.ambient_softness", row, "Ambient glow softness", .Ambient_Softness)
+		if s.draft.appearance_style == .Ambient || s.draft.appearance_style == .Adaptive {
+			row = settings_row(&f, field_h)
+			settings_slider(a, "settings.ambient_brightness", row, "Ambient glow brightness", .Ambient_Brightness)
+			row = settings_row(&f, field_h)
+			settings_slider(a, "settings.ambient_softness", row, "Ambient glow softness", .Ambient_Softness)
+		}
 		row = settings_row(&f, field_h)
 		settings_slider(a, "settings.glass_frost", row, "Glass frost", .Glass_Frost)
 		reset_row := settings_row(&f, dp(a, SETTINGS_CONTROL_H))
@@ -424,14 +426,53 @@ settings_quality_field :: proc(a: ^App, r: Rect) {
 }
 
 @(private = "file")
+SETTINGS_STYLE_LABELS := [config.Appearance_Style]string {
+	.Adaptive = "Adaptive",
+	.Ambient  = "Ambient",
+	.Mica     = "Mica",
+	.Opaque   = "Opaque",
+}
+@(private = "file")
+SETTINGS_STYLE_TIPS := [config.Appearance_Style]string {
+	.Adaptive = "Desktop wallpaper glass while idle or paused, video glow while playing.",
+	.Ambient  = "Frosted glass over the video's ambient glow.",
+	.Mica     = "Frosted glass over your desktop wallpaper (Windows 11 Mica).",
+	.Opaque   = "Solid panels without transparency or ambient glow.",
+}
+
+@(private = "file")
 settings_style_field :: proc(a: ^App, r: Rect) {
 	s := &a.settings
-	ids := [2]Id{id_of("settings.style.glassy"), id_of("settings.style.opaque")}
-	options := [2]string{"Glassy", "Opaque"}
-	opaque := s.draft.appearance_style == .Opaque
-	pick_glassy, pick_opaque := settings_pair_field(a, r, "Style", options, ids, &s.style_slide, opaque)
-	if pick_glassy || pick_opaque {
-		s.draft.appearance_style = .Opaque if pick_opaque else .Glassy
+	r := r
+	text(a, cut_top(&r, dp(a, SETTINGS_LABEL_H)), "Style", .Small, palette(a).muted)
+	_ = cut_top(&r, dp(a, SETTINGS_LABEL_GAP))
+	n :: len(config.Appearance_Style)
+	ids: [n]Id
+	labels: [n]string
+	tips: [n]string
+	widths: [n]f32
+	min_w := dp(a, 78)
+	for style in config.Appearance_Style {
+		i := int(style)
+		ids[i] = id_of("settings.style", i)
+		labels[i] = SETTINGS_STYLE_LABELS[style]
+		tips[i] = SETTINGS_STYLE_TIPS[style]
+		widths[i] = max(button_width(a, labels[i], .None, .Segment), min_w)
+	}
+	group := Rect{r.x, r.y, segment_group_width(a, widths[:]), r.height}
+	picked := segment_group(
+		a,
+		group,
+		widths[:],
+		&s.style_slide,
+		int(s.draft.appearance_style),
+		ids[:],
+		labels[:],
+		tips[:],
+	)
+	stroke(a, group, palette(a).border, ui.pill_radius(group), 1)
+	if picked >= 0 {
+		s.draft.appearance_style = config.Appearance_Style(picked)
 		s.edited += {.Appearance_Style}
 		a.dirty = true
 	}

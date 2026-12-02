@@ -55,6 +55,7 @@ App :: struct {
 	run:              host.Run,
 	clock:            host.Clock,
 	look:             Look,
+	glass:            Glass_State,
 	fonts:            ^font.System,
 	cache:            glyphs.Cache,
 	// The body text at 13 DIPs, which every Text_Kind derives from.

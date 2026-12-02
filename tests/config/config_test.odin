@@ -602,7 +602,7 @@ test_saved_json_layout :: proc(t: ^testing.T) {
 			`    "rounds"`, "\n",
 			`  ],`, "\n",
 			`  "jump_skipped_event_categories": [],`, "\n",
-			`  "appearance_style": "glassy",`, "\n",
+			`  "appearance_style": "ambient",`, "\n",
 			`  "glass_accent": "vibrancy",`, "\n",
 			`  "ambient_brightness": 55,`, "\n",
 			`  "ambient_softness": 100,`, "\n",
@@ -614,4 +614,35 @@ test_saved_json_layout :: proc(t: ^testing.T) {
 	)
 	defer delete(want)
 	testing.expect_value(t, text, want)
+}
+
+@(test)
+test_appearance_styles_and_legacy_glassy :: proc(t: ^testing.T) {
+	Case :: struct {
+		name: string,
+		want: config.Appearance_Style,
+	}
+	cases := []Case {
+		{"adaptive", .Adaptive},
+		{"ambient", .Ambient},
+		{"mica", .Mica},
+		{"opaque", .Opaque},
+		// Legacy config.json from before the 4-style split.
+		{"glassy", .Ambient},
+		// Unknown style falls back to the default.
+		{"frosted", .Ambient},
+	}
+	for tc in cases {
+		f, ok := fixture_make(t)
+		if !ok {return}
+		body := strings.concatenate({`{"appearance_style": "`, tc.name, `"}`})
+		if write_config_file(t, f, body) {
+			c := config.config_load(f.paths)
+			testing.expectf(t, c.appearance_style == tc.want, "%q gave %v, want %v", tc.name,
+				c.appearance_style, tc.want)
+			config.config_destroy(&c)
+		}
+		delete(body)
+		fixture_destroy(&f)
+	}
 }

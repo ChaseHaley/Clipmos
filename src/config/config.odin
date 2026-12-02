@@ -17,9 +17,16 @@ import "clipmos:obs"
 // The game watched when the list is left empty.
 DEFAULT_WATCHED_GAME :: "cs2.exe"
 
-// Windowed appearance style: frosted glass over the ambient glow, or solid islands without the glow.
+// Windowed appearance style:
+// - Adaptive: Windows 11 desktop wallpaper glass (Mica) while idle or paused, crossfading to the video's
+//   ambient glow while playing.
+// - Ambient: frosted glass over the active video's ambient glow.
+// - Mica: Windows 11 desktop wallpaper glass beneath frosted islands.
+// - Opaque: solid islands without transparency or ambient glow.
 Appearance_Style :: enum {
-	Glassy,
+	Adaptive,
+	Ambient,
+	Mica,
 	Opaque,
 }
 
@@ -346,8 +353,8 @@ SETTINGS := [Setting]Setting_Info {
 		key = "appearance_style",
 		offset = offset_of(Config, appearance_style),
 		kind = .Choice,
-		number = int(Appearance_Style.Glassy),
-		names = {"glassy", "opaque"},
+		number = int(Appearance_Style.Ambient),
+		names = {"adaptive", "ambient", "mica", "opaque"},
 	},
 	.Glass_Accent = {
 		key = "glass_accent",
@@ -733,6 +740,10 @@ decode :: proc(text: string, c: ^Config) -> bool {
 		case .Choice:
 			name := entry.(json.String) or_return
 			ordinal := info.number
+			// Previous versions stored the video-glow style as "glassy".
+			if s == .Appearance_Style && name == "glassy" {
+				ordinal = int(Appearance_Style.Ambient)
+			}
 			for known, i in info.names {
 				if known == name {ordinal = i}
 			}

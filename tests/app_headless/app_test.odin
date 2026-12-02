@@ -6,11 +6,13 @@ import "core:math"
 import "core:os"
 import "core:strings"
 import "core:testing"
+import "clipmos:config"
 import "clipmos:events"
 import "clipmos:mpv"
 import "clipmos:montage"
 import "clipmos:timeline"
 import "cosmos:input"
+import "cosmos:platform"
 import app "../../src"
 import "../support/footage"
 import "../support/harness"
@@ -311,5 +313,72 @@ event_filter_survives_restart :: proc(t: ^testing.T) {
 			if run.change != nil {run.change(h.app)}
 			harness.stop(h)
 		}
+	})
+}
+
+// Each appearance style updates the window's requested DWM backdrop and reveals only the sliders that apply
+// to it; cancelling restores the saved style and backdrop.
+@(test)
+appearance_styles_sync_window_backdrop :: proc(t: ^testing.T) {
+	harness.run(t, proc(t: ^testing.T, h: ^harness.Rig) {
+		if !harness.start(h) {return}
+		a := h.app
+		testing.expect_value(t, a.config.appearance_style, config.Appearance_Style.Ambient)
+		testing.expect_value(t, platform.window_backdrop(&a.desktop, a.window), platform.Window_Backdrop.None)
+
+		if !harness.click_control(h, "topbar.settings") {return}
+		panel, ok := harness.control(h, "settings.panel")
+		if !testing.expect(t, ok, "Settings panel did not open") {return}
+		// Scroll down until the Appearance section is visible.
+		harness.wheel(h, harness.centre(panel), -18)
+		harness.pump(h, 4)
+
+		Case :: struct {
+			style:    config.Appearance_Style,
+			backdrop: platform.Window_Backdrop,
+			ambient:  bool,
+			frost:    bool,
+		}
+		cases := [?]Case {
+			{.Mica, .Mica_Alt, false, true},
+			{.Adaptive, .Mica_Alt, true, true},
+			{.Opaque, .None, false, false},
+			{.Ambient, .None, true, true},
+		}
+		for tc in cases {
+			if !harness.click_control(h, "settings.style", int(tc.style)) {return}
+			harness.pump(h, 3)
+			testing.expect_value(t, a.settings.draft.appearance_style, tc.style)
+			testing.expect_value(t, platform.window_backdrop(&a.desktop, a.window), tc.backdrop)
+			_, has_ambient := harness.control(h, "settings.ambient_brightness")
+			_, has_frost := harness.control(h, "settings.glass_frost")
+			testing.expect_value(t, has_ambient, tc.ambient)
+			testing.expect_value(t, has_frost, tc.frost)
+			if tc.style == .Adaptive {
+				harness.pump(h, 8)
+				harness.capture(h, "settings_appearance")
+			}
+		}
+
+		// Save Adaptive, then confirm fullscreen drops the backdrop and leaving fullscreen restores it.
+		if !harness.click_control(h, "settings.style", int(config.Appearance_Style.Adaptive)) {return}
+		if !harness.click_control(h, "settings.save") {return}
+		harness.pump(h, 2)
+		testing.expect_value(t, a.config.appearance_style, config.Appearance_Style.Adaptive)
+		testing.expect_value(
+			t,
+			platform.window_backdrop(&a.desktop, a.window),
+			platform.Window_Backdrop.Mica_Alt,
+		)
+		app.app_toggle_fullscreen(a)
+		harness.pump(h, 2)
+		testing.expect_value(t, platform.window_backdrop(&a.desktop, a.window), platform.Window_Backdrop.None)
+		app.app_toggle_fullscreen(a)
+		harness.pump(h, 2)
+		testing.expect_value(
+			t,
+			platform.window_backdrop(&a.desktop, a.window),
+			platform.Window_Backdrop.Mica_Alt,
+		)
 	})
 }

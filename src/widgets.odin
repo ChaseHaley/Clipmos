@@ -1098,6 +1098,70 @@ segment_pair :: proc(
 	return
 }
 
+segment_group_width :: proc(a: ^App, widths: []f32) -> f32 {
+	pad := dp(a, SEGMENT_PAD)
+	total := pad * f32(len(widths) + 1)
+	for w in widths {total += w}
+	return total
+}
+
+// A multi-option pill-shaped segmented control with a sliding accent indicator; returns the clicked
+// option index, or -1 when none was clicked. `tooltips` may be empty.
+segment_group :: proc(
+	a: ^App,
+	group: Rect,
+	widths: []f32,
+	slide: ^ui.Motion,
+	selected: int,
+	ids: []Id,
+	labels: []string,
+	tooltips: []string = nil,
+) -> int {
+	n := len(labels)
+	if n == 0 {return -1}
+	pal := palette(a)
+	fill(a, group, pal.glass_track, ui.pill_radius(group))
+	pad := dp(a, SEGMENT_PAD)
+	rects := make([]Rect, n, context.temp_allocator)
+	hovered := make([]bool, n, context.temp_allocator)
+	x := group.x + pad
+	clicked := -1
+	for i in 0 ..< n {
+		rects[i] = {x, group.y + pad, widths[i], group.height - 2 * pad}
+		x += widths[i] + pad
+		hit := interact(a, ids[i], rects[i], .Hand)
+		hovered[i] = hit.hovered
+		if hit.clicked {clicked = i}
+		if i < len(tooltips) && tooltips[i] != "" && hit.hovered {
+			tooltip_offer(a, ids[i], tooltips[i])
+		}
+	}
+
+	sel := clamp(selected, 0, n - 1)
+	t := clamp(slide_step(a, slide, f32(sel)), 0, f32(n - 1))
+	lo := clamp(int(math.floor(t)), 0, n - 1)
+	hi := clamp(lo + 1, 0, n - 1)
+	frac := clamp(t - f32(lo), 0, 1)
+	indicator := Rect {
+		math.lerp(rects[lo].x, rects[hi].x, frac),
+		rects[lo].y,
+		math.lerp(rects[lo].width, rects[hi].width, frac),
+		rects[lo].height,
+	}
+	for i in 0 ..< n {
+		if hovered[i] && i != sel {
+			fill(a, rects[i], color_alpha(pal.text, HOVER_FILL_ALPHA), ui.pill_radius(rects[i]))
+		}
+	}
+	ink_on := accent_surface(a, indicator, ui.pill_radius(indicator), pal.accent, 0, 0)
+	for i in 0 ..< n {
+		active := i == sel
+		ink := ink_on if active else (pal.text if hovered[i] else pal.muted)
+		text(a, rects[i], labels[i], .Strong if active else .Body, ink, .Center)
+	}
+	return clicked
+}
+
 button_width :: proc(a: ^App, label: string, glyph: Glyph = .None, kind: Button_Kind = .Normal) -> f32 {
 	padding := f32(kind == .Chip ? CHIP_PADDING : BUTTON_PADDING)
 	w := 2 * padding * a.scale
