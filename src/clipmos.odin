@@ -625,6 +625,7 @@ right_rail_split :: proc(r: Rect, gap: f32, montage_max: f32 = math.F32_MAX) -> 
 app_build :: proc(a: ^App) {
 	accent_update(a)
 	ui_build_begin(a)
+	a.topbar.hit = {}
 	full := Rect{0, 0, f32(a.width), f32(a.height)}
 	if render.push_layer(&a.list, full) != .None {return}
 	toast_area: Rect

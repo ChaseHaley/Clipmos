@@ -32,11 +32,39 @@ TOPBAR_ICON_FILE :: #load("../assets/clipmos.ico")
 @(private = "file")
 TOPBAR_ICON_KEY :: u64(0x0042_5241_4e44_0000)
 
+// Topbar caption-drag geometry recorded each frame for Win32 WM_NCHITTEST (native drag, Aero Snap,
+// and double-click maximize/restore) and verified by tests.
+Topbar_Hit :: struct {
+	active:     bool,
+	drag_zone:  Rect,
+	pills:      [4]Rect,
+	pill_count: int,
+}
+
 // `icon_failed` stops retrying an icon that would not decode. Everything else the topbar shows comes from the
 // config, snapshot and GSI status.
 Topbar :: struct {
 	icon_failed: bool,
 	mode_slide:  ui.Motion,
+	hit:         Topbar_Hit,
+}
+
+// Whether client pixel `(x, y)` lies in the topbar's open caption-drag space (outside all pills and
+// not occluded by fullscreen, a popup, or a modal). Contextless so Win32 WM_NCHITTEST can call it.
+topbar_is_drag_point :: proc "contextless" (a: ^App, x, y: f32) -> bool {
+	if a == nil || a.fullscreen.on || a.ui.popup != 0 || a.ui.modal_count > 0 {return false}
+	h := a.topbar.hit
+	if !h.active {return false}
+	if x < h.drag_zone.x ||
+	   y < h.drag_zone.y ||
+	   x >= h.drag_zone.x + h.drag_zone.width ||
+	   y >= h.drag_zone.y + h.drag_zone.height {
+		return false
+	}
+	for r in h.pills[:h.pill_count] {
+		if x >= r.x && y >= r.y && x < r.x + r.width && y < r.y + r.height {return false}
+	}
+	return true
 }
 
 @(private = "file")
@@ -62,13 +90,13 @@ topbar_draw :: proc(a: ^App, r: Rect) {
 	pill_gap := dp(a, TOPBAR_PILL_GAP)
 	win_gap := dp(a, TOPBAR_WIN_GAP)
 
-	// Register the open drag zone behind the capsules first so clicks on any capsule win.
-	drag_zone := Rect{0, 0, f32(a.width), r.y + r.height}
+	// Register the open drag zone behind the capsules first so clicks on any capsule win. On Windows,
+	// WM_NCHITTEST returns HTCAPTION here for native dragging, Aero Snap, and double-click maximize /
+	// restore; this fallback keeps double-click working on the headless platform as well.
+	drag_zone := Rect{0, 0, f32(a.width), r.y + r.height + dp(a, ISLAND_GAP)}
 	drag := interact(a, id_of("topbar.drag"), drag_zone)
 	if drag.double_clicked {
 		platform.window_caption_action(&a.desktop, a.window, .Maximize)
-	} else if drag.pressed {
-		window_begin_drag(a)
 	}
 
 	win_pad := dp(a, TOPBAR_WIN_PAD)
@@ -144,12 +172,24 @@ topbar_draw :: proc(a: ^App, r: Rect) {
 		_ = interact(a, id_of("topbar.pill.left"), left_pill)
 		_ = interact(a, id_of("topbar.pill.center"), center_pill)
 		_ = interact(a, id_of("topbar.pill.right"), right_pill)
+		tb.hit = {
+			active     = true,
+			drag_zone  = drag_zone,
+			pills      = {left_pill, center_pill, right_pill, win_pill},
+			pill_count = 4,
+		}
 		left_x = left_pill.x + pad_x
 		center_x = center_pill.x + pad_x
 		right_x = right_pill.x + pad_x
 	} else {
 		glass_island(a, app_r, ui.pill_radius(app_r))
 		_ = interact(a, id_of("topbar.pill.unified"), app_r)
+		tb.hit = {
+			active     = true,
+			drag_zone  = drag_zone,
+			pills      = {app_r, win_pill, {}, {}},
+			pill_count = 2,
+		}
 		left_x = app_r.x + pad_x
 		center_x = left_x + brand_btn_w + gap + seg_w + gap
 		right_x = app_r.x + app_r.width - right_w + pad_x

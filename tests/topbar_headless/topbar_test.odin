@@ -3,6 +3,7 @@ package topbar_headless_test
 
 import "core:testing"
 import "cosmos:host"
+import "cosmos:platform"
 import app "../../src"
 import "../support/harness"
 
@@ -116,4 +117,60 @@ check_settings_picker :: proc(t: ^testing.T, h: ^harness.Rig) {
 choose :: proc(h: ^harness.Rig, brand_at: [2]f32, row: int) {
 	harness.click(h, brand_at)
 	_ = harness.click_control(h, "topbar.menu.item", row)
+}
+
+// Open topbar gaps between and above the floating pills report as caption-drag points (so Win32
+// WM_NCHITTEST returns HTCAPTION for native drag and double-click maximize/restore), pills and the
+// body below do not, modals/popups suppress caption hit-testing, and double-clicking the gap toggles
+// maximize and restore.
+@(test)
+topbar_drag_zone_hit_tests_and_double_clicks :: proc(t: ^testing.T) {
+	harness.run(t, run_drag_zone)
+}
+
+@(private = "file")
+run_drag_zone :: proc(t: ^testing.T, h: ^harness.Rig) {
+	if !harness.start(h) {return}
+	a := h.app
+	left, ok_left := harness.control(h, "topbar.pill.left")
+	center, ok_center := harness.control(h, "topbar.pill.center")
+	right, ok_right := harness.control(h, "topbar.pill.right")
+	win_pill, ok_win := harness.control(h, "topbar.pill.window")
+	if !testing.expect(t, ok_left && ok_center && ok_right && ok_win, "split topbar pills missing") {return}
+
+	gap_left_center := [2]f32{(left.x + left.width + center.x) * 0.5, center.y + center.height * 0.5}
+	gap_center_right := [2]f32{(center.x + center.width + right.x) * 0.5, center.y + center.height * 0.5}
+	above_pills := [2]f32{center.x + center.width * 0.5, 2}
+
+	testing.expect(t, app.topbar_is_drag_point(a, gap_left_center.x, gap_left_center.y))
+	testing.expect(t, app.topbar_is_drag_point(a, gap_center_right.x, gap_center_right.y))
+	testing.expect(t, app.topbar_is_drag_point(a, above_pills.x, above_pills.y))
+
+	for pill in ([?]app.Rect{left, center, right, win_pill}) {
+		c := harness.centre(pill)
+		testing.expect(t, !app.topbar_is_drag_point(a, c.x, c.y), "pill centre must not hit-test as caption")
+	}
+	testing.expect(t, !app.topbar_is_drag_point(a, gap_left_center.x, 200), "body below topbar is not caption")
+
+	// A popup or modal suppresses caption hit-testing so clicks dismiss it instead of dragging.
+	brand, _ := harness.control(h, "topbar.brand")
+	harness.click(h, harness.centre(brand))
+	testing.expect(t, !app.topbar_is_drag_point(a, gap_left_center.x, gap_left_center.y))
+	harness.key(h, .Escape)
+	testing.expect(t, app.topbar_is_drag_point(a, gap_left_center.x, gap_left_center.y))
+
+	app.settings_open(a)
+	harness.pump(h, 2)
+	testing.expect(t, !app.topbar_is_drag_point(a, gap_left_center.x, gap_left_center.y))
+	harness.key(h, .Escape)
+	testing.expect(t, app.topbar_is_drag_point(a, gap_left_center.x, gap_left_center.y))
+
+	// Double-clicking the open drag gap toggles maximize and restore.
+	testing.expect(t, !platform.window_maximized(&a.desktop, a.window))
+	harness.double_click(h, gap_left_center)
+	harness.pump(h, 2)
+	testing.expect(t, platform.window_maximized(&a.desktop, a.window), "double-click did not maximize")
+	harness.double_click(h, gap_left_center)
+	harness.pump(h, 2)
+	testing.expect(t, !platform.window_maximized(&a.desktop, a.window), "second double-click did not restore")
 }
