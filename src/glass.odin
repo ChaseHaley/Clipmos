@@ -92,48 +92,75 @@ glass_backdrop :: proc(a: ^App, full: Rect) {
 		a.glass.ambient_seeded = false
 		return
 	}
-	has_wallpaper := false
-	wp_dst, wp_uv: Rect
-	if look.uses_wallpaper {
-		if host.wallpaper_sync(&a.glass.wallpaper, &a.desktop, a.window, a.device) {
-			if client, err := platform.window_client_screen_rect(&a.desktop, a.window); err == .None {
-				wp_dst, wp_uv, has_wallpaper = host.wallpaper_crop(a.glass.wallpaper, client)
-			}
-		}
-	}
+	sigma := math.round(dp(a, AMBIENT_BLUR) * look.softness)
 	vid_key, vid_size, has_video := u64(0), [2]int{}, false
 	if look.uses_ambient {
 		vid_key, vid_size, has_video = glass_ambient_source(a)
 	}
 	mix := glass_ambient_mix(a, look, has_video)
-	drew_backdrop := false
+	wp_key := u64(0)
+	has_wallpaper := false
+	wp_dst, wp_uv: Rect
 	if look.uses_wallpaper && mix < 1 {
+		has_tex: bool
+		wp_key, has_tex = host.wallpaper_blurred(
+			&a.glass.wallpaper,
+			&a.desktop,
+			a.window,
+			a.device,
+			sigma,
+			AMBIENT_SATURATE,
+		)
+		if has_tex {
+			if client, err := platform.window_client_screen_rect(&a.desktop, a.window); err == .None {
+				wp_dst, wp_uv, has_wallpaper = host.wallpaper_crop(a.glass.wallpaper, client)
+			}
+		}
+	}
+	drew_backdrop := false
+	if has_video && mix > 0 {
+		uv := glass_cover_uv(full, vid_size)
+		_ = render.push_image(&a.list, {rect = full, uv = uv, key = vid_key})
+		if sigma >= 1 {
+			_ = render.push_backdrop_blur(&a.list, full, sigma, 0, AMBIENT_SATURATE)
+		}
+		drew_backdrop = true
+	}
+	if look.uses_wallpaper && mix < 1 {
+		wp_alpha := 1 - mix
 		if has_wallpaper {
 			if a.glass.wallpaper.position == .Fit || a.glass.wallpaper.position == .Center {
-				fill(a, full, a.glass.wallpaper.background)
+				glass_letterbox(a, full, wp_dst, color_alpha(a.glass.wallpaper.background, wp_alpha))
 			}
-			_ = render.push_image(&a.list, {rect = wp_dst, uv = wp_uv, key = a.glass.wallpaper.key})
+			_ = render.push_image(&a.list, {rect = wp_dst, uv = wp_uv, key = wp_key, fade = mix})
 			drew_backdrop = true
 		} else if a.glass.wallpaper.loaded {
-			fill(a, full, a.glass.wallpaper.background)
+			fill(a, full, color_alpha(a.glass.wallpaper.background, wp_alpha))
 			drew_backdrop = true
 		}
 	}
-	if has_video && mix > 0 {
-		uv := glass_cover_uv(full, vid_size)
-		_ = render.push_image(&a.list, {rect = full, uv = uv, key = vid_key, fade = 1 - mix})
-		drew_backdrop = true
-	}
 	if !drew_backdrop {return}
-	sigma := math.round(dp(a, AMBIENT_BLUR) * look.softness)
-	if sigma >= 1 {
-		_ = render.push_backdrop_blur(&a.list, full, sigma, 0, AMBIENT_SATURATE)
-	}
 	veil := clamp(1 - look.brightness, 0, 1)
 	if veil > 0 {
 		fill(a, full, color_alpha(p.window, veil))
 	}
 	_ = render.push_layer(&a.list, full)
+}
+
+@(private = "file")
+glass_letterbox :: proc(a: ^App, outer, inner: Rect, color: render.Color) {
+	if inner.y > outer.y {fill(a, {outer.x, outer.y, outer.width, inner.y - outer.y}, color)}
+	inner_bottom := inner.y + inner.height
+	outer_bottom := outer.y + outer.height
+	if inner_bottom < outer_bottom {
+		fill(a, {outer.x, inner_bottom, outer.width, outer_bottom - inner_bottom}, color)
+	}
+	if inner.x > outer.x {fill(a, {outer.x, inner.y, inner.x - outer.x, inner.height}, color)}
+	inner_right := inner.x + inner.width
+	outer_right := outer.x + outer.width
+	if inner_right < outer_right {
+		fill(a, {inner_right, inner.y, outer_right - inner_right, inner.height}, color)
+	}
 }
 
 @(private = "file")

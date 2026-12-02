@@ -509,8 +509,14 @@ device_make :: proc(
 app_frame :: proc(a: ^App, wait := false) {
 	surface := host.surface_get(a.surface)
 	if surface == nil {return}
+	sizing := platform.window_sizing(&a.desktop, a.window)
 	now := host.clock_now(&a.clock)
-	frame, ready := host.frame_begin(surface, now, wait ? MODAL_FRAME_WAIT_MS : 0)
+	frame, ready := host.frame_begin(
+		surface,
+		now,
+		wait && !sizing ? MODAL_FRAME_WAIT_MS : 0,
+		immediate = sizing,
+	)
 	if !ready {return}
 	// The thumbnail's picture becomes an image before the players draw: mpv leaves its target bound, and an
 	// upload's mip generation after the viewer had drawn blanked the viewer's picture.
@@ -527,7 +533,13 @@ app_frame :: proc(a: ^App, wait := false) {
 		a.dirty = true
 		return
 	}
-	#partial switch err := render.frame_render(a.device, surface, &a.list, a.look.theme.window); err {
+	#partial switch err := render.frame_render(
+		a.device,
+		surface,
+		&a.list,
+		a.look.theme.window,
+		immediate = sizing,
+	); err {
 	case .None:
 		host.frame_end(surface, frame, presented = true, moved = app_animating(a))
 		if !a.shown {app_show(a)}
