@@ -31,6 +31,8 @@ Kind :: enum {
 	Round_End,
 	Bookmark,
 	Session_Change,
+	// Ends the open session block: Delete Session leaves one where the deleted sessions began.
+	Session_End,
 }
 
 Tier :: enum {
@@ -77,6 +79,7 @@ KIND_INFO := [Kind]Kind_Info {
 	.Round_End      = {"round_end", "", .Normal, .Rounds, 0},
 	.Bookmark       = {"bookmark", "", .Normal, .Bookmarks, 0},
 	.Session_Change = {"session_change", "", .Normal, nil, 0},
+	.Session_End    = {"session_end", "", .Normal, nil, 0},
 }
 
 // The `game` value of events the GSI detector emits and of bookmarks.

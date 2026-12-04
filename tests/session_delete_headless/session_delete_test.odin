@@ -14,10 +14,11 @@ import "../support/footage"
 import "../support/harness"
 
 // Deleting a session through the app and recorder must remove only that session: the owner deleted
-// a short "Main Menu" block and lost the game he entered from the menu. The buffer holds eight
-// one-minute dummy segments (the probe fails on them,
-// so their file times give their spans); the menu block lies inside segment 4, and game B opens in the same
-// segment with a GSI packet whose events share one timestamp, which is also the menu block's end.
+// a short "Main Menu" block and lost the game he entered from the menu, and later deleted some games between
+// menus and saw the menus around them merge into one. The buffer holds eight one-minute dummy segments (the
+// probe fails on them, so their file times give their spans). In SPECS the menu block lies inside segment 4,
+// and game B opens in the same segment with a GSI packet whose events share one timestamp, which is also the
+// menu block's end.
 
 @(private = "file")
 SEGMENTS :: 8
@@ -53,6 +54,21 @@ SPECS := [?]Spec {
 	{470_000, .Kill, "AWP", "de_cache", "competitive"},
 }
 
+// Games between menus, as an evening in CS2 goes: de_dust2 (30-150 s) and de_mirage (200-300 s) with a menu
+// before and after each, then the latest game, de_cache, from 330 s to the buffer's end.
+@(private = "file")
+MENU_SPECS := [?]Spec {
+	{5_000, .Session_Change, events.MAIN_MENU_LABEL, "", ""},
+	{30_000, .Session_Change, "de_dust2", "de_dust2", "competitive"},
+	{90_000, .Kill, "AK-47", "de_dust2", "competitive"},
+	{150_000, .Session_Change, events.MAIN_MENU_LABEL, "", ""},
+	{200_000, .Session_Change, "de_mirage", "de_mirage", "competitive"},
+	{250_000, .Kill, "AWP", "de_mirage", "competitive"},
+	{300_000, .Session_Change, events.MAIN_MENU_LABEL, "", ""},
+	{330_000, .Session_Change, "de_cache", "de_cache", "competitive"},
+	{400_000, .Kill, "M4A1-S", "de_cache", "competitive"},
+}
+
 @(test)
 deleting_a_session_keeps_its_neighbours :: proc(t: ^testing.T) {
 	harness.run(t, proc(t: ^testing.T, h: ^harness.Rig) {run(t, h, .One_By_One)})
@@ -64,10 +80,18 @@ deleting_marked_sessions_keeps_the_unmarked :: proc(t: ^testing.T) {
 	harness.run(t, proc(t: ^testing.T, h: ^harness.Rig) {run(t, h, .Marked)})
 }
 
+// Deleting the games between menus leaves every menu its own session, and deleting the latest game leaves
+// the menu before it ending where that game began.
+@(test)
+deleting_games_keeps_the_menus_around_them :: proc(t: ^testing.T) {
+	harness.run(t, proc(t: ^testing.T, h: ^harness.Rig) {run(t, h, .Games_Between_Menus)})
+}
+
 @(private = "file")
 Delete_Mode :: enum {
 	One_By_One,
 	Marked,
+	Games_Between_Menus,
 }
 
 @(private = "file")
@@ -97,7 +121,8 @@ run :: proc(t: ^testing.T, h: ^harness.Rig, mode: Delete_Mode) {
 	a := h.app
 	app.app_set_mode(a, .Editor)
 
-	for spec, i in SPECS {
+	specs := MENU_SPECS[:] if mode == .Games_Between_Menus else SPECS[:]
+	for spec, i in specs {
 		e := events.Event {
 			id           = fmt.tprintf("event-%d", i),
 			timestamp_ms = base + spec.at,
@@ -112,37 +137,52 @@ run :: proc(t: ^testing.T, h: ^harness.Rig, mode: Delete_Mode) {
 		events.store_add(&a.event_store, e)
 	}
 	app.services_refresh(a)
-	have_buffer :: proc(a: ^app.App) -> bool {
-		return len(app.services_segments(a)) == SEGMENTS && len(a.sessions.blocks) == 3
+	sessions := 6 if mode == .Games_Between_Menus else 3
+	have_buffer :: proc(a: ^app.App, sessions: ^int) -> bool {
+		return len(app.services_segments(a)) == SEGMENTS && len(a.sessions.blocks) == sessions^
 	}
 	// The first scan runs ffprobe on every dummy file (it fails, and the file times are used), which takes
 	// a while.
-	if !testing.expect(t, harness.wait(h, have_buffer), "the buffer scan and three sessions never arrived") {
+	arrived := harness.wait_with(h, &sessions, have_buffer)
+	if !testing.expectf(t, arrived, "the buffer scan and %d sessions never arrived", sessions) {
 		log_state(a, base)
 		return
 	}
 
-	if mode == .Marked {
+	menu :: events.MAIN_MENU_LABEL
+	switch mode {
+	case .Marked:
 		// Game A's range ends where the menu starts, game B's runs to the buffer's end; segment 1 starts
 		// before A's first event and segment 4 holds the menu, so only those stay. The two games are two
 		// runs, each its own delete.
 		if !delete_sessions(h, {"de_dust2", "de_cache"}, 2, {1, 4}) {return}
-		expect_sessions(t, a, {events.MAIN_MENU_LABEL})
-		expect_events(t, a, {{0, 200_000}, {230_000, max(i64)}})
-		return
+		expect_sessions(t, a, {menu})
+		expect_events(t, a, specs, {{0, 200_000}, {230_000, max(i64)}})
+	case .Games_Between_Menus:
+		// The two games are marked together, as the owner marked his oldest games: two runs, each going with
+		// only the segment lying wholly inside it (2, 60-120 s, and 5, 240-300 s).
+		if !delete_sessions(h, {"de_dust2", "de_mirage"}, 2, {1, 3, 4, 6, 7, 8}) {return}
+		expect_sessions(t, a, {menu, menu, menu, "de_cache"})
+		expect_events(t, a, specs, {{30_000, 150_000}, {200_000, 300_000}})
+		// The latest game takes its events and its segments 7 and 8 (360-480 s) with it, but not the menu
+		// before it, which still ends where de_cache began.
+		if !delete_sessions(h, {"de_cache"}, 1, {1, 3, 4, 6}) {return}
+		expect_sessions(t, a, {menu, menu, menu})
+		if len(a.sessions.blocks) == 3 {testing.expect_value(t, a.sessions.blocks[2].end_ms, base + 330_000)}
+		expect_events(t, a, specs, {{30_000, 150_000}, {200_000, 300_000}, {330_000, max(i64)}})
+	case .One_By_One:
+		// The menu lies inside segment 4 (180-240 s) together with game B's start, so no file may go, and
+		// game B keeps its opening packet.
+		if !delete_sessions(h, {menu}, 1, {1, 2, 3, 4, 5, 6, 7, 8}) {return}
+		expect_sessions(t, a, {"de_dust2", "de_cache"})
+		expect_events(t, a, specs, {{200_000, 230_000}})
+
+		// Game A ends where the deleted menu began: its events go, and only the segments lying wholly inside
+		// it (2 and 3; segment 1 starts before A's first event, segment 4 holds the menu's span).
+		if !delete_sessions(h, {"de_dust2"}, 1, {1, 4, 5, 6, 7, 8}) {return}
+		expect_sessions(t, a, {"de_cache"})
+		expect_events(t, a, specs, {{0, 230_000}})
 	}
-
-	// The menu lies inside segment 4 (180-240 s) together with game B's start, so no file may go, and
-	// game B keeps its opening packet.
-	if !delete_sessions(h, {events.MAIN_MENU_LABEL}, 1, {1, 2, 3, 4, 5, 6, 7, 8}) {return}
-	expect_sessions(t, a, {"de_dust2", "de_cache"})
-	expect_events(t, a, {{200_000, 230_000}})
-
-	// Game A now runs to game B's start: its events go, and only the segments lying wholly inside it
-	// (2 and 3; segment 1 starts before A's first event, segment 4 holds B's start).
-	if !delete_sessions(h, {"de_dust2"}, 1, {1, 4, 5, 6, 7, 8}) {return}
-	expect_sessions(t, a, {"de_cache"})
-	expect_events(t, a, {{0, 230_000}})
 }
 
 /*
@@ -187,10 +227,16 @@ expect_sessions :: proc(t: ^testing.T, a: ^app.App, want: []string, loc := #call
 	testing.expectf(t, slice.equal(titles[:], want), "sessions: %v, want %v", titles, want, loc = loc)
 }
 
-// Every scenario event outside the `gone_ranges` [from, to) (offsets from the buffer start) is still stored.
+// Every event of `specs` outside the `gone_ranges` [from, to) (offsets from the buffer start) is still stored.
 @(private = "file")
-expect_events :: proc(t: ^testing.T, a: ^app.App, gone_ranges: [][2]i64, loc := #caller_location) {
-	for spec, i in SPECS {
+expect_events :: proc(
+	t: ^testing.T,
+	a: ^app.App,
+	specs: []Spec,
+	gone_ranges: [][2]i64,
+	loc := #caller_location,
+) {
+	for spec, i in specs {
 		gone := false
 		for r in gone_ranges {gone = gone || (r[0] <= spec.at && spec.at < r[1])}
 		id := fmt.tprintf("event-%d", i)

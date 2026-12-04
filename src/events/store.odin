@@ -140,6 +140,23 @@ store_add_bookmark :: proc(s: ^Store, timestamp_ms: i64, label: string, map_name
 	mark_changed(s)
 }
 
+// Adds a session_end at timestamp_ms, which ends the session block open there (build_sessions); Delete
+// Session leaves one where the deleted sessions began, so the sessions on either side stay apart.
+store_add_session_end :: proc(s: ^Store, timestamp_ms: i64) {
+	allocator := store_allocator(s)
+	e := Event {
+		id           = new_id(allocator),
+		timestamp_ms = timestamp_ms,
+		kind         = .Session_End,
+		label        = strings.clone("Deleted sessions", allocator),
+		game         = strings.clone(GAME_MANUAL, allocator),
+		round        = -1,
+	}
+	insert_sorted(s, e)
+	enforce_cap(s)
+	mark_changed(s)
+}
+
 // Removes every event before ms (bookmarks too) outside the kept spans; called with the oldest rolling
 // segment's start after pruning so the timeline never shows events older than the footage. Marks the
 // store changed only when something was removed.

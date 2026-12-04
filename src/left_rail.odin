@@ -227,7 +227,8 @@ left_rail_body :: proc(a: ^App, body: Rect) {
 }
 
 // A click on session card `i`: plain seeks to it, fits the timeline to it and drops the marks; Ctrl toggles
-// its mark, first marking the current session; Shift marks the range from the last clicked card.
+// its mark alone, never the current session's, which shows selected while nothing is marked only because the
+// playhead is in it; Shift marks the range from the last clicked card.
 @(private = "file")
 left_rail_session_click :: proc(a: ^App, i: int) {
 	session := a.sessions.blocks[i]
@@ -241,11 +242,6 @@ left_rail_session_click :: proc(a: ^App, i: int) {
 			sessions_mark(a, a.sessions.blocks[k].id, true)
 		}
 	case .Control in a.ui.modifiers:
-		if len(sessions_marked(a)) == 0 {
-			if current := sessions_current(a); current >= 0 {
-				sessions_mark(a, a.sessions.blocks[current].id, true)
-			}
-		}
 		sessions_mark(a, session.id, !sessions_is_marked(a, session.id))
 		_ = left_rail_keep_id(&a.left_rail.session_anchor, session.id)
 	case:

@@ -200,6 +200,40 @@ session_card_fits_the_timeline :: proc(t: ^testing.T) {
 	})
 }
 
+// A Ctrl+click on a session card marks that session alone. The current session, de_dust2 with the playhead
+// in it, shows selected while nothing is marked, but the click does not mark it, so deleting the marked
+// sessions never takes the session being watched: the owner lost his latest game that way.
+@(test)
+ctrl_click_marks_only_the_clicked_session :: proc(t: ^testing.T) {
+	harness.run(t, proc(t: ^testing.T, h: ^harness.Rig) {
+		if !start_scene(h) {return}
+		a := h.app
+		menu := events.Event {
+			id           = "menu",
+			timestamp_ms = buffer_start(a) + 8000,
+			kind         = .Session_Change,
+			label        = events.MAIN_MENU_LABEL,
+			game         = "CS2",
+			round        = -1,
+			activity     = "menu",
+		}
+		events.store_add(&a.event_store, menu)
+		harness.pump(h, 3)
+		// The scene's later de_dust2 events make a third session after the menu.
+		ready := len(a.sessions.blocks) > 1 && a.sessions.blocks[1].id == "menu" && app.sessions_current(a) == 0
+		if !testing.expect(t, ready, "de_dust2 is not the current session with the menu after it") {return}
+		card, drawn := harness.control(h, "left_rail.session", 1)
+		if !testing.expect(t, drawn, "the menu's session card was not drawn") {return}
+
+		harness.click(h, harness.centre(card), {.Control})
+		marked := app.sessions_marked(a)
+		only_menu := len(marked) == 1 && marked[0] == "menu"
+		testing.expectf(t, only_menu, "Ctrl+click marked %v, not the menu alone", marked)
+		harness.click(h, harness.centre(card), {.Control})
+		testing.expect_value(t, len(app.sessions_marked(a)), 0)
+	})
+}
+
 // Show all turns everything off from all shown, and back on; Rounds hidden leaves the timeline and the Events
 // list, captured with the topbar's Filter popup open.
 @(test)

@@ -37,10 +37,12 @@ Deletes the sessions with the given ids (unknown ids are skipped): their events 
 on the recorder thread (without a running recorder Clipmos sees no footage, so only the events go).
 Adjacent sessions are deleted as one range, so footage lying across their shared boundary goes too. Events
 are removed over [start_ms, end_ms), since the next block opens at a block's end_ms with a packet whose
-events share that millisecond; a range ending with the last block takes every later event with it. Only
-segments lying entirely within a range are deleted (buffer.delete_range), so footage shared with a kept
-neighbour stays. A clip range with a bound inside a deleted range is cleared (E18), and the marked sessions
-are unmarked.
+events share that millisecond; a range ending with the last block takes every later event with it. Each
+range leaves a session end at its start (events.store_add_session_end), so the sessions on either side stay
+as they were: without it the menus before and after a deleted game would merge into one menu, and the
+session before a deleted last one would take over its span. Only segments lying entirely within a range are
+deleted (buffer.delete_range), so footage shared with a kept neighbour stays. A clip range with a bound
+inside a deleted range is cleared (E18), and the marked sessions are unmarked.
 */
 sessions_delete :: proc(a: ^App, ids: []string) {
 	for run in sessions_runs(a, ids) {
@@ -49,6 +51,7 @@ sessions_delete :: proc(a: ^App, ids: []string) {
 		events_end := end_ms
 		if run[1] == len(a.sessions.blocks) - 1 {events_end = max(i64)}
 		events.store_delete_range(&a.event_store, start_ms, events_end)
+		events.store_add_session_end(&a.event_store, start_ms)
 		for session in a.sessions.blocks[run[0]:run[1] + 1] {
 			sessions_keep(a, session.id, false)
 		}

@@ -319,7 +319,7 @@ every_kind_round_trips_through_the_file :: proc(t: ^testing.T) {
 filter_hides_by_category :: proc(t: ^testing.T) {
 	for k in events.Kind {
 		category, has := events.kind_category(k)
-		testing.expect_value(t, has, k != .Session_Change)
+		testing.expect_value(t, has, k != .Session_Change && k != .Session_End)
 		testing.expect_value(t, events.filter_match(k, {}), has)
 		for c in events.Category {
 			testing.expectf(t, events.filter_match(k, {c}) == (has && c != category), "%v hiding %v", k, c)
@@ -557,6 +557,44 @@ sessions_same_map_after_menu_is_a_new_block :: proc(t: ^testing.T) {
 		testing.expect_value(t, sessions[2].id, "id-9000")
 		testing.expect_value(t, sessions[2].start_ms, 9000)
 		testing.expect_value(t, sessions[2].end_ms, 20_000)
+	}
+}
+
+/*
+Delete Session leaves a session_end where the deleted sessions began. The menus before and after a deleted
+game stay two menus, though the second menu's marker would otherwise read as a duplicate of the first; the
+menu before a deleted last game ends where that game began instead of running on to the buffer's end; and a
+game still played after its session was deleted gets a new block from its next event.
+*/
+@(test)
+sessions_end_keeps_the_blocks_around_a_deleted_one_apart :: proc(t: ^testing.T) {
+	input := []events.Event {
+		menu_marker(1000),
+		ev(3000, .Session_End),
+		menu_marker(5000),
+		ev(7000, .Session_End),
+		ev(9000, .Kill, "", "de_mirage", "competitive"),
+	}
+	sessions := events.build_sessions(input, 500, 20_000, true)
+	defer events.sessions_destroy(&sessions)
+	if testing.expect_value(t, len(sessions), 3) {
+		testing.expect_value(t, sessions[0].id, "id-1000")
+		testing.expect_value(t, sessions[0].end_ms, 3000)
+		testing.expect_value(t, sessions[1].id, "id-5000")
+		testing.expect_value(t, sessions[1].start_ms, 5000)
+		testing.expect_value(t, sessions[1].end_ms, 7000)
+		testing.expect_value(t, sessions[2].id, "auto-de_mirage-9000")
+		testing.expect_value(t, sessions[2].start_ms, 9000)
+		testing.expect_value(t, sessions[2].end_ms, 20_000)
+	}
+
+	// After a deleted first session, the implicit block of the game after it starts at its event instead of
+	// taking the deleted session's footage left at the buffer's start.
+	after_first := []events.Event{ev(1000, .Session_End), ev(4000, .Kill, "", "de_nuke", "competitive")}
+	first := events.build_sessions(after_first, 500, 20_000, true)
+	defer events.sessions_destroy(&first)
+	if testing.expect_value(t, len(first), 1) {
+		testing.expect_value(t, first[0].start_ms, 4000)
 	}
 }
 

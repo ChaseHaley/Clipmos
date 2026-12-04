@@ -101,12 +101,16 @@ event_visible :: proc(e: Event, oldest_ms, newest_ms: i64, has_buffer: bool) -> 
 //   and subtitle as the current block (an alt-tab duplicate) extends it; otherwise it closes the current
 //   block at its timestamp. Re-entering a map after the menu therefore makes a new block.
 // - An event on a map before any block (its marker left the buffer) opens an implicit block starting at
-//   the buffer's oldest footage (the event's time without a buffer).
+//   the buffer's oldest footage (the event's time without a buffer, or after a session_end).
 // - An event whose map or mode differs from the current block's (its session_change was lost, or left
 //   the store) closes that block and opens an implicit one at its time, so one game's events never
 //   extend another game's or the menu's block. Bookmarks never do: they carry the map of when they
 //   were made, not of where they were placed.
 // - Other events feed the current block's rounds; events before any block without a map belong to none.
+// - A session_end closes the current block at its timestamp, and events belong to none until a marker or
+//   an event on a map opens the next block. Delete Session leaves one where the deleted sessions began, so
+//   the blocks on either side stay apart: the menus before and after a deleted game never merge into one,
+//   and the block before a deleted last session does not run on over its footage.
 // - Rounds never form in menu blocks or from deathmatch events: round_start opens round map.round + 1
 //   (the count + 1 when unknown) and ends the previous round; round_end ends the last round
 //   ROUND_END_TAIL_MS later; kill events add their kills to the round's tally, and bomb plants and defuses
@@ -132,10 +136,19 @@ build_sessions :: proc(
 	oldest := has_buffer ? oldest_ms : 0
 	newest := newest_ms
 	sessions := make([dynamic]Session_Block, allocator)
+	// Whether the last block takes the next events; a session_end closes it.
+	open := false
+	// A session_end came before any block, so the first block's footage does not reach back past it.
+	ended := false
 	for e in visible {
 		current: ^Session_Block
-		if len(sessions) > 0 {
+		if open {
 			current = &sessions[len(sessions) - 1]
+		}
+		if e.kind == .Session_End {
+			if current != nil {current.end_ms = e.timestamp_ms}
+			open, ended = false, true
+			continue
 		}
 		if e.kind == .Session_Change {
 			is_menu := e.label == MAIN_MENU_LABEL
@@ -165,6 +178,7 @@ build_sessions :: proc(
 					rounds = make([dynamic]Round_Block, allocator),
 				},
 			)
+			open = true
 			continue
 		}
 		if current != nil && e.kind != .Bookmark && e.map_name != "" && !block_is_on(current^, e) {
@@ -177,7 +191,7 @@ build_sessions :: proc(
 			}
 			// Only the first block reaches back to the oldest footage; a later one starts at its event.
 			start := e.timestamp_ms
-			if len(sessions) == 0 && oldest != 0 {start = oldest}
+			if len(sessions) == 0 && !ended && oldest != 0 {start = oldest}
 			append(
 				&sessions,
 				Session_Block {
@@ -189,6 +203,7 @@ build_sessions :: proc(
 					rounds = make([dynamic]Round_Block, allocator),
 				},
 			)
+			open = true
 			current = &sessions[len(sessions) - 1]
 		}
 		feed_round(current, e, newest)

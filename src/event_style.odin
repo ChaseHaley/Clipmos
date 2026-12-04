@@ -49,6 +49,7 @@ EVENT_STYLES := [events.Kind]Event_Style {
 	.Round_End      = {.Check_Circle, .Muted},
 	.Bookmark       = {.Bookmark, .Text},
 	.Session_Change = {.Circle, .Muted},
+	.Session_End    = {.Circle, .Muted},
 }
 
 event_glyph :: proc(k: events.Kind) -> Glyph {
